@@ -29,6 +29,7 @@ const {
     SettingsPageHeader,
     MemoryBackfillModal,
     MemoryCitationModal,
+    SessionManagerModal,
     StoryBranchModal,
     TokenUsageView,
     UiTemplatesView,
@@ -81,10 +82,12 @@ const {
     STORY_BRANCH_CHAT_EXPORT_TYPE,
     STORY_BRANCH_CHAT_EXPORT_VERSION,
     STORY_BRANCH_MAIN_ID,
+    STORY_SESSION_MAIN_ID,
     createStoryRouteMap,
     getConversationBodyLength,
-    getStoryBranchOwnerId,
     getStoryBranchScopeId: buildStoryBranchScopeId,
+    getStorySessionOwnerId,
+    getStorySessionScopeId,
     normalizeStoryBranches
 } = window.RPHubStoryBranches;
 const {
@@ -192,6 +195,7 @@ const app = createApp({
         SettingsPageHeader,
         MemoryBackfillModal,
         MemoryCitationModal,
+        SessionManagerModal,
         StoryBranchModal,
         TokenUsageView,
         UiTemplatesView,
@@ -1330,12 +1334,20 @@ const app = createApp({
         const editingActiveTool = reactive({ id: undefined, data: {} });
 
         const showContextViewerModal = ref(false);
+        const showSessionManagerModal = ref(false);
+        const showSessionNameEditor = ref(false);
+        const sessionNameDraft = ref('');
+        const storySessions = ref([]);
+        const activeStorySessionId = ref(STORY_SESSION_MAIN_ID);
+        const selectedStorySessionId = ref(STORY_SESSION_MAIN_ID);
+        const storySessionSwitching = ref(false);
         const showStoryBranchModal = ref(false);
         const showStoryBranchNameEditor = ref(false);
         const storyBranchNameDraft = ref('');
         const storyBranches = ref([]);
         const activeStoryBranchId = ref('main');
-        const storyBranchSwitching = ref(false);
+        // Both operations replace the same chat, memory and template state.
+        const storyBranchSwitching = storySessionSwitching;
         const selectedStoryBranchId = ref('main');
         const storyRouteMapDragging = ref(false);
         let storyRouteDragState = null;
@@ -1346,7 +1358,7 @@ const app = createApp({
             (total, message) => total + String(message?.content || '').length,
             0
         ));
-        const CHARACTER_SCOPED_STORAGE_NAMES = ['chat', 'classic_memories', 'branches'];
+        const CHARACTER_SCOPED_STORAGE_NAMES = ['chat', 'classic_memories', 'branches', 'sessions'];
         const {
             clearTokenUsageHistory,
             displayedTokenUsageHistory,
@@ -1527,8 +1539,14 @@ const app = createApp({
 
 
         // --- Character-scoped persistence ---
+        const getCurrentStorySessionScopeId = (characterId = currentCharacter.value?.uuid, sessionId = activeStorySessionId.value) => (
+            getStorySessionScopeId(characterId, sessionId)
+        );
         const getStoryBranchScopeId = (characterId, branchId = activeStoryBranchId.value) => (
-            buildStoryBranchScopeId(characterId, branchId)
+            buildStoryBranchScopeId(getStorySessionScopeId(characterId, activeStorySessionId.value), branchId)
+        );
+        const getStoryBranchScopeIdForSession = (characterId, sessionId, branchId = STORY_BRANCH_MAIN_ID) => (
+            buildStoryBranchScopeId(getStorySessionScopeId(characterId, sessionId), branchId)
         );
         const getCurrentStoryBranchScopeId = () => getStoryBranchScopeId(currentCharacter.value?.uuid);
 
@@ -2722,7 +2740,8 @@ const app = createApp({
             const key = getUiTemplateRuntimeKey(char);
             getUiTemplatesForRuntime(char).forEach(template => {
                 const runtime = key && template.runtimeByCharacter ? template.runtimeByCharacter[key] : null;
-                const legacyCharacterState = activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && template.scope === 'character';
+                const legacyCharacterState = activeStorySessionId.value === STORY_SESSION_MAIN_ID
+                    && activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && template.scope === 'character';
                 template.variableState = cloneUiObject(runtime?.variableState
                     || (legacyCharacterState ? template.variableState : null)
                     || template.initialVariableState
@@ -2887,6 +2906,15 @@ const app = createApp({
         });
 
         const conversationBodyLength = computed(() => getConversationBodyLength(chatHistory.value));
+        const currentStorySession = computed(() => (
+            storySessions.value.find(session => session.id === activeStorySessionId.value) || null
+        ));
+        const selectedStorySession = computed(() => (
+            storySessions.value.find(session => session.id === selectedStorySessionId.value) || null
+        ));
+        const selectedStorySessionCanDelete = computed(() => (
+            Boolean(selectedStorySession.value && selectedStorySession.value.id !== STORY_SESSION_MAIN_ID)
+        ));
         // 楼层数只看条数，不必给每条回复跑文风过滤。
         const chatRoundStats = computed(() => ({
             floors: postprocessChatHistory(chatHistory.value, { includeSystem: false }).length
@@ -6503,7 +6531,11 @@ const app = createApp({
                 : (Array.isArray(savedBranches?.branches) ? savedBranches.branches : []);
             const branchScopeIds = new Set(branchList
                 .filter(branch => branch?.id && branch.id !== STORY_BRANCH_MAIN_ID)
-                .map(branch => getStoryBranchScopeId(char.uuid, branch.id)));
+                .map(branch => getStoryBranchScopeIdForSession(
+                    char.uuid,
+                    currentCharacter.value?.uuid === char.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID,
+                    branch.id
+                )));
             if (char.uuid) {
                 const storageKeys = knownStorageKeys || (await Promise.all([
                     readStorageKeys(getMainDb()),
@@ -6514,7 +6546,7 @@ const app = createApp({
                     const storageName = CHARACTER_SCOPED_STORAGE_NAMES
                         .find(name => logicalKey.startsWith(`${name}_`));
                     const scopeId = storageName ? logicalKey.slice(storageName.length + 1) : '';
-                    if (scopeId && getStoryBranchOwnerId(scopeId) === char.uuid && scopeId !== char.uuid) {
+                    if (scopeId && getStorySessionOwnerId(scopeId) === char.uuid && scopeId !== char.uuid) {
                         branchScopeIds.add(scopeId);
                     }
                 });
@@ -6560,6 +6592,9 @@ const app = createApp({
             currentCharacterIndex.value = -1;
             chatHistory.value = [];
             classicMemories.value = [];
+            storySessions.value = [];
+            activeStorySessionId.value = STORY_SESSION_MAIN_ID;
+            selectedStorySessionId.value = STORY_SESSION_MAIN_ID;
             storyBranches.value = [];
             activeStoryBranchId.value = STORY_BRANCH_MAIN_ID;
             selectedStoryBranchId.value = STORY_BRANCH_MAIN_ID;
@@ -6567,6 +6602,7 @@ const app = createApp({
             storyRouteMapDragging.value = false;
             suppressStoryRouteNodeClick = false;
             showStoryBranchModal.value = false;
+            showSessionManagerModal.value = false;
             _classicMemoriesLoaded = false;
         };
 
@@ -6803,26 +6839,90 @@ const app = createApp({
                 : createInitialChatHistory(char);
         };
 
-        const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}) => {
+        const createMainStorySession = (char) => ({
+            id: STORY_SESSION_MAIN_ID,
+            name: '主会话',
+            createdAt: Number(char?.createdAt) || Date.now(),
+            updatedAt: Date.now()
+        });
+
+        const normalizeStorySessions = (char, saved) => {
+            const source = Array.isArray(saved?.sessions) ? saved.sessions : [];
+            const seen = new Set();
+            const sessions = source.map((session, index) => {
+                const id = String(session?.id || '').trim();
+                if (!id || seen.has(id)) return null;
+                seen.add(id);
+                return {
+                    id,
+                    name: id === STORY_SESSION_MAIN_ID
+                        ? '主会话'
+                        : String(session?.name || `新会话 ${index}`).trim().slice(0, 30) || `新会话 ${index}`,
+                    createdAt: Number(session?.createdAt) || Date.now(),
+                    updatedAt: Number(session?.updatedAt) || Number(session?.createdAt) || Date.now()
+                };
+            }).filter(Boolean);
+            if (!seen.has(STORY_SESSION_MAIN_ID)) sessions.unshift(createMainStorySession(char));
+            return sessions;
+        };
+
+        const saveStorySessionsForCharacter = async (char = currentCharacter.value, sessionState = {}) => {
             if (!char?.uuid) return;
             if (!getMainDb()) await initDB();
-            await setScopedStoredValue('branches', char.uuid, {
+            await setScopedStoredValue('sessions', char.uuid, {
+                version: 1,
+                activeSessionId: sessionState.activeSessionId
+                    ?? (currentCharacter.value?.uuid === char.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID),
+                sessions: cloneForStorage(sessionState.sessions ?? (
+                    currentCharacter.value?.uuid === char.uuid ? storySessions.value : [createMainStorySession(char)]
+                ))
+            }, { clone: false });
+        };
+
+        const readStorySessionsForCharacter = async (char) => {
+            if (!getMainDb()) await initDB();
+            const saved = await getScopedStoredValue('sessions', char.uuid);
+            const sessions = normalizeStorySessions(char, saved);
+            const requestedActiveId = String(saved?.activeSessionId || STORY_SESSION_MAIN_ID);
+            const activeSessionId = sessions.some(session => session.id === requestedActiveId)
+                ? requestedActiveId
+                : STORY_SESSION_MAIN_ID;
+            if (!saved || !saved.sessions?.some(session => String(session?.id) === STORY_SESSION_MAIN_ID)) {
+                await saveStorySessionsForCharacter(char, { activeSessionId, sessions });
+            }
+            return { activeSessionId, sessions };
+        };
+
+        const saveStoryBranchesForCharacter = async (
+            char = currentCharacter.value,
+            branchState = {},
+            sessionId = currentCharacter.value?.uuid === char?.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID
+        ) => {
+            if (!char?.uuid) return;
+            if (!getMainDb()) await initDB();
+            const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+            await setScopedStoredValue('branches', sessionScopeId, {
                 version: 1,
                 activeBranchId: branchState.activeBranchId ?? activeStoryBranchId.value,
                 branches: cloneForStorage(branchState.branches ?? storyBranches.value)
             }, { clone: false });
         };
 
-        const saveStoryBranchesAndRuntime = (char, branchState) => Promise.all([
-            saveStoryBranchesForCharacter(char, branchState),
+        const saveStoryBranchesAndRuntime = (char, branchState, sessionId = activeStorySessionId.value) => Promise.all([
+            saveStoryBranchesForCharacter(char, branchState, sessionId),
+            saveStorySessionsForCharacter(char, { activeSessionId: sessionId }),
             saveMemorySettingsNow(),
             setStoredValue('global_ui_templates', globalUiTemplates.value),
             saveCharactersNow()
         ]);
 
-        const readStoryBranchesForCharacter = async (char) => {
+        const readStoryBranchesForCharacter = async (
+            char,
+            sessionId = currentCharacter.value?.uuid === char?.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID
+        ) => {
             if (!getMainDb()) await initDB();
-            const saved = await getScopedStoredValue('branches', char.uuid);
+            const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+            const saved = await getScopedStoredValue('branches', sessionScopeId);
             const branches = normalizeStoryBranches(char, saved);
             const requestedActiveId = String(saved?.activeBranchId || STORY_BRANCH_MAIN_ID);
             const activeBranchId = branches.some(branch => branch.id === requestedActiveId)
@@ -6832,15 +6932,9 @@ const app = createApp({
                 String(branch?.id) === STORY_BRANCH_MAIN_ID && branch?.name !== '主线'
             ));
             if (!saved || mainNameWasChanged) {
-                await saveStoryBranchesForCharacter(char, { activeBranchId, branches });
+                await saveStoryBranchesForCharacter(char, { activeBranchId, branches }, sessionId);
             }
             return { activeBranchId, branches };
-        };
-
-        const loadStoryBranchesForCharacter = async (char) => {
-            const branchState = await readStoryBranchesForCharacter(char);
-            storyBranches.value = branchState.branches;
-            activeStoryBranchId.value = branchState.activeBranchId;
         };
 
         const updateCurrentStoryBranchSummary = () => {
@@ -6850,6 +6944,8 @@ const app = createApp({
             branch.floorCount = postprocessChatHistory(chatHistory.value, { includeSystem: false }).length;
             branch.messageCount = chatHistory.value.filter(message => ['user', 'assistant'].includes(message?.role)).length;
             branch.wordCount = getConversationBodyLength(chatHistory.value);
+            const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
+            if (session) session.updatedAt = branch.updatedAt;
         };
 
         const clearStoryBranchTransientContext = () => {
@@ -6887,11 +6983,234 @@ const app = createApp({
                 branches: cloneForStorage(storyBranches.value)
             };
             saveGlobalUiTemplateRuntimeForCharacter();
-            await saveChatHistoryNow(storyScopeId, historySource);
+            if (!await saveChatHistoryNow(storyScopeId, historySource)) return false;
             await saveClassicMemoriesNow(storyScopeId, classicMemorySource);
             if (!isCurrentRequest()) return false;
             await saveStoryBranchesAndRuntime(char, branchState);
             return true;
+        };
+
+        const openStorySessionManager = async (index) => {
+            if (storySessionSwitching.value || switchingCharacterIndex.value !== -1) return;
+            if (Number.isInteger(index) && !await selectCharacter(index, false, { silent: true })) return;
+            if (!currentCharacter.value) {
+                showToast('请先选择角色卡', 'warning');
+                return;
+            }
+            selectedStorySessionId.value = activeStorySessionId.value;
+            showSessionNameEditor.value = false;
+            showSessionManagerModal.value = true;
+        };
+
+        const switchStorySession = async (sessionId, options = {}) => {
+            const { closeModal = true, notify = true, lockOwned = false, alreadySaved = false } = options;
+            const char = currentCharacter.value;
+            const target = storySessions.value.find(session => session.id === sessionId);
+            if (!char?.uuid || !target || (storySessionSwitching.value && !lockOwned)) return;
+            if (sessionId === activeStorySessionId.value) {
+                currentView.value = 'chat';
+                showSessionManagerModal.value = false;
+                return scrollChatToBottom();
+            }
+            clearPendingChatImages();
+            clearPendingCardInteraction();
+            if (!lockOwned) storySessionSwitching.value = true;
+            try {
+                if (!alreadySaved && !await saveCurrentStoryBranchState()) return;
+                const branchState = await readStoryBranchesForCharacter(char, sessionId);
+                const storyScopeId = getStoryBranchScopeIdForSession(char.uuid, sessionId, branchState.activeBranchId);
+                const [loadedChatHistory, loadedMemories] = await Promise.all([
+                    loadStoredChatHistory(char, null, storyScopeId),
+                    readCharacterMemories(storyScopeId)
+                ]);
+
+                await saveStorySessionsForCharacter(char, { activeSessionId: sessionId });
+                _isApplyingCharacterScopedData = true;
+                activeStorySessionId.value = sessionId;
+                activeStoryBranchId.value = branchState.activeBranchId;
+                selectedStoryBranchId.value = branchState.activeBranchId;
+                storyBranches.value = branchState.branches;
+                resetChatRenderWindow();
+                chatHistory.value = loadedChatHistory;
+                classicMemories.value = loadedMemories.summaryMemories;
+                _classicMemoriesLoaded = loadedMemories.summaryLoaded;
+                loadGlobalUiTemplateRuntimeForCharacter(char);
+                clearStoryBranchTransientContext();
+                finishApplyingCharacterScopedData();
+                currentView.value = 'chat';
+                await scrollChatToBottom();
+                selectedStorySessionId.value = sessionId;
+                if (closeModal) showSessionManagerModal.value = false;
+                if (notify) showToast(`已进入“${target.name}”`, 'success');
+            } catch (error) {
+                _isApplyingCharacterScopedData = false;
+                console.error('Failed to switch story session:', error);
+                if (lockOwned) throw error;
+                showToast(`切换会话失败：${error.message || '当前会话已保留'}`, 'error');
+            } finally {
+                if (!lockOwned) storySessionSwitching.value = false;
+            }
+        };
+
+        const createStorySession = async () => {
+            const char = currentCharacter.value;
+            if (!char?.uuid || storySessionSwitching.value) return;
+            storySessionSwitching.value = true;
+            const sessionId = generateUUID();
+            let sessionScopeId = null;
+            try {
+                if (!await saveCurrentStoryBranchState()) return;
+                let sessionNumber = 1;
+                while (storySessions.value.some(session => session.name === `新会话 ${sessionNumber}`)) {
+                    sessionNumber++;
+                }
+                const now = Date.now();
+                const session = {
+                    id: sessionId,
+                    name: `新会话 ${sessionNumber}`,
+                    createdAt: now,
+                    updatedAt: now
+                };
+                sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+                const branches = normalizeStoryBranches(char, { branches: [] });
+                const initialHistory = createInitialChatHistory(char);
+                await Promise.all([
+                    setScopedStoredValue('chat', sessionScopeId, cloneForStorage(initialHistory), { clone: false }),
+                    setScopedStoredValue('classic_memories', sessionScopeId, [], { clone: false }),
+                    setScopedStoredValue('branches', sessionScopeId, {
+                        version: 1,
+                        activeBranchId: STORY_BRANCH_MAIN_ID,
+                        branches: cloneForStorage(branches)
+                    }, { clone: false })
+                ]);
+                getUiTemplatesForRuntime(char).forEach(template => {
+                    if (!template.runtimeByCharacter || typeof template.runtimeByCharacter !== 'object') {
+                        template.runtimeByCharacter = {};
+                    }
+                    template.runtimeByCharacter[sessionScopeId] = {
+                        variableState: cloneForStorage(template.initialVariableState || {}),
+                        changeLog: []
+                    };
+                });
+                await setStoredValue('global_ui_templates', globalUiTemplates.value);
+                storySessions.value.push(session);
+                await switchStorySession(sessionId, { notify: false, lockOwned: true, alreadySaved: true });
+                selectedStorySessionId.value = sessionId;
+                showSessionManagerModal.value = false;
+                showToast(`已创建并进入“${session.name}”`, 'success');
+            } catch (error) {
+                if (activeStorySessionId.value === sessionId) {
+                    showToast('会话已保存，显示失败，请刷新页面', 'error');
+                    return;
+                }
+                storySessions.value = storySessions.value.filter(session => session.id !== sessionId);
+                if (sessionScopeId) {
+                    getUiTemplatesForRuntime(char).forEach(template => {
+                        if (template.runtimeByCharacter) delete template.runtimeByCharacter[sessionScopeId];
+                    });
+                    await Promise.allSettled([
+                        deleteScopedStoredValue('chat', sessionScopeId),
+                        deleteScopedStoredValue('classic_memories', sessionScopeId),
+                        deleteScopedStoredValue('branches', sessionScopeId),
+                        setStoredValue('global_ui_templates', globalUiTemplates.value)
+                    ]);
+                }
+                console.error('Failed to create story session:', error);
+                showToast(`创建会话失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                storySessionSwitching.value = false;
+            }
+        };
+
+        const openStorySessionNameEditor = () => {
+            const session = storySessions.value.find(item => item.id === selectedStorySessionId.value);
+            if (!session || session.id === STORY_SESSION_MAIN_ID) {
+                showToast('主会话名称不能修改', 'warning');
+                return;
+            }
+            sessionNameDraft.value = session.name;
+            showSessionNameEditor.value = true;
+        };
+
+        const saveStorySessionName = async () => {
+            const session = storySessions.value.find(item => item.id === selectedStorySessionId.value);
+            const name = sessionNameDraft.value.trim();
+            if (!session || session.id === STORY_SESSION_MAIN_ID) return;
+            if (!name) {
+                showToast('会话名称不能为空', 'warning');
+                return;
+            }
+            if (storySessionSwitching.value) return;
+            storySessionSwitching.value = true;
+            const previous = { ...session };
+            session.name = name.slice(0, 30);
+            session.updatedAt = Date.now();
+            try {
+                await saveStorySessionsForCharacter(currentCharacter.value, {
+                    activeSessionId: activeStorySessionId.value,
+                    sessions: storySessions.value
+                });
+                showSessionNameEditor.value = false;
+                showToast('会话名称已更新', 'success');
+            } catch (error) {
+                Object.assign(session, previous);
+                console.error('Failed to rename story session:', error);
+                showToast(`修改会话名称失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                storySessionSwitching.value = false;
+            }
+        };
+
+        const deleteSelectedStorySession = () => {
+            const target = storySessions.value.find(session => session.id === selectedStorySessionId.value);
+            const char = currentCharacter.value;
+            if (!target || target.id === STORY_SESSION_MAIN_ID || !char?.uuid || storySessionSwitching.value) return;
+            confirmAction(
+                `确定删除“${target.name}”及其中的聊天、剧情分支、记忆和变量记录吗？此操作无法撤销。`,
+                async () => {
+                    storySessionSwitching.value = true;
+                    try {
+                        if (target.id === activeStorySessionId.value) {
+                            await switchStorySession(STORY_SESSION_MAIN_ID, {
+                                closeModal: false,
+                                notify: false,
+                                lockOwned: true
+                            });
+                            if (activeStorySessionId.value !== STORY_SESSION_MAIN_ID) {
+                                throw new Error('无法切回主会话');
+                            }
+                        }
+                        const sessionScopeId = getStorySessionScopeId(char.uuid, target.id);
+                        const branchState = await readStoryBranchesForCharacter(char, target.id);
+                        const branchScopes = branchState.branches.map(branch => (
+                            getStoryBranchScopeIdForSession(char.uuid, target.id, branch.id)
+                        ));
+                        const remaining = storySessions.value.filter(session => session.id !== target.id);
+                        await saveStorySessionsForCharacter(char, { sessions: remaining });
+                        storySessions.value = remaining;
+                        selectedStorySessionId.value = activeStorySessionId.value;
+                        await Promise.all([
+                            ...branchScopes.flatMap(scopeId => [
+                                deleteScopedStoredValue('chat', scopeId),
+                                deleteScopedStoredValue('classic_memories', scopeId)
+                            ]),
+                            deleteScopedStoredValue('branches', sessionScopeId)
+                        ]);
+                        getUiTemplatesForRuntime(char).forEach(template => {
+                            if (!template.runtimeByCharacter) return;
+                            branchScopes.forEach(scopeId => delete template.runtimeByCharacter[scopeId]);
+                        });
+                        await setStoredValue('global_ui_templates', globalUiTemplates.value);
+                        await saveCharactersNow();
+                        showToast(`已删除“${target.name}”`, 'success');
+                    } catch (error) {
+                        console.error('Failed to delete story session:', error);
+                        showToast(`删除会话失败：${error.message || '请稍后重试'}`, 'error');
+                    } finally {
+                        storySessionSwitching.value = false;
+                    }
+                }
+            );
         };
 
         const selectStoryBranchNode = (branchId) => {
@@ -7198,6 +7517,7 @@ const app = createApp({
         };
 
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {
+            if (storySessionSwitching.value) return false;
             const char = characters.value[index];
             if (!char) {
                 showToast('角色不存在，无法读取聊天记录', 'error');
@@ -7238,6 +7558,7 @@ const app = createApp({
             if (previousCharacterIndex !== -1 && !await saveCurrentStoryBranchState(switchEpoch)) return;
             if (!isLatestSwitch()) return;
 
+            let sessionState;
             let branchState;
             let loadedChatHistory;
             let loadedMemories;
@@ -7247,9 +7568,14 @@ const app = createApp({
                     await saveCharactersNow();
                     if (!isLatestSwitch()) return;
                 }
-                branchState = await readStoryBranchesForCharacter(char);
+                sessionState = await readStorySessionsForCharacter(char);
+                branchState = await readStoryBranchesForCharacter(char, sessionState.activeSessionId);
                 if (!isLatestSwitch()) return;
-                const storyScopeId = getStoryBranchScopeId(char.uuid, branchState.activeBranchId);
+                const storyScopeId = getStoryBranchScopeIdForSession(
+                    char.uuid,
+                    sessionState.activeSessionId,
+                    branchState.activeBranchId
+                );
                 [loadedChatHistory, loadedMemories] = await Promise.all([
                     loadStoredChatHistory(char, index, storyScopeId),
                     readCharacterMemories(storyScopeId)
@@ -7264,6 +7590,9 @@ const app = createApp({
 
             _isApplyingCharacterScopedData = true;
             currentCharacterIndex.value = index;
+            storySessions.value = sessionState.sessions;
+            activeStorySessionId.value = sessionState.activeSessionId;
+            selectedStorySessionId.value = sessionState.activeSessionId;
             storyBranches.value = branchState.branches;
             activeStoryBranchId.value = branchState.activeBranchId;
             selectedStoryBranchId.value = branchState.activeBranchId;
@@ -7500,7 +7829,7 @@ const app = createApp({
                                     chatByBranch.get(branch.id),
                                     { clone: false }
                                 )),
-                                setScopedStoredValue('branches', char.uuid, {
+                                setScopedStoredValue('branches', getCurrentStorySessionScopeId(char.uuid), {
                                     version: 1,
                                     activeBranchId: importedActiveId,
                                     branches: cloneForStorage(importedBranches)
@@ -7608,7 +7937,11 @@ const app = createApp({
                 if (!getMainDb()) await initDB();
                 const isCurrentCharacter = currentCharacterIndex.value === index;
                 if (isCurrentCharacter) await flushPendingChatHistorySave();
-                const savedBranches = char.uuid ? await getScopedStoredValue('branches', char.uuid) : null;
+                const sessionId = isCurrentCharacter
+                    ? activeStorySessionId.value
+                    : (await readStorySessionsForCharacter(char)).activeSessionId;
+                const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+                const savedBranches = char.uuid ? await getScopedStoredValue('branches', sessionScopeId) : null;
                 const branches = isCurrentCharacter
                     ? cloneForStorage(storyBranches.value)
                     : normalizeStoryBranches(char, savedBranches);
@@ -7621,9 +7954,12 @@ const app = createApp({
                     if (isCurrentCharacter && branch.id === activeStoryBranchId.value) {
                         messages = cloneForStorage(chatHistory.value);
                     } else if (char.uuid) {
-                        messages = await getScopedStoredValue('chat', getStoryBranchScopeId(char.uuid, branch.id));
+                        messages = await getScopedStoredValue(
+                            'chat',
+                            getStoryBranchScopeIdForSession(char.uuid, sessionId, branch.id)
+                        );
                     }
-                    if (messages === undefined && branch.id === STORY_BRANCH_MAIN_ID) {
+                    if (messages === undefined && sessionId === STORY_SESSION_MAIN_ID && branch.id === STORY_BRANCH_MAIN_ID) {
                         messages = await getScopedStoredValue('chat', index);
                     }
                     return {
@@ -7901,11 +8237,23 @@ const app = createApp({
                         char.uuid = generateUUID();
                         await saveCharactersNow();
                     }
-                    await loadStoryBranchesForCharacter(char);
+                    const sessionState = await readStorySessionsForCharacter(char);
+                    storySessions.value = sessionState.sessions;
+                    activeStorySessionId.value = sessionState.activeSessionId;
+                    selectedStorySessionId.value = sessionState.activeSessionId;
+                    const branchState = await readStoryBranchesForCharacter(char, sessionState.activeSessionId);
+                    storyBranches.value = branchState.branches;
+                    activeStoryBranchId.value = branchState.activeBranchId;
+                    selectedStoryBranchId.value = branchState.activeBranchId;
+                    const storyScopeId = getStoryBranchScopeIdForSession(
+                        char.uuid,
+                        sessionState.activeSessionId,
+                        branchState.activeBranchId
+                    );
                     chatHistory.value = await loadStoredChatHistory(
                         char,
                         currentCharacterIndex.value,
-                        getStoryBranchScopeId(char.uuid)
+                        storyScopeId
                     );
                 } catch (error) {
                     console.error('Error loading chat history on restore:', error);
@@ -7923,7 +8271,7 @@ const app = createApp({
                 if (char.recentGenerationTimes) recentGenerationTimes.value = JSON.parse(JSON.stringify(char.recentGenerationTimes));
                 else recentGenerationTimes.value = [];
 
-                await loadCharacterMemories(getStoryBranchScopeId(char.uuid), ' on restore');
+                await loadCharacterMemories(getCurrentStoryBranchScopeId(), ' on restore');
 
                 // Enforce special rules (Nai画图正则 & 自动生图)
                 enforceSpecialRules();
@@ -8199,6 +8547,11 @@ const app = createApp({
             showExportModal, exportItems, selectedExportIndices, // Export Modal
             showContextViewerModal, lastContextMessages, lastTriggeredWorldInfos,
             lastContextTotalLength, // Context Viewer
+            showSessionManagerModal, showSessionNameEditor, sessionNameDraft,
+            storySessions, activeStorySessionId, selectedStorySessionId, currentStorySession,
+            storySessionSwitching, selectedStorySessionCanDelete,
+            openStorySessionManager, createStorySession, switchStorySession,
+            openStorySessionNameEditor, saveStorySessionName, deleteSelectedStorySession,
             showStoryBranchModal, showStoryBranchNameEditor, storyBranchNameDraft,
             storyBranches, storyRouteMap, currentStoryBranch, selectedStoryRouteNode,
             storyBranchSwitching, storyRouteMapDragging,

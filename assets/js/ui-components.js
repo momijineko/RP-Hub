@@ -1909,7 +1909,7 @@
             options: [
                 { type: 'json', title: '导出为 JSON 文件', description: '导出角色卡数据 .json', path: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12' },
                 { type: 'png', title: '导出为 PNG 文件', description: '导出带头像图片的角色卡 .png', path: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12' },
-                { type: 'chat', title: '导出聊天记录', description: '一次性导出当前角色的全部分支聊天 .jsonl', path: 'M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z' }
+                { type: 'chat', title: '导出聊天记录', description: '导出该角色当前会话的全部分支聊天 .jsonl', path: 'M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z' }
             ]
         }),
         template: `
@@ -2476,6 +2476,102 @@
             </div>`
     };
 
+    const SessionManagerModal = {
+        components: { PaginationControls },
+        props: {
+            show: Boolean,
+            sessions: { type: Array, default: () => [] },
+            activeSessionId: { type: String, default: 'main' },
+            selectedSessionId: { type: String, default: 'main' },
+            switching: Boolean,
+            canDelete: Boolean,
+            showNameEditor: Boolean,
+            nameDraft: { type: String, default: '' }
+        },
+        emits: [
+            'close', 'create-session', 'select-session', 'switch-session', 'open-name-editor',
+            'delete-session', 'close-name-editor', 'update:name-draft', 'save-name'
+        ],
+        setup(props, { emit }) {
+            const pageSize = 5;
+            const sortedSessions = computed(() => [...props.sessions].sort((a, b) => b.createdAt - a.createdAt));
+            const totalPages = computed(() => Math.ceil(sortedSessions.value.length / pageSize));
+            const currentPage = computed(() => {
+                const index = sortedSessions.value.findIndex(session => session.id === props.selectedSessionId);
+                return Math.floor(Math.max(0, index) / pageSize) + 1;
+            });
+            const visibleSessions = computed(() => {
+                const start = (currentPage.value - 1) * pageSize;
+                return sortedSessions.value.slice(start, start + pageSize);
+            });
+            const changePage = page => {
+                const first = sortedSessions.value[(page - 1) * pageSize];
+                if (first && !props.switching) emit('select-session', first.id);
+            };
+            return { currentPage, totalPages, visibleSessions, changePage };
+        },
+        template: `
+            <modal-shell :show="show" close-on-backdrop @close="$emit('close')"
+                overlay-class="z-[120] p-4 sm:p-6"
+                panel-class="w-full max-w-xl max-h-[88vh] bg-white rounded-2xl shadow-2xl border border-gray-200/70 overflow-hidden flex flex-col">
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-lg font-bold text-gray-800">会话管理</h3>
+                        <p class="text-xs text-gray-500 mt-1">当前会话：{{ sessions.find(session => session.id === activeSessionId)?.name || '主会话' }}</p>
+                    </div>
+                    <button @click="$emit('create-session')" :disabled="switching"
+                        class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">
+                        新会话
+                    </button>
+                </div>
+                <div :key="currentPage" class="p-4 overflow-y-auto custom-scrollbar">
+                    <div class="space-y-2">
+                        <button v-for="session in visibleSessions" :key="session.id"
+                            :aria-pressed="session.id === selectedSessionId"
+                            @click="$emit('select-session', session.id)"
+                            class="w-full rounded-xl border px-4 py-3 text-left transition"
+                            :class="session.id === selectedSessionId ? 'border-blue-400 bg-blue-50' : 'border-gray-200 hover:bg-gray-50'">
+                            <span class="flex items-center justify-between gap-3">
+                                <strong class="truncate text-sm text-gray-800">{{ session.name }}</strong>
+                                <span v-if="session.id === activeSessionId" class="text-xs font-bold text-blue-600">当前</span>
+                            </span>
+                            <small class="mt-1 block text-xs text-gray-500">{{ session.id === 'main' ? '角色卡原有会话' : '独立新会话' }} · 创建于 {{ new Date(session.createdAt).toLocaleString() }}</small>
+                        </button>
+                    </div>
+                </div>
+                <pagination-controls :current="currentPage" :total="totalPages" label="会话分页"
+                    class="pb-3 shrink-0" @change="changePage"></pagination-controls>
+                <p v-if="totalPages > 1" class="-mt-2 pb-3 text-center text-xs text-gray-500">第 {{ currentPage }} / {{ totalPages }} 页</p>
+                <div class="flex flex-wrap justify-end gap-2 border-t border-gray-100 px-4 py-3">
+                    <button @click="$emit('close')" class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600">关闭</button>
+                    <button @click="$emit('switch-session', selectedSessionId)"
+                        :disabled="switching"
+                        class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
+                        {{ switching ? '处理中' : '进入会话' }}
+                    </button>
+                    <button @click="$emit('open-name-editor')"
+                        :disabled="switching || !selectedSessionId || selectedSessionId === 'main'"
+                        class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600 disabled:opacity-50">重命名</button>
+                    <button @click="$emit('delete-session')" :disabled="switching || !canDelete"
+                        class="rounded-lg border border-red-200 px-3 py-2 text-sm font-bold text-red-600 disabled:opacity-50">删除</button>
+                </div>
+            </modal-shell>
+            <modal-shell :show="showNameEditor" close-on-backdrop @close="$emit('close-name-editor')"
+                overlay-class="z-[180] p-4"
+                panel-class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl">
+                <h3 class="text-lg font-bold text-gray-800">重命名会话</h3>
+                <input :value="nameDraft" maxlength="30" autofocus
+                    @input="$emit('update:name-draft', $event.target.value)"
+                    @keyup.enter="$emit('save-name')" @keyup.esc="$emit('close-name-editor')"
+                    class="mt-4 w-full rounded-xl border border-gray-200 px-4 py-3 text-sm outline-none focus:border-blue-400"
+                    placeholder="输入会话名称">
+                <div class="mt-5 flex justify-end gap-2">
+                    <button @click="$emit('close-name-editor')" class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600">取消</button>
+                    <button @click="$emit('save-name')" :disabled="switching" class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">保存</button>
+                </div>
+            </modal-shell>`
+    };
+
     const StoryBranchModal = {
         props: {
             show: Boolean,
@@ -2603,7 +2699,7 @@
             worldInfoCount: { type: Number, default: 0 },
             regexCount: { type: Number, default: 0 }
         },
-        emits: ['select', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup() {
             let pressStartedAt = 0;
             let releaseTimer = null;
@@ -2699,6 +2795,10 @@
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
                             </svg>
                         </button>
+                        <button @click.stop="$emit('sessions')" title="会话管理" aria-label="会话管理"
+                            class="p-2 bg-white/20 backdrop-blur-md text-white rounded-full border border-white/20 active:bg-white/40 shadow-lg">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linejoin="round" stroke-width="2" d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"/></svg>
+                        </button>
                         <button @click.stop="$emit('export-card')"
                             title="导出角色" aria-label="导出角色"
                             class="p-2 bg-white/20 backdrop-blur-md text-white rounded-full border border-white/20 active:bg-white/40 shadow-lg">
@@ -2746,6 +2846,9 @@
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
                                 </svg>
+                            </button>
+                            <button @click.stop="$emit('sessions')" class="p-2 bg-white/90 backdrop-blur-sm text-gray-700 hover:text-primary-600 rounded-full shadow-lg transition-all hover:scale-110" title="会话管理" aria-label="会话管理">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linejoin="round" stroke-width="2" d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"/></svg>
                             </button>
                             <button @click.stop="$emit('export-card')" class="p-2 bg-white/90 backdrop-blur-sm text-gray-700 hover:text-primary-600 rounded-full shadow-lg transition-all hover:scale-110" title="导出角色">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2799,7 +2902,7 @@
             worldInfoCount: { type: Function, required: true },
             regexCount: { type: Function, required: true }
         },
-        emits: ['select', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup(props, { expose }) {
             const focusedId = ref(props.activeId || '');
             const opening = ref(false);
@@ -3002,6 +3105,7 @@
                                 :loading="loadingIndex === item.originalIndex" :favorite="Number(item.char.favoriteAt) > 0"
                                 :world-info-count="worldInfoCount(item.char)" :regex-count="regexCount(item.char)"
                                 :inert="item.offset !== 0" :aria-hidden="item.offset !== 0"
+                                @sessions="$emit('sessions', item.originalIndex)"
                                 @edit="$emit('edit', item.originalIndex)" @export-card="$emit('export-card', item.originalIndex)"
                                 @toggle-favorite="$emit('toggle-favorite', item.originalIndex)" @delete-card="$emit('delete-card', item.originalIndex)">
                             </character-card>
@@ -3050,6 +3154,7 @@
         SettingsPageHeader,
         MemoryBackfillModal,
         MemoryCitationModal,
+        SessionManagerModal,
         StoryBranchModal,
         TokenUsageView,
         UiTemplatesView,

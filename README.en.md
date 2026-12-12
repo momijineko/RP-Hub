@@ -30,6 +30,8 @@ Download and extract the project, then double-click `index.html` to open it.
 
 The API must allow requests from your browser page through CORS. A working webpage and a valid key do not necessarily mean the API permits direct browser access.
 
+Open **Session Management** from a character card or the chat input toolbar to create or switch sessions. Existing chats and branches belong to the main session. New sessions start from the card's greeting and can be renamed or deleted. Each session has its own chat, memories, and **Story Branches**.
+
 ## Memory, Tools, and Compatibility Mode
 
 ### Memory System

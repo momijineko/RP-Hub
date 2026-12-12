@@ -5,7 +5,8 @@ const port = Number(process.env.PORT) || 3000;
 const parseVersionId = value => /^\d{5}$/.test(String(value ?? '').trim())
     ? Number(value)
     : null;
-const versionSourceUrl = 'https://sta1n156.github.io/RP-Hub/assets/js/built-in-content.js';
+const versionSourceUrl = process.env.VERSION_SOURCE_URL
+    || 'https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js';
 const versionRefreshMs = 60_000;
 let latestVersionId = 10189;
 let nextVersionRefreshAt = 0;

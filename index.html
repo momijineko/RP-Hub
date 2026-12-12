@@ -819,6 +819,13 @@
                                         </path>
                                     </svg>
                                 </button>
+                                <button @click="openStorySessionManager()" class="island-button"
+                                    :title="'会话管理：' + (currentStorySession?.name || '主会话')">
+                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"></path>
+                                    </svg>
+                                </button>
                                 <button @click="openStoryBranchModal" class="island-button"
                                     :title="'剧情分支：' + (currentStoryBranch?.name || '主线')">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1001,7 +1008,7 @@
                     :visible="currentView === 'characters' && useCharacterDeck"
                     :items="filteredCharacters" :active-id="currentCharacter?.uuid" :loading-index="switchingCharacterIndex"
                     :world-info-count="getCharacterWICount" :regex-count="getCharacterRegexCount"
-                    @select="selectCharacter" @edit="editCharacter" @export-card="openCharacterExportModal"
+                    @select="selectCharacter" @sessions="openStorySessionManager" @edit="editCharacter" @export-card="openCharacterExportModal"
                     @toggle-favorite="toggleCharacterFavorite" @delete-card="deleteCharacter">
                 </character-deck>
 
@@ -1020,6 +1027,7 @@
                         :regex-count="char.regexCount"
                         @select="isBatchDeleteMode ? toggleCharacterSelection(char.originalIndex) : selectCharacter(char.originalIndex)"
                         @edit="editCharacter(char.originalIndex)"
+                        @sessions="openStorySessionManager(char.originalIndex)"
                         @export-card="openCharacterExportModal(char.originalIndex)"
                         @toggle-favorite="toggleCharacterFavorite(char.originalIndex)"
                         @delete-card="deleteCharacter(char.originalIndex)">
@@ -2433,6 +2441,16 @@
         <context-viewer-modal :show="showContextViewerModal" :floors="chatRoundStats.floors"
             :total-length="lastContextTotalLength" :world-infos="lastTriggeredWorldInfos"
             :messages="lastContextMessages" @close="showContextViewerModal = false"></context-viewer-modal>
+
+        <session-manager-modal :show="showSessionManagerModal" :sessions="storySessions"
+            :active-session-id="activeStorySessionId" :selected-session-id="selectedStorySessionId"
+            :switching="storySessionSwitching" :can-delete="selectedStorySessionCanDelete"
+            :show-name-editor="showSessionNameEditor" :name-draft="sessionNameDraft"
+            @close="showSessionManagerModal = false" @create-session="createStorySession"
+            @select-session="selectedStorySessionId = $event" @switch-session="switchStorySession"
+            @open-name-editor="openStorySessionNameEditor" @delete-session="deleteSelectedStorySession"
+            @close-name-editor="showSessionNameEditor = false" @update:name-draft="sessionNameDraft = $event"
+            @save-name="saveStorySessionName"></session-manager-modal>
 
         <story-branch-modal :show="showStoryBranchModal" :current-branch="currentStoryBranch"
             :branches="storyBranches" :route-map="storyRouteMap" :dragging="storyRouteMapDragging"
