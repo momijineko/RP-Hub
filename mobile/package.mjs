@@ -17,7 +17,7 @@ if (platform === 'ios' && process.platform !== 'darwin') {
 function run(command, args, options = {}) {
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, {
-            cwd: mobileDirectory,
+            cwd: options.cwd ?? mobileDirectory,
             stdio: 'inherit',
             shell: options.shell ?? false
         });
@@ -41,6 +41,9 @@ await run(process.execPath, [capacitor, 'sync', platform]);
 if (buildType === 'apk') {
     if (platform !== 'android') throw new Error('APK output is available for Android only.');
     const gradle = process.platform === 'win32' ? 'gradlew.bat' : './gradlew';
-    await run(gradle, ['assembleDebug'], { shell: process.platform === 'win32' });
+    await run(gradle, ['assembleDebug'], {
+        cwd: join(mobileDirectory, 'android'),
+        shell: process.platform === 'win32'
+    });
     console.log('APK created at android/app/build/outputs/apk/debug/app-debug.apk');
 }
