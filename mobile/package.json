@@ -1,0 +1,27 @@
+{
+  "name": "rphub-mobile",
+  "version": "1.0.0",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node build.mjs",
+    "android": "node package.mjs android",
+    "apk": "node package.mjs android apk",
+    "ios": "node package.mjs ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "8.7.1",
+    "@capacitor/cli": "8.7.1",
+    "@capacitor/core": "8.7.1",
+    "@capacitor/ios": "8.7.1",
+    "daisyui": "4.7.2",
+    "dompurify": "3.5.1",
+    "jquery": "3.7.1",
+    "localforage": "1.10.0",
+    "marked": "15.0.12",
+    "sortablejs": "1.15.7",
+    "vue": "3.5.47"
+  }
+}

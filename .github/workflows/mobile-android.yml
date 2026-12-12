@@ -1,0 +1,51 @@
+name: Build Android app
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - feature/mobile-app-packaging
+    paths:
+      - mobile/**
+      - .github/workflows/mobile-android.yml
+      - index.html
+      - character/**
+      - novel/**
+      - assets/**
+      - LICENSE
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Set up Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android build targets
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+      - name: Install dependencies
+        working-directory: mobile
+        run: npm ci
+      - name: Generate Android project and build APK
+        working-directory: mobile
+        run: npm run apk
+      - name: Upload debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: roleplay-hub-android-debug
+          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
