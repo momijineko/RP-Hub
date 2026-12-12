@@ -9,17 +9,23 @@ if (!title || !pullRequestNumber) {
     throw new Error('PR_TITLE and PR_NUMBER are required.');
 }
 
+const packagePath = 'package.json';
+const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
+const currentPackageVersion = packageJson.version;
+if (!/^\d+\.\d+\.\d+$/.test(currentPackageVersion || '')) {
+    throw new Error(`Invalid package.json version: ${currentPackageVersion}`);
+}
+
 const tags = execFileSync('git', ['tag', '--list'], { encoding: 'utf8' })
     .split(/\r?\n/)
     .map(tag => tag.trim())
     .filter(tag => /^\d+\.\d+\.\d+$/.test(tag))
     .sort((left, right) => compareVersions(right, left));
 
-if (!tags.length) {
-    throw new Error('No existing semantic version tag was found.');
-}
-
-const [major, minor, patch] = tags[0].split('.').map(Number);
+const latestVersion = tags.length && compareVersions(tags[0], currentPackageVersion) > 0
+    ? tags[0]
+    : currentPackageVersion;
+const [major, minor, patch] = latestVersion.split('.').map(Number);
 const breaking = /(?:^|\n)BREAKING CHANGE(?::|\s)/i.test(body) || /^[a-z]+\([^)]*\)!:|^[a-z]+!:/.test(title);
 const kind = title.match(/^([a-z]+)(?:\([^)]*\))?!?:/i)?.[1]?.toLowerCase();
 const isFeature = kind === 'feat';
@@ -63,8 +69,6 @@ const replacement = [
 source = source.replace(updatePattern, replacement);
 await writeFile(sourcePath, source);
 
-const packagePath = 'package.json';
-const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
 packageJson.version = version;
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
 console.log(`Prepared RP-Hub ${version} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
