@@ -579,6 +579,7 @@ const app = createApp({
             showLatestUsageBar: false,
             preventTruncation: false,
             styleFilterEnabled: true,
+            replyAssistEnabled: true,
             uiTemplateEnabled: false,
             uiTemplateModel: '',
             uiTemplateAnalysisDepth: 4,
@@ -3639,7 +3640,6 @@ const app = createApp({
             clearPendingCardInteraction();
             clearPendingChatImages();
 
-            let finalContent = content;
             if (cardInteraction) {
                 chatHistory.value.push({
                     id: generateUUID(),
@@ -3651,23 +3651,122 @@ const app = createApp({
                     skipReveal: true
                 });
             }
-            if (finalContent || imageAttachments.length) {
+            if (content || imageAttachments.length) await submitChatTurn(content, imageAttachments, startTime);
+            else if (cardInteraction) {
+                await nextTick();
+                await generateResponse(startTime);
+            } else await submitChatTurn('', [], startTime);
+        };
+
+        const submitChatTurn = async (content, imageAttachments, startTime, ankoRecord) => {
+            if (content || imageAttachments.length) {
+                const previousMessage = chatHistory.value[chatHistory.value.length - 1];
+                if (ankoRecord && previousMessage?.role === 'user') previousMessage._preventContextMerge = true;
                 // Add user message locally with NAME
                 chatHistory.value.push({
                     id: generateUUID(),
                     role: 'user',
                     name: user.name,
-                    content: finalContent,
+                    content,
                     shouldAnimate: true,
                     skipReveal: true,
                     isSelf: true,
                     avatar: user.avatar,
-                    imageAttachments
+                    imageAttachments,
+                    ...(ankoRecord ? { anko: ankoRecord, _preventContextMerge: true } : {})
                 });
             }
             await nextTick();
 
             await generateResponse(startTime);
+        };
+
+        const anko = window.useAnko({
+            busy: isConversationBusy,
+            scope: () => JSON.stringify([currentView.value, currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value, isConversationBusy.value]),
+            scopeHistory: () => JSON.stringify([currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value,
+                chatHistory.value.map(m => [m.id, m.content])]),
+            submit: (content, record) => submitChatTurn(content, [], Date.now(), record),
+            requestTable: async (question, signal) => {
+                if (!settings.apiUrl || !settings.model) throw new Error('请先配置 API 地址并选择对话模型');
+                const recent = getPostprocessedChatMessages(chatHistory.value.slice(-12))
+                    .map(m => `${m.name || m.role}：${parseCot(m.content).main}`).join('\n').slice(-12000);
+                const result = await requestTrackedChatCompletion({
+                    model: settings.model, temperature: settings.temperature, stream: false, signal,
+                    messages: [{ role: 'system', content: `你是安科骰表编辑。根据角色和最近剧情，围绕玩家问题或一个尚未揭晓的悬念出题。
+给出四个彼此互斥、具体、下一段就能演绎的结果，按顺势、合理变化、意外、罕见转折排列。尊重已知事实，不替玩家决定行动或感情。
+只返回 JSON：{"question":"问题","outcomes":["结果一","结果二","结果三","结果四"]}。问题和各项尽量在30字以内。不要标序号、掷骰或续写。` },
+                    { role: 'user', content: `${getCurrentCharacterPrompt()}\n${buildUserInfoPrompt()}\n最近剧情：\n${recent}\n${question ? `指定问题：${question}` : '请自由出题。'}` }]
+                }, 'chat');
+                return parseCot(result.content).main;
+            }
+        });
+
+        const replyAssist = window.useReplyAssist({
+            busy: isConversationBusy,
+            save: scheduleChatHistorySave,
+            history: chatHistory,
+            scope: () => JSON.stringify([currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value]),
+            requestSuggestions: async (index, signal) => {
+                if (!settings.apiUrl || !settings.model) {
+                    throw new Error('请先配置对话主模型和 API 地址。');
+                }
+                const previous = chatHistory.value[index].replySuggestions;
+                const refresh = Array.isArray(previous) ? `\n请换一组行动，避免重复这些选项：${JSON.stringify(previous)}` : '';
+                const history = getPostprocessedChatMessages(chatHistory.value.slice(Math.max(0, index - 7), index + 1))
+                    .map(item => `${item.name || item.role}：${parseCot(item.content).main}`)
+                    .join('\n')
+                    .slice(-8000);
+                const response = await requestTrackedChatCompletion({
+                    model: settings.model,
+                    temperature: Math.min(settings.temperature, 0.8),
+                    stream: false,
+                    signal,
+                    messages: [
+                        { role: 'system', content: `根据这段角色扮演对话，为用户生成恰好 3 条下一步可发送的行动或台词。
+以玩家的口吻写可直接发送的短句，延续玩家之前的视角和语言。每条不超过 100 字。三个选项应有不同的行动意图，可以是台词或动作。不要替其他角色作答、预判结果或添加列表序号。
+只返回 JSON：{"suggestions":["选项一","选项二","选项三"]}。` },
+                        { role: 'user', content: `${getCurrentCharacterPrompt()}\n用户设定：${buildUserInfoPrompt()}\n对话：\n${history}${refresh}` }
+                    ]
+                }, 'chat');
+                const text = parseCot(response.content).main.trim()
+                    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+                return JSON.parse(text)?.suggestions;
+            }
+        });
+        const latestReply = computed(() => chatHistory.value.findLast(message =>
+            message.role === 'assistant' && !message.responseError && parseCot(message.content).main.trim()));
+        const requestLatestSuggestions = async () => {
+            const target = latestReply.value;
+            if (!target) return;
+            showChatModelSelector.value = false;
+            anko.draft.open = false;
+            await replyAssist.generate(target);
+            await nextTick();
+            if (latestReply.value !== target || isConversationBusy.value) return;
+            const index = chatHistory.value.indexOf(target);
+            const options = chatContainer.value?.querySelector(`[data-chat-index="${index}"] .reply-suggestions`);
+            if (!options || !inputBox.value) return;
+            const rect = options.getBoundingClientRect();
+            if (rect.top < 0 || rect.bottom > inputBox.value.getBoundingClientRect().top) {
+                options.scrollIntoView({ block: 'center' });
+            }
+        };
+        let suggestedDraft = null;
+        watch(userInput, value => {
+            if (value !== suggestedDraft?.value) suggestedDraft = null;
+        });
+        const useReplySuggestion = async (text) => {
+            // Only replace our own last insertion; keep anything the player typed.
+            const draft = suggestedDraft?.value === userInput.value ? suggestedDraft.prefix : userInput.value;
+            const prefix = draft && !draft.endsWith('\n') ? `${draft}\n` : draft;
+            suggestedDraft = { prefix, value: prefix + text };
+            userInput.value = suggestedDraft.value;
+            await nextTick();
+            inputBox.value?.focus();
         };
 
         const scrollChatToBottom = async () => {
@@ -3788,6 +3887,7 @@ const app = createApp({
                     finalContent = msg.originalCot + '\n\n' + finalContent;
                 }
                 msg.content = finalContent;
+                delete msg.replySuggestions;
                 delete msg.styleFilterHits;
                 openStyleFilterMessageKey.value = '';
                 clearMessageEditState(msg);
@@ -4291,7 +4391,8 @@ const app = createApp({
             const obfuscateInput = /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
-            const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
+            const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE
+                ? getEnabledActiveTools().filter(tool => !latestUserMessage?.anko || tool.type !== ACTIVE_TOOL_RANDOM_TYPE) : [];
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -4944,6 +5045,11 @@ const app = createApp({
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
                     activeToolHandoffPending.value = false;
+                }
+                if (settings.replyAssistEnabled && !toolResponse && !wasCancelled && !generationFailed
+                    && assistantMessage && assistantMessage === chatHistory.value.at(-1)
+                    && assistantMessage === latestReply.value) {
+                    void replyAssist.generate(assistantMessage);
                 }
                 const needsPostGenerationTurns = !wasCancelled && !generationFailed
                     && !toolResponse
@@ -6158,6 +6264,7 @@ const app = createApp({
         };
 
         const abortConversationBackgroundWork = () => {
+            replyAssist.cancelAll();
             abortUiTemplateUpdate();
             abortClassicBatchExtraction();
         };
@@ -8606,6 +8713,8 @@ const app = createApp({
                 });
             },
             toggleNavigation, closeNavigation,
+            anko, rollAnko: () => anko.toss(generateRandomResultForTool),
+            replyAssist, useReplySuggestion, latestReply, requestLatestSuggestions,
             fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,

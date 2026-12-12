@@ -2613,3 +2613,69 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     }
     .island-button { width: 2.25rem; height: 2.25rem; }
 }
+
+/* Anko: anchor to the composer, keeping the chat scroll position unchanged. */
+.anko-panel {
+    position: absolute; bottom: calc(100% + .6rem); left: 0; right: 0; z-index: 50;
+    display: grid; gap: .5rem; max-height: max(10rem, calc(100dvh - 13rem));
+    overflow: auto; overscroll-behavior: contain; color: var(--c-text); overflow-wrap: anywhere;
+}
+.anko-panel input {
+    min-width: 0; width: 100%; padding: .4rem .5rem; border-radius: .55rem;
+    background: rgb(var(--gray-500) / .08); color: inherit;
+}
+.anko-panel input:focus-visible { outline: 2px solid rgb(var(--primary-500)); }
+.anko-row { display: grid; grid-template-columns: 2rem minmax(0,1fr) 2rem; align-items: center; gap: .25rem; }
+.anko-track, .anko-actions { display: flex; gap: .3rem; }
+.anko-track, .anko-row span { font: 600 .75rem var(--font-mono); text-align: center; }
+.anko-track span { flex: 1; padding: .25rem 0; border-radius: .45rem; background: rgb(var(--primary-500) / .09); }
+.anko-track .is-hit, .anko-actions .anko-primary { background: rgb(var(--primary-600)); color: white; }
+.anko-track.is-rolling span { animation: anko-step .14s ease-out calc(var(--n) * 50ms); }
+@keyframes anko-step { 50% { transform: translateY(-3px); background: rgb(var(--primary-400)); } }
+.anko-row.is-hit { color: var(--c-accent-text); font-weight: 700; }
+.anko-actions button { flex: 1; border-radius: .7rem; background: rgb(var(--gray-500) / .12); padding: .55rem .2rem; }
+.anko-actions button:disabled { opacity: .45; cursor: not-allowed; }
+.anko-record { padding: .7rem .8rem; overflow-wrap: anywhere; line-height: 1.75; }
+.anko-record > summary {
+    position: relative; padding-right: 1rem; list-style: none; cursor: pointer;
+}
+.anko-record > summary > b,
+.anko-record > summary > strong { display: block; }
+.anko-record > summary > b { margin-bottom: .2rem; }
+.anko-record > summary > strong { margin-top: .3rem; }
+.anko-record > summary::-webkit-details-marker { display: none; }
+.anko-record > summary::after {
+    position: absolute; top: .45em; right: .15rem; width: .4rem; height: .4rem;
+    border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+    content: ""; transform: rotate(45deg); transition: transform .15s ease;
+}
+.anko-record[open] > summary::after { transform: rotate(225deg); }
+.anko-record[open] > div { margin-top: .35rem; }
+
+.reply-suggestions { display: grid; gap: .4rem; margin-top: .5rem; max-width: 100%; overflow-wrap: anywhere; }
+.island-tools { min-width: 0; }
+.island-actions { flex: none; }
+.island-reply {
+    display: inline-flex; align-items: center; justify-content: center; gap: .3rem;
+    min-width: 5.5rem; height: 2.25rem; padding: 0 .5rem; border-radius: .75rem;
+    background: var(--c-accent-soft); color: var(--c-accent-text);
+    font-size: .8125rem; font-weight: 600; white-space: nowrap;
+}
+.island-reply svg { width: 1.125rem; height: 1.125rem; }
+.island-reply:hover:not(:disabled) { background: rgb(var(--primary-500) / .18); }
+@media (max-width: 480px) {
+    .island-reply { min-width: 2.25rem; padding: 0; }
+    .island-reply span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
+@media (max-width: 380px) {
+    .island-toolbar, .island-toolbar .island-actions { gap: .25rem; }
+    .island-toolbar .island-tools { gap: 0; }
+}
+.reply-options { display: grid; gap: .35rem; }
+.reply-options button {
+    padding: .45rem .75rem; border: 1px solid var(--c-border); border-radius: .85rem;
+    background: var(--c-surface); color: var(--c-text-2); text-align: left; font-size: .85rem;
+    line-height: 1.55; overflow-wrap: anywhere;
+}
+.reply-options button:hover:not(:disabled) { border-color: var(--c-accent-edge); background: var(--c-accent-soft); }
+:is(.island-reply, .reply-options button):disabled { opacity: .55; cursor: not-allowed; }
