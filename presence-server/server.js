@@ -30,7 +30,7 @@ const refreshLatestVersionId = () => {
         })
         .then(source => {
             const announcement = source.match(
-                /window\.RPHubLatestUpdate\s*=\s*Object\.freeze\(\s*\{\s*id\s*:\s*(\d{5})\s*,\s*title:\s*'RP-Hub \d+\.\d+\.\d+\+momijineko'/
+                /window\.RPHubLatestUpdate\s*=\s*Object\.freeze\(\s*\{\s*id\s*:\s*(\d{5})\s*,\s*title:\s*'RP-Hub \d+\.\d+\.\d+ · 二开 \d+\.\d+\.\d+'/
             );
             if (!announcement) throw new Error('No momijineko release found');
             latestVersionId = Math.max(latestVersionId ?? 0, Number(announcement[1]));

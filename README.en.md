@@ -92,7 +92,7 @@ RP-Hub/
 
 ### Fork releases
 
-This fork maintains its own version sequence starting from `2.1.0`. New Git tags and announcements use the full version, for example `2.2.0+momijineko`. On merges into `develop`, the release workflow compares `package.json` with `+momijineko` tags only. The suffix identifies the distribution and does not affect version precedence.
+The fork starts from `0.0.0` and uses independent SemVer. Fixes increment patch, features increment minor, and breaking changes increment major. In `package.json`, `version` tracks the fork and `upstreamVersion` records the upstream baseline actually integrated. Update that baseline when syncing upstream. Announcements and Releases display `RP-Hub 2.0.6 · 二开 0.2.0`; Git tags use `momijineko-v0.2.0`. Releases only compare fork tags. PR #1 is fork version `0.1.0`; merging PR #2 produces `0.2.0`.
 
 ### Optional Update-Check Service
 

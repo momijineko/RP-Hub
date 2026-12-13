@@ -20,24 +20,30 @@ test('fork releases advance independently of upstream tags', t => {
     const pkg = join(cwd, 'package.json');
     writeFileSync(source, "window.RPHubLatestUpdate = Object.freeze({ id: 10227, title: 'RP-Hub 2.1.0', content: `old` });");
 
-    function release(version, title, expected, id) {
-        writeFileSync(pkg, JSON.stringify({ version }));
+    function release(version, title, expected, id, upstreamVersion = '2.0.6', body = 'Example $&') {
+        writeFileSync(pkg, JSON.stringify({ version, upstreamVersion }));
         execFileSync(process.execPath, [script], {
             cwd,
-            env: { ...process.env, PR_TITLE: title, PR_NUMBER: '2', PR_BODY: 'Example $&' }
+            env: { ...process.env, PR_TITLE: title, PR_NUMBER: '2', PR_BODY: body }
         });
         assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).version, expected);
         const announcement = readFileSync(source, 'utf8');
         assert.ok(announcement.includes(`id: ${id},`));
-        assert.ok(announcement.includes(`title: 'RP-Hub ${expected}'`));
-        assert.ok(announcement.includes('Example $&'));
-        git('tag', expected);
+        assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).upstreamVersion, upstreamVersion);
+        assert.ok(announcement.includes(`title: 'RP-Hub ${upstreamVersion} · 二开 ${expected}'`));
+        assert.ok(announcement.includes(body));
+        git('tag', `momijineko-v${expected}`);
     }
 
-    release('2.1.0', 'fix: migrate', '2.1.1+momijineko', 10228);
-    for (const tag of ['2.1.0', '2.2.0', '9.9.9', '10.0.0+other']) git('tag', tag);
-    release('2.1.1+momijineko', 'feat(chat): dice', '2.2.0+momijineko', 10229);
-    release('2.1.0+momijineko', 'fix: chat', '2.2.1+momijineko', 10230);
-    release('2.3.0+momijineko', 'fix: sync', '2.3.1+momijineko', 10231);
-    release('2.3.1+momijineko', 'Feat(api)!: change', '3.0.0+momijineko', 10232);
+    release('0.0.0', 'feat(sessions): sessions', '0.1.0', 10228);
+    for (const tag of ['2.1.0', '9.9.9', '2.2.0+momijineko', 'momijineko-vinvalid']) git('tag', tag);
+    release('0.1.0', 'feat(chat): dice', '0.2.0', 10229);
+    release('0.1.0', 'fix: chat', '0.2.1', 10230);
+    release('0.3.0', 'fix: sync', '0.3.1', 10231, '2.0.7');
+    release('0.3.1', 'Feat(api)!: change', '1.0.0', 10232, '2.0.7');
+    release('1.0.0', 'fix: change', '2.0.0', 10233, '2.0.7', 'BREAKING CHANGE: format');
+    writeFileSync(pkg, JSON.stringify({ version: '2.0.0' }));
+    assert.throws(() => execFileSync(process.execPath, [script], {
+        cwd, stdio: 'pipe', env: { ...process.env, PR_TITLE: 'fix: missing baseline', PR_NUMBER: '2' }
+    }), /Invalid upstreamVersion/);
 });

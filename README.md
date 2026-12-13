@@ -91,7 +91,7 @@ RP-Hub/
 
 ### 二开版本
 
-本仓库从 `2.1.0` 开始独立维护版本。后续发布使用 `2.2.0+momijineko` 这样的完整版本号作为 Git 标签和公告标题中的版本。合并到 `develop` 时，自动发布只比较 `package.json` 和带 `+momijineko` 的标签，忽略原版标签。`+momijineko` 标识发行来源，不参与版本大小比较。
+二开版本从 `0.0.0` 起步，使用独立的 SemVer。修复递增 patch，新增功能递增 minor，破坏性变更递增 major。`package.json` 的 `version` 保存二开版本，`upstreamVersion` 保存实际已同步的上游基线，同步上游时一并更新。公告和 Release 显示为 `RP-Hub 2.0.6 · 二开 0.2.0`，Git 标签使用 `momijineko-v0.2.0`。自动发布只比较二开标签，忽略原版标签。PR #1 对应二开 `0.1.0`，PR #2 合并后对应 `0.2.0`。
 
 ### 可选的更新检测服务
 

@@ -11,17 +11,20 @@ if (!title || !pullRequestNumber) {
 
 const packagePath = 'package.json';
 const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
-const forkSuffix = '+momijineko';
-const numericVersion = /^\d+\.\d+\.\d+$/;
-const currentPackageVersion = stripForkSuffix(packageJson.version);
+const tagPrefix = 'momijineko-v';
+const numericVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+const currentPackageVersion = packageJson.version;
 if (!numericVersion.test(currentPackageVersion)) {
     throw new Error(`Invalid package.json version: ${packageJson.version}`);
 }
+if (!numericVersion.test(packageJson.upstreamVersion)) {
+    throw new Error(`Invalid upstreamVersion: ${packageJson.upstreamVersion}`);
+}
 
 // Upstream tags have an independent history, even when they have higher version numbers.
-const tags = execFileSync('git', ['tag', '--list', `*${forkSuffix}`], { encoding: 'utf8' })
+const tags = execFileSync('git', ['tag', '--list', `${tagPrefix}*`], { encoding: 'utf8' })
     .split(/\r?\n/)
-    .map(stripForkSuffix)
+    .map(tag => tag.slice(tagPrefix.length))
     .filter(tag => numericVersion.test(tag))
     .sort((left, right) => compareVersions(right, left));
 
@@ -37,8 +40,8 @@ const [nextMajor, nextMinor, nextPatch] = breaking
     : isFeature
         ? [major, minor + 1, 0]
         : [major, minor, patch + 1];
-// Build metadata identifies fork releases without changing SemVer precedence or marking them prereleases.
-const version = `${nextMajor}.${nextMinor}.${nextPatch}${forkSuffix}`;
+const version = `${nextMajor}.${nextMinor}.${nextPatch}`;
+const releaseTitle = `RP-Hub ${packageJson.upstreamVersion} · 二开 ${version}`;
 
 const announcement = body || `Changes from pull request #${pullRequestNumber}.`;
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
@@ -59,9 +62,9 @@ if (latestUpdateId > 99999) {
 const replacement = [
     'window.RPHubLatestUpdate = Object.freeze({',
     `    id: ${latestUpdateId},`,
-    `    title: 'RP-Hub ${version}',`,
+    `    title: '${releaseTitle}',`,
     '    content: `',
-    `### RP-Hub ${version}`,
+    `### ${releaseTitle}`,
     '',
     escapedAnnouncement,
     '',
@@ -75,12 +78,7 @@ await writeFile(sourcePath, source);
 
 packageJson.version = version;
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
-console.log(`Prepared RP-Hub ${version} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
-
-function stripForkSuffix(version) {
-    if (typeof version !== 'string') return '';
-    return version.endsWith(forkSuffix) ? version.slice(0, -forkSuffix.length) : version;
-}
+console.log(`Prepared ${releaseTitle} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
 
 function compareVersions(left, right) {
     const a = left.split('.').map(Number);
