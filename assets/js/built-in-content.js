@@ -760,9 +760,9 @@ ${closingInstruction}
 // --- Update announcement (keep this section at the bottom) ---
 window.RPHubLatestUpdate = Object.freeze({
     id: 10227,
-    title: 'RP-Hub 2.1.0',
+    title: 'RP-Hub 2.0.6 · 二开 0.1.0',
     content: `
-### RP-Hub 2.1.0
+### RP-Hub 2.0.6 · 二开 0.1.0
 
 ## Summary
 - Add independent sessions under each character card, with isolated chat, memories, variables, and story branches.
@@ -773,7 +773,6 @@ window.RPHubLatestUpdate = Object.freeze({
 - Verified session isolation, branch isolation, reload recovery, and pagination in the in-app browser.
 - Checked JavaScript syntax and Git diff formatting locally.
 
-The first merge to establish release automation is currently configured to increment the patch version by default.
 
 #### 更新时间：2026-12-13
     `
