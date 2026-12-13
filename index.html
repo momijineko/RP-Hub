@@ -6,6 +6,7 @@
     <script src="assets/js/theme.js"></script>
     <meta name="viewport"
         content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
+    <meta name="rphub-update-check" content="github">
     <meta name="rphub-update-api" content="https://rphub-presence.zeabur.app">
     <title>RP Hub</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -339,6 +340,17 @@
                                                 </button>
                                             </div>
                                         </div>
+                                        <details v-else-if="msg.role === 'user' && anko.isRecord(msg.anko)" class="anko-record text-sm">
+                                            <summary class="cursor-pointer">
+                                                <b>安科 · 1D10 → {{ msg.anko.roll }}</b>
+                                                <span>{{ msg.anko.question }}</span>
+                                                <strong>{{ msg.anko.outcomes[anko.hitIndex(msg.anko.roll)] }}</strong>
+                                            </summary>
+                                            <div v-for="(text, i) in msg.anko.outcomes" :key="i" class="mt-1"
+                                                :class="i === anko.hitIndex(msg.anko.roll) ? 'font-bold' : 'opacity-75'">
+                                                {{ anko.ranges[i] }}　{{ text }}
+                                            </div>
+                                        </details>
                                         <div v-else-if="msg.isTriggered && !msg.showRaw" @click="msg.showRaw = true"
                                             class="px-4 py-3 flex items-center space-x-2 text-primary-800/80 select-none cursor-pointer hover:bg-primary-50 transition-colors"
                                             :title="msg.content">
@@ -518,6 +530,17 @@
                                                 role="alert">{{ msg.responseError }}</div>
                                         </div>
                                     </div>
+                                    <div v-if="msg.role === 'assistant' && (replyAssist.hasOptions(msg) || replyAssist.error(msg))
+                                        && !msg.isEditing_Message && !msg.responseError
+                                        && !(index === chatHistory.length - 1 && isConversationBusy)
+                                        && !isMessageThinkingOrRunning(msg) && parseCot(msg.content).main.trim()"
+                                        class="reply-suggestions" :aria-busy="replyAssist.isLoading(msg)">
+                                        <div v-if="replyAssist.hasOptions(msg)" class="reply-options" aria-live="polite">
+                                            <button v-for="suggestion in msg.replySuggestions" :key="suggestion" type="button"
+                                                @click="useReplySuggestion(suggestion)" :disabled="isConversationBusy">{{ suggestion }}</button>
+                                        </div>
+                                        <p v-if="replyAssist.error(msg)" class="text-xs text-red-600" role="status">{{ replyAssist.error(msg) }}</p>
+                                    </div>
 
                                     <!-- Message Actions -->
                                     <div v-if="!msg.isEditing_Message && !isMessageThinkingOrRunning(msg) && !(index === chatHistory.length - 1 && !msg.isSelf && isGenerating) && !(msg.isSelf && isConversationBusy && !chatHistory.slice(index + 1).some(m => m.isSelf))"
@@ -533,7 +556,7 @@
                                                 </path>
                                             </svg>
                                         </button>
-                                        <button @click="editMessage(index)"
+                                        <button v-if="!anko.isRecord(msg.anko)" @click="editMessage(index)"
                                             class="message-action-button"
                                             title="编辑">
                                             <svg class="w-3.5 h-3.5 md:w-4 md:h-4" fill="none" stroke="currentColor"
@@ -781,13 +804,50 @@
                                 </div>
                             </div>
                         </transition>
+                        <section v-if="anko.draft.open" class="anko-panel chat-quick-panel rounded-2xl p-3 text-sm"
+                            role="dialog" aria-label="安科骰表" @keydown.esc.stop="anko.draft.open = false" @click.stop>
+                            <div class="flex items-center justify-between">
+                                <strong class="text-primary-600">安科 · 1D10</strong>
+                                <button @click="anko.draft.open = false" class="text-xs">收起</button>
+                            </div>
+                            <input v-model="anko.draft.question" maxlength="160" aria-label="安科问题"
+                                placeholder="留空由 AI 出题，或输入想判定的问题" :readonly="anko.draft.loading || anko.draft.rolling || !!anko.draft.roll">
+                            <div class="anko-track" :class="{'is-rolling': anko.draft.rolling}" aria-hidden="true">
+                                <span v-for="n in 10" :key="n" :style="{'--n': n}" :class="{'is-hit': anko.draft.roll === n}">{{ n }}</span>
+                            </div>
+                            <label v-for="(range, i) in anko.ranges" :key="i" class="anko-row"
+                                :class="{'is-hit': anko.draft.roll && anko.hitIndex(anko.draft.roll) === i}">
+                                <span>{{ range }}</span>
+                                <input v-model="anko.draft.outcomes[i]" maxlength="100" :placeholder="['顺势发展','合理变化','意外','罕见转折'][i]"
+                                    :readonly="anko.draft.loading || anko.draft.rolling || !!anko.draft.roll">
+                                <span>{{ 40 - i * 10 }}%</span>
+                            </label>
+                            <p v-if="anko.draft.error" role="alert" class="text-xs text-red-600">{{ anko.draft.error }}</p>
+                            <p v-if="anko.draft.rolling" role="status">掷骰中…</p>
+                            <p v-else-if="anko.draft.roll" role="status" class="text-primary-600 font-bold">
+                                掷出 {{ anko.draft.roll }} · {{ anko.draft.outcomes[anko.hitIndex(anko.draft.roll)] }}
+                            </p>
+                            <div class="anko-actions">
+                                <button v-if="anko.draft.loading" @click="anko.cancel">出题中 · 取消</button>
+                                <template v-else-if="!anko.draft.roll">
+                                    <button v-if="userInput.trim()" @click="anko.draft.question = userInput.trim().slice(0,160)">用草稿</button>
+                                    <button @click="anko.generate()" :disabled="anko.draft.rolling">{{ anko.ready ? '换一组' : '生成骰表' }}</button>
+                                    <button class="anko-primary" @click="rollAnko" :disabled="!anko.ready || anko.draft.rolling">掷骰</button>
+                                </template>
+                                <template v-else>
+                                    <button @click="anko.reset" :disabled="anko.draft.rolling">放弃</button>
+                                    <button @click="rollAnko" :disabled="anko.draft.rolling">重掷</button>
+                                    <button class="anko-primary" @click="anko.confirm" :disabled="anko.draft.rolling">按结果续写</button>
+                                </template>
+                            </div>
+                        </section>
                         <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
                             @blur="handleChatInputBlur" enterkeyhint="enter"
                             :placeholder="'输入消息...'"
                             class="island-input chat-input-scrollbar"
                             rows="1" ref="inputBox"></textarea>
                         <div class="island-toolbar">
-                            <div class="flex items-center gap-0.5">
+                            <div class="island-tools flex items-center gap-0.5">
                                 <!-- Send Image Button -->
                                 <button type="button" @click="requestChatImageSelection($refs.chatImageInput)"
                                     :disabled="isConversationBusy" class="island-button"
@@ -832,9 +892,18 @@
                                         <use href="#icon-story-branch"></use>
                                     </svg>
                                 </button>
+                                <button @click="showChatModelSelector = false; anko.draft.open = !anko.draft.open"
+                                    class="island-button" :class="{'is-active': anko.draft.open || anko.draft.roll}"
+                                    :disabled="isConversationBusy || !currentCharacter" title="安科 · 掷骰决定剧情"
+                                    aria-label="安科" :aria-expanded="anko.draft.open">
+                                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+                                        <circle v-for="n in [8,12,16]" :key="n" :cx="n" :cy="n" r="1.6"/>
+                                    </svg>
+                                </button>
                             </div>
-                            <div class="flex items-center gap-1.5">
-                                <button @click.stop="showChatModelSelector = !showChatModelSelector"
+                            <div class="island-actions flex items-center gap-1.5">
+                                <button @click.stop="anko.draft.open = false; showChatModelSelector = !showChatModelSelector"
                                     class="island-button" :class="{ 'is-active': showChatModelSelector }"
                                     title="快捷面板" aria-label="快捷面板" aria-controls="chat-quick-panel" :aria-expanded="showChatModelSelector">
                                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
@@ -843,6 +912,19 @@
                                             d="M4 6h5m4 0h7M9 4v4M4 12h10m4 0h2m-6-2v4M4 18h3m4 0h9m-13-2v4">
                                         </path>
                                     </svg>
+                                </button>
+                                <button type="button" class="island-reply" @click="requestLatestSuggestions"
+                                    :disabled="isConversationBusy || !latestReply || latestReply.isEditing_Message || replyAssist.isLoading(latestReply)"
+                                    :aria-busy="replyAssist.isLoading(latestReply)"
+                                    :title="replyAssist.hasOptions(latestReply) ? '帮我回复 · 重新生成建议' : '帮我回复'">
+                                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                        :class="{ 'animate-spin': replyAssist.isLoading(latestReply) }">
+                                        <path v-if="replyAssist.isLoading(latestReply)" d="M12 3a9 9 0 1 1-9 9"/>
+                                        <path v-else-if="replyAssist.hasOptions(latestReply)" d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6"/>
+                                        <path v-else fill="currentColor" stroke="none" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/>
+                                    </svg>
+                                    <span>{{ replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复' }}</span>
                                 </button>
                                 <button v-if="!isConversationBusy" @click="sendMessage"
                                     :disabled="(!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
@@ -1648,6 +1730,15 @@
                                         <div class="settings-toggle"></div>
                                     </div>
                                 </label>
+                                <label class="settings-toggle-row group">
+                                    <span class="text-sm font-medium text-gray-600">自动生成回复建议
+                                        <small class="block text-xs text-gray-500">每次角色回复后额外调用一次主模型</small>
+                                    </span>
+                                    <span class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" v-model="settings.replyAssistEnabled" class="settings-toggle-input sr-only">
+                                        <span class="settings-toggle"></span>
+                                    </span>
+                                </label>
                             </div>
 
                             <!-- Font Settings -->
@@ -1676,7 +1767,7 @@
                             </div>
 
                             <!-- Backup & Transfer: the details live in its dialog -->
-                            <div v-if="cloudBackup.enabled" class="pt-6 border-t border-gray-100 mt-6">
+                            <div class="pt-6 border-t border-gray-100 mt-6">
                                 <h4 class="settings-subheading flex items-center mb-4">
                                     <svg class="w-4 h-4 mr-2 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -1686,15 +1777,24 @@
                                     备份与转移
                                 </h4>
                                 <div class="grid grid-cols-2 gap-3">
-                                    <button type="button" @click="openCloudBackup('upload')" class="settings-action gap-2 min-h-[2.875rem]">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
-                                        上传备份
-                                    </button>
-                                    <button type="button" @click="openCloudBackup('download')" class="settings-action gap-2 min-h-[2.875rem]">
+                                    <button type="button" @click="openBackup('export')" class="settings-action gap-2 min-h-[2.875rem]">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg>
-                                        下载备份
+                                        本地导出
+                                    </button>
+                                    <button type="button" @click="openBackup('local')" class="settings-action gap-2 min-h-[2.875rem]">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
+                                        本地导入
+                                    </button>
+                                    <button type="button" disabled title="暂不支持新建云备份" class="settings-action gap-2 min-h-[2.875rem]">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18a5 5 0 01-1-9.9A7 7 0 0118 9a4.5 4.5 0 010 9M12 21V11m-4 4 4-4 4 4"></path></svg>
+                                        新建云备份
+                                    </button>
+                                    <button type="button" @click="openBackup('original')" :disabled="!backup.enabled" class="settings-action gap-2 min-h-[2.875rem]">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18a5 5 0 01-1-9.9A7 7 0 0118 9a4.5 4.5 0 010 9M12 11v10m-4-4 4 4 4-4"></path></svg>
+                                        导入原版备份
                                     </button>
                                 </div>
+                                <p class="mt-3 text-xs leading-relaxed text-gray-500">云备份暂时只读。已有原版密钥可用于导入。</p>
                             </div>
                         </div>
                     </div>
@@ -2465,67 +2565,47 @@
 
         <retry-confirm-modal :state="globalConfirmModal"></retry-confirm-modal>
 
-        <!-- Backup & Transfer dialog: upload on one device, download with the key on another -->
-        <modal-shell :show="!!cloudBackup.mode" :close-on-backdrop="!cloudBackup.busy" @close="closeCloudBackup"
+        <modal-shell :show="!!backup.mode" :close-on-backdrop="!backup.busy" @close="openBackup('')"
             overlay-class="z-[90] p-4" panel-class="compact-modal-panel">
             <div class="choice-modal">
                 <div class="choice-modal__head">
-                    <div>
-                        <h3>{{ cloudBackup.mode === 'upload' ? '上传备份' : '下载备份' }}</h3>
-                        <p>{{ cloudBackup.mode === 'upload' ? '全部角色卡和对应的聊天记录' : '输入上传时得到的密钥，把角色卡和聊天合并到本机' }}</p>
-                    </div>
-                    <button type="button" @click="closeCloudBackup" :disabled="cloudBackup.busy" class="modal-close-button disabled:opacity-40" aria-label="关闭">
+                    <h3>{{ backup.mode === 'export' ? '本地导出' : backup.mode === 'local' ? '本地导入' : '导入原版备份' }}</h3>
+                    <button type="button" @click="openBackup('')" :disabled="backup.busy" class="modal-close-button disabled:opacity-40" aria-label="关闭">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                     </button>
                 </div>
-
-                <template v-if="cloudBackup.mode === 'upload'">
-                    <ul class="mt-4 space-y-1.5 pl-4 list-disc text-[13px] leading-relaxed text-gray-500">
-                        <li>上传后得到一个密钥，15 天内在其他设备点“下载备份”输入即可恢复</li>
-                        <li>单次最多 1GB，云端已有的相同内容会自动跳过</li>
-                        <li>重新上传会生成新密钥，这台设备上一次的密钥随即作废</li>
-                        <li>密钥相当于取件码，拿到的人都能下载这份备份，请勿外传</li>
-                    </ul>
-                    <div v-if="cloudBackup.key && !cloudBackup.progress" class="mt-5 rounded-xl border border-gray-200 bg-gray-50 px-4 py-4 text-center">
-                        <div class="text-xs text-gray-500">备份密钥</div>
-                        <div class="mt-1 font-mono text-xl font-bold tracking-widest text-gray-900 select-all">{{ cloudBackup.key }}</div>
-                        <div class="mt-1 text-xs text-gray-400">有效期至 {{ formatCloudBackupTime(cloudBackup.expiresAt) }}</div>
-                        <button type="button" @click="copyCloudBackupKey" class="settings-action mt-3">复制密钥</button>
-                    </div>
-                </template>
-
-                <template v-else>
-                    <ul class="mt-4 space-y-1.5 pl-4 list-disc text-[13px] leading-relaxed text-gray-500">
-                        <li>本机没有的角色卡会新增进来</li>
-                        <li>本机已有、而且完全相同的角色卡，连同聊天一起跳过，保留本机的</li>
-                        <li>本机已有但内容不同的角色卡，以备份为准，连同聊天一起替换</li>
-                        <li>本机其他角色卡不受影响，完成后页面会自动刷新</li>
-                    </ul>
-                    <input v-model="cloudBackup.restoreKey" type="text" autocomplete="off" spellcheck="false"
-                        maxlength="24" placeholder="XXXX-XXXX-XXXX-XXXX" :disabled="cloudBackup.busy" @keydown.enter="startCloudRestore"
-                        class="mt-4 w-full bg-gray-50/60 border border-gray-300 rounded-lg px-4 py-3 text-center font-mono text-lg tracking-widest uppercase text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none transition-all">
-                </template>
-
-                <div v-if="cloudBackup.progress" class="mt-5">
-                    <div class="mb-2 flex items-center justify-between gap-3 text-xs font-semibold text-gray-600">
-                        <span>{{ cloudBackup.progress.label }}</span>
-                        <span class="tabular-nums">{{ Math.floor(cloudBackup.progress.percent) }}%</span>
-                    </div>
-                    <div class="h-2 overflow-hidden rounded-full bg-primary-50">
-                        <div class="h-full rounded-full bg-primary-500 transition-[width] duration-300" :style="{ width: cloudBackup.progress.percent + '%' }"></div>
-                    </div>
-                    <p class="mt-2 h-4 text-xs tabular-nums text-gray-400">{{ cloudBackup.progress.detail }}</p>
-                </div>
-
-                <div class="mt-5 flex gap-2">
-                    <button v-if="cloudBackup.mode === 'upload'" type="button" @click="startCloudBackup" :disabled="cloudBackup.busy"
-                        class="modal-primary-button flex-1 justify-center disabled:opacity-60">
-                        {{ cloudBackup.busy ? '上传中...' : (cloudBackup.key ? '重新上传' : '开始上传') }}
-                    </button>
-                    <button v-else type="button" @click="startCloudRestore" :disabled="cloudBackup.busy || !cloudBackup.restoreKey.trim()"
-                        class="modal-primary-button flex-1 justify-center disabled:opacity-60">
-                        {{ cloudBackup.busy ? '下载中...' : '开始下载' }}
-                    </button>
+                <div class="mt-4 space-y-3 text-sm leading-relaxed text-gray-600">
+                    <template v-if="backup.mode === 'export'">
+                        <p>将所有角色卡、会话、剧情分支、聊天和总结记忆保存为一个 JSON 文件。</p>
+                        <p>包含个人资料、预设、世界书、正则、界面模板和偏好设置。接口地址和 API 密钥不随文件导出。</p>
+                        <p>备份文件未加密，请妥善保管。</p>
+                        <button type="button" @click="exportLocalBackup" :disabled="backup.busy" class="modal-primary-button w-full justify-center disabled:opacity-60">导出 JSON 文件</button>
+                    </template>
+                    <template v-else-if="backup.preview">
+                        <p v-if="backup.preview.filename" class="break-all text-xs">{{ backup.preview.filename }}</p>
+                        <p>共 {{ backup.preview.count }} 张角色卡，{{ backup.preview.chats }} 份聊天记录。导入完成后页面将刷新。</p>
+                        <p v-if="backup.preview.copies">其中 {{ backup.preview.copies }} 张卡已存在，将另存为副本，保留本机聊天。</p>
+                        <label v-if="backup.preview.hasConfig" class="flex items-start gap-2">
+                            <input type="checkbox" class="mt-1" v-model="backup.includeConfig" :disabled="backup.busy">
+                            <span>用备份替换个人资料、预设、世界书、正则、全局模板和偏好设置。保留本机接口地址和密钥。</span>
+                        </label>
+                        <button type="button" @click="importBackup" :disabled="backup.busy || (!backup.preview.count && !backup.includeConfig)" class="modal-primary-button w-full justify-center disabled:opacity-60">确认导入</button>
+                    </template>
+                    <template v-else-if="backup.mode === 'local'">
+                        <p>选择由「本地导出」生成的 JSON 备份。确认前不会写入数据。</p>
+                        <input type="file" accept=".json,application/json" aria-label="选择本地备份" :disabled="backup.busy"
+                            @change="if ($event.target.files.length) previewBackup($event.target.files[0]); $event.target.value = ''"
+                            class="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:px-3 file:py-2 file:cursor-pointer">
+                    </template>
+                    <template v-else-if="backup.mode === 'original'">
+                        <p>输入原版云备份的 16 位密钥，读取角色卡、聊天和分支。密钥有效期为 15 天。</p>
+                        <input v-model="backup.restoreKey" type="text" autocomplete="off" spellcheck="false" maxlength="24"
+                            placeholder="XXXX-XXXX-XXXX-XXXX" :disabled="backup.busy" @keydown.enter.prevent="previewBackup()"
+                            class="w-full bg-gray-50/60 border border-gray-300 rounded-lg px-3 py-3 text-center font-mono tracking-wider uppercase text-gray-800">
+                        <button type="button" @click="previewBackup()" :disabled="backup.busy || !backup.restoreKey.trim()" class="modal-primary-button w-full justify-center disabled:opacity-60">读取原版备份</button>
+                    </template>
+                    <p v-if="backup.progress" role="status">{{ backup.progress }}</p>
+                    <p v-if="backup.error" role="alert" class="text-red-500">{{ backup.error }}</p>
                 </div>
             </div>
         </modal-shell>
@@ -2534,8 +2614,8 @@
 
     <script>
         (function (stamp) {
-            ['built-in-content', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'app'].forEach(name => {
+            ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
+                'update-check', 'ui-components', 'anko', 'reply-assist', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

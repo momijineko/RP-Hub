@@ -11,15 +11,21 @@ if (!title || !pullRequestNumber) {
 
 const packagePath = 'package.json';
 const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
+const tagPrefix = 'momijineko-v';
+const numericVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const currentPackageVersion = packageJson.version;
-if (!/^\d+\.\d+\.\d+$/.test(currentPackageVersion || '')) {
-    throw new Error(`Invalid package.json version: ${currentPackageVersion}`);
+if (!numericVersion.test(currentPackageVersion)) {
+    throw new Error(`Invalid package.json version: ${packageJson.version}`);
+}
+if (!numericVersion.test(packageJson.upstreamVersion)) {
+    throw new Error(`Invalid upstreamVersion: ${packageJson.upstreamVersion}`);
 }
 
-const tags = execFileSync('git', ['tag', '--list'], { encoding: 'utf8' })
+// Upstream tags have an independent history, even when they have higher version numbers.
+const tags = execFileSync('git', ['tag', '--list', `${tagPrefix}*`], { encoding: 'utf8' })
     .split(/\r?\n/)
-    .map(tag => tag.trim())
-    .filter(tag => /^\d+\.\d+\.\d+$/.test(tag))
+    .map(tag => tag.slice(tagPrefix.length))
+    .filter(tag => numericVersion.test(tag))
     .sort((left, right) => compareVersions(right, left));
 
 const latestVersion = tags.length && compareVersions(tags[0], currentPackageVersion) > 0
@@ -35,12 +41,31 @@ const [nextMajor, nextMinor, nextPatch] = breaking
         ? [major, minor + 1, 0]
         : [major, minor, patch + 1];
 const version = `${nextMajor}.${nextMinor}.${nextPatch}`;
+const releaseTitle = `RP-Hub ${packageJson.upstreamVersion} · 二开 ${version}`;
 
-const announcement = body || `Changes from pull request #${pullRequestNumber}.`;
+// The PR may include English review notes, test results and versioning directives.
+// Only the user-facing Markdown section belongs in the in-app announcement.
+const notes = body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n?/g, '\n');
+const heading = /^##[ \t]+更新公告[ \t]*$/m.exec(notes);
+const section = heading
+    ? notes.slice(heading.index + heading[0].length).split(/^#{1,2}[ \t]+/m, 1)[0].trim()
+    : '';
+const summary = title.replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '');
+const entries = section.split('\n')
+    .map(line => line.trim())
+    .filter(line => !/^#{1,6}\s/.test(line) && /\p{Script=Han}/u.test(line))
+    .map(line => line.replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1'));
+if (!entries.length) {
+    entries.push(/\p{Script=Han}/u.test(summary) ? summary : '详细改动请查看 GitHub 上的版本说明');
+}
+const announcement = entries.map(text => `- ${text}`).join('\n');
+const releaseDate = new Date().toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+});
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
-const sourcePath = 'assets/js/built-in-content.js';
+const sourcePath = 'assets/js/fork-update.js';
 let source = await readFile(sourcePath, 'utf8');
-const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
+const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*(?:forkVersion:\s*'[^']*'\s*,\s*)?title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
 
 const currentUpdate = source.match(updatePattern);
 if (!currentUpdate) {
@@ -55,23 +80,24 @@ if (latestUpdateId > 99999) {
 const replacement = [
     'window.RPHubLatestUpdate = Object.freeze({',
     `    id: ${latestUpdateId},`,
-    `    title: 'RP-Hub ${version}',`,
+    `    forkVersion: '${version}',`,
+    `    title: '${releaseTitle}',`,
     '    content: `',
-    `### RP-Hub ${version}`,
+    `### ${releaseTitle}`,
     '',
     escapedAnnouncement,
     '',
-    `#### 更新时间：${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })}`,
+    `#### 更新时间：${releaseDate}`,
     '    `',
     '});'
 ].join('\n');
 
-source = source.replace(updatePattern, replacement);
+source = source.replace(updatePattern, () => replacement);
 await writeFile(sourcePath, source);
 
 packageJson.version = version;
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
-console.log(`Prepared RP-Hub ${version} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
+console.log(`Prepared ${releaseTitle} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
 
 function compareVersions(left, right) {
     const a = left.split('.').map(Number);

@@ -73,7 +73,8 @@ RP-Hub/
 │   │   ├── styles.css             # Main page styles
 │   │   └── theme.css              # Shared design tokens (palette, shadows, motion, dark mode)
 │   └── js/
-│       ├── built-in-content.js    # Default presets, mode prompts, artist tags, and announcements
+│       ├── built-in-content.js    # Default presets, mode prompts, artist tags, and upstream notes
+│       ├── fork-update.js         # Fork version and Chinese release notes
 │       ├── core-utils.js          # Shared utilities, character card handling, and configuration
 │       ├── api-utils.js           # HTTP, streaming, tool calls, and empty-response retries
 │       ├── data-services.js       # Storage, memory, context, branches, and UI state
@@ -83,18 +84,24 @@ RP-Hub/
 │       ├── update-check.js        # Optional remote version checks
 │       ├── ui-components.js       # Navigation, selectors, dialogs, and page components
 │       └── app.js                 # Main application logic and page state
-├── presence-server/               # Optional update-check service, not a chat backend
+├── presence-server/               # Optional cloud backup service and legacy update endpoints
 │   └── README.md                  # Deployment, environment variables, and endpoints
 ├── LICENSE
 ├── README.en.md                   # English documentation
 └── README.md                      # Chinese documentation (default)
 ```
 
-### Optional Update-Check Service
+### Fork releases
 
-Set the service URL in `rphub-update-api` in `index.html`; leave it empty to disable remote version checks. The main page checks approximately every 20 seconds while visible. Failures do not affect chat. The service does not store chats, character cards, or API keys, and no longer tracks online user counts.
+The fork starts from `0.0.0` and uses independent SemVer. Fixes increment patch, features increment minor, and breaking changes increment major. In `package.json`, `version` tracks the fork and `upstreamVersion` records the upstream baseline actually integrated. Update that baseline when syncing upstream. Announcements and Releases display `RP-Hub 2.0.6 · 二开 0.2.0`; Git tags use `momijineko-v0.2.0`. Releases only compare fork tags. PR #1 is fork version `0.1.0`; merging PR #2 produces `0.2.0`.
 
-Deploying the service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md) for details. You do not need to deploy it to use the main webpage. If you maintain your own fork, also change the version file URL read by the service to avoid receiving update notifications for the upstream project.
+### Release notifications and cloud backup
+
+The page checks the latest GitHub Release from `momijineko/RP-Hub` every 30 minutes while visible. It compares only fork versions tagged `momijineko-v` and links to the release notes when an update is available. Failed checks do not affect chat. Clear the `content` of `rphub-update-check` in `index.html` to disable checks.
+
+Settings → Backup & Transfer exports characters, sessions, branches, chats, summaries and personal configuration to an unencrypted JSON file. Preview the import before confirming. Existing characters are kept and conflicts are imported as copies. Restoring profiles, presets, world info, regex scripts, global templates and preferences is optional. API endpoints and keys stay on the device.
+
+New cloud backups are disabled. Enter a valid 16-character key from the original app to import its characters, chats and branches. `rphub-update-api` is used only to read these backups. Leaving it empty does not affect local backups.
 
 ---
 

@@ -173,8 +173,26 @@
         return value;
     };
 
+    // Commit a validated snapshot in one transaction so a failed restore leaves no partial chats.
+    const commitBackup = async writes => {
+        const database = await initDB();
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction('store', 'readwrite');
+            transaction.oncomplete = () => resolve();
+            transaction.onabort = () => reject(transaction.error || new Error('导入失败，已取消本次写入'));
+            const store = transaction.objectStore('store');
+            try {
+                for (const [name, value] of writes) store.put(value, storageKey(name));
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
+        });
+    };
+
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
+        commitBackup,
         deleteScopedStoredValue: (name, id) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
         deleteStoredValue: (name) => dbDeleteWithLegacy(storageKey(name), legacyStorageKey(name)),
         getLegacyDb: () => legacyDb,

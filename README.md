@@ -72,7 +72,8 @@ RP-Hub/
 │   │   ├── styles.css             # 主页面样式
 │   │   └── theme.css              # 三个页面共用的设计变量（配色、阴影、动效，含暗色）
 │   └── js/
-│       ├── built-in-content.js    # 默认预设、模式提示词、画师串与更新公告
+│       ├── built-in-content.js    # 默认预设、模式提示词、画师串与原版公告
+│       ├── fork-update.js         # 二开版本与中文更新公告
 │       ├── core-utils.js          # 通用工具、角色卡处理与基础配置
 │       ├── api-utils.js           # HTTP、流式解析、工具调用与空回重试
 │       ├── data-services.js       # 存储、记忆、上下文、分支与 UI 状态
@@ -82,18 +83,24 @@ RP-Hub/
 │       ├── update-check.js        # 可选的远程版本检查
 │       ├── ui-components.js       # 导航、选择器、弹窗与页面组件
 │       └── app.js                 # 主业务入口与页面状态
-├── presence-server/              # 可选更新检测服务，不是聊天后端
+├── presence-server/              # 可选云端备份服务及旧版更新接口
 │   └── README.md                  # 部署方式、环境变量和接口
 ├── LICENSE
 ├── README.en.md                   # 英文说明
 └── README.md                      # 中文说明（默认）
 ```
 
-### 可选的更新检测服务
+### 二开版本
 
-`index.html` 中的 `rphub-update-api` 配置服务地址；内容留空可关闭远程版本检查。主页面可见时约每 20 秒查询一次，失败不影响聊天。该服务不保存聊天、角色卡或密钥，也不再统计在线人数。
+二开版本从 `0.0.0` 起步，使用独立的 SemVer。修复递增 patch，新增功能递增 minor，破坏性变更递增 major。`package.json` 的 `version` 保存二开版本，`upstreamVersion` 保存实际已同步的上游基线，同步上游时一并更新。公告和 Release 显示为 `RP-Hub 2.0.6 · 二开 0.2.0`，Git 标签使用 `momijineko-v0.2.0`。自动发布只比较二开标签，忽略原版标签。PR #1 对应二开 `0.1.0`，PR #2 合并后对应 `0.2.0`。
 
-服务部署需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。仅使用主网页不需要部署它。自行维护分支时，还需调整服务读取的版本文件地址，避免收到上游项目的更新提醒。
+### 更新提醒与云端备份
+
+网页直接查询 `momijineko/RP-Hub` 的最新 GitHub Release，只比较 `momijineko-v` 标签中的二开版本号。页面可见时每 30 分钟检查一次，发现新版可点击查看发布说明。查询失败不影响聊天。将 `index.html` 中 `rphub-update-check` 的 `content` 留空可关闭检查。
+
+在「设置 → 备份与转移」中可将角色卡、所有会话和分支、聊天记录、总结记忆以及个人配置导出为未加密的 JSON 文件。导入前会显示数量，已有角色另存为副本。默认保留本机配置，可勾选恢复个人资料、预设、世界书、正则、全局模板及偏好。接口配置和 API 密钥留在本机。
+
+「新建云备份」暂不可用。「导入原版备份」可用原版的 16 位密钥读取有效期内的角色卡、聊天及分支。`rphub-update-api` 仅用于读取旧备份，留空不影响本地导入导出。
 
 ---
 

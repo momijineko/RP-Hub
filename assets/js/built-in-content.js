@@ -759,21 +759,16 @@ ${closingInstruction}
 
 // --- Update announcement (keep this section at the bottom) ---
 window.RPHubLatestUpdate = Object.freeze({
-    id: 10227,
-    title: 'RP-Hub 2.0.6 · 二开 0.1.0',
+    id: 10226,
+    title: '网站公告',
     content: `
-### RP-Hub 2.0.6 · 二开 0.1.0
+### RP-Hub 2.0.6
 
-## Summary
-- Add independent sessions under each character card, with isolated chat, memories, variables, and story branches.
-- Add session management entry points, rename/delete actions, and newest-first pagination.
-- Add pull request web build checks and automatic semantic version, announcement, tag, and GitHub Release generation after merge into develop.
+- 图片改由聊天主模型直接识别，无需单独配置识图模型
+- 模型设置集中展示聊天主模型、记忆总结模型、记忆向量模型和变量分析模型
+- 优化密钥输入框，未聚焦时不再为复制和查看按钮留白
+- 默认 API 地址更新，同步更新获取 API 的入口
 
-## Validation
-- Verified session isolation, branch isolation, reload recovery, and pagination in the in-app browser.
-- Checked JavaScript syntax and Git diff formatting locally.
-
-
-#### 更新时间：2026-12-13
+#### 更新时间：2026/11/06
     `
 });

@@ -1,342 +1,227 @@
-// Cloud backup: characters and all their chats (branches included, summaries not) go to the update service as
-// pieces named by the SHA-256 of their JSON, so whatever the server already holds is skipped. The key it returns
-// merges them into another device or browser within 15 days. The service is the one in `rphub-update-api`.
+// Local snapshots and read-only migration from the original RP-Hub cloud service.
 (function () {
-    const { reactive } = Vue;
-    const apiUrl = String(document.querySelector('meta[name="rphub-update-api"]')?.content || '')
-        .trim()
-        .replace(/\/+$/, '');
-    const MB = 1024 * 1024;
-    const MAX_BACKUP_BYTES = 1024 * MB;
-    const SCOPED_NAMES = ['chat', 'branches', 'sessions'];
-    const LAST_BACKUP_STORAGE_KEY = 'rp_hub_cloud_backup';
-    const encoder = new TextEncoder();
-    const storage = () => window.RPHubStorage;
-    const formatMB = bytes => `${(bytes / MB).toFixed(1)} MB`;
-
-    const readError = (status, text) => {
-        let message = '';
-        try { message = JSON.parse(text).error; } catch (_) { /* Not JSON. */ }
-        return new Error(message || `云端服务出错（${status}）`);
+    const apiUrl = (document.querySelector('meta[name="rphub-update-api"]')?.content || '').trim().replace(/\/+$/, '');
+    const format = 'rp-hub-local-backup';
+    const scoped = ['chat', 'branches', 'sessions', 'classic_memories'];
+    const lists = ['presets', 'regex', 'global_regex', 'worldinfo', 'global_worldinfo', 'global_ui_templates', 'user_profiles'];
+    const objects = ['user', 'memory_settings', 'worldinfo_settings'];
+    const preferences = [
+        'model', 'temperature', 'reasoningEffort', 'stream', 'activeToolAggressiveness', 'useCharacterBackground',
+        'immersiveMode', 'showLatestUsageBar', 'preventTruncation', 'styleFilterEnabled', 'replyAssistEnabled',
+        'uiTemplateEnabled', 'uiTemplateModel', 'uiTemplateAnalysisDepth', 'uiTemplateInjectContext',
+        'uiTemplateMainModelAnalysis', 'fontSize', 'imageStyle', 'customImageArtists', 'imageModel', 'imageSize',
+        'imageGenCount', 'qualityModel', 'balancedModel', 'fastModel'
+    ];
+    const pick = (source, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
+    const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
+    const owner = id => window.RPHubStoryBranches.getStorySessionOwnerId(id);
+    const requireValid = valid => {
+        if (!valid) throw new Error('备份格式不正确或数据不完整，请检查备份文件。');
     };
-    const request = async (path, options = {}) => {
-        let response;
-        try {
-            response = await fetch(`${apiUrl}${path}`, { cache: 'no-store', ...options });
-        } catch (_) {
-            throw new Error('连不上云端服务，请检查网络后重试');
+    const validate = snapshot => {
+        requireValid(snapshot?.format === format && snapshot.version === 1 && Array.isArray(snapshot.items));
+        const ids = new Set();
+        for (const { card, entries } of snapshot.items) {
+            const id = card?.uuid;
+            requireValid(typeof id === 'string' && id.trim() && owner(id) === id && !ids.has(id) && Array.isArray(entries));
+            ids.add(id);
+            const seen = new Set();
+            for (const { name, id: scope, value } of entries) {
+                const key = `${name}_${scope}`;
+                requireValid(scoped.includes(name) && typeof scope === 'string' && owner(scope) === id && !seen.has(key));
+                seen.add(key);
+                if (name === 'sessions' || name === 'branches') {
+                    requireValid((name !== 'sessions' || scope === id) && Array.isArray(value?.[name]) && value[name].every(isObject));
+                } else {
+                    requireValid(Array.isArray(value) && value.every(isObject));
+                }
+            }
         }
-        if (response.ok) return response;
-        throw readError(response.status, await response.text().catch(() => ''));
-    };
-    const postJson = (path, body) => request(path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-    }).then(response => response.json());
-    // XHR rather than fetch, because only XHR reports how much of an upload has been sent.
-    const putPiece = (hash, body, encoding, onFraction) => new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open('PUT', `${apiUrl}/v1/backup/blobs/${hash}`);
-        xhr.setRequestHeader('Content-Type', 'application/octet-stream');
-        xhr.setRequestHeader('X-Blob-Encoding', encoding);
-        xhr.upload.onprogress = event => event.lengthComputable && onFraction(event.loaded / event.total);
-        xhr.onload = () => (xhr.status >= 200 && xhr.status < 300 ? resolve() : reject(readError(xhr.status, xhr.responseText)));
-        xhr.onerror = () => reject(new Error('连不上云端服务，请检查网络后重试'));
-        xhr.send(body);
-    });
-    // The server sends pieces gzipped and the browser unpacks them, so the bytes counted here match a piece's size.
-    const downloadPiece = async (key, hash, onBytes = () => {}) => {
-        const reader = (await request(`/v1/backup/${key}/blobs/${hash}`)).body.getReader();
-        const chunks = [];
-        let received = 0;
-        for (;;) {
-            const { done, value } = await reader.read();
-            if (done) break;
-            chunks.push(value);
-            received += value.length;
-            onBytes(received);
+        const config = snapshot.config;
+        if (config !== undefined) {
+            requireValid(isObject(config) && isObject(config.settings) && Array.isArray(config.active_tools)
+                && config.active_tools.every(isObject) && lists.every(key => Array.isArray(config[key]) && config[key].every(isObject))
+                && objects.every(key => isObject(config[key])));
         }
-        return JSON.parse(await new Blob(chunks).text());
+        requireValid(ids.size || config);
+        return snapshot;
     };
 
-    const encode = value => encoder.encode(JSON.stringify(value ?? null));
-    const sha256 = async bytes => Array.from(
-        new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
-        byte => byte.toString(16).padStart(2, '0')
-    ).join('');
-    const gzip = bytes => (typeof CompressionStream === 'function'
-        ? new Response(new Blob([bytes]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()
-        : Promise.resolve(null));
-
-    // Field order and empty fields (the page adds some to a character when it is opened) do not make cards differ.
-    const isEmptyField = value => value === undefined || value === null || value === ''
-        || (Array.isArray(value) ? value.length === 0 : typeof value === 'object' && Object.keys(value).length === 0);
-    const canonical = (value) => {
-        if (Array.isArray(value)) return value.map(canonical);
-        if (!value || typeof value !== 'object') return value;
-        return Object.fromEntries(Object.keys(value).sort()
-            .filter(field => !isEmptyField(value[field]))
-            .map(field => [field, canonical(value[field])]));
-    };
-    const isSameCard = (a, b) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
-
-    // Chats and branch lists of the given characters, by owner; a branch's chat is named "<uuid>__branch__<id>".
-    const listScopedEntries = async (uuids) => {
-        const { getLegacyDb, getMainDb, getStorageLogicalKey, initDB, readStorageKeys } = storage();
-        await initDB();
-        const keys = [...await readStorageKeys(getMainDb()), ...await readStorageKeys(getLegacyDb())];
-        const owners = new Map(uuids.map(uuid => [uuid, []]));
-        new Set(keys.map(getStorageLogicalKey)).forEach((logicalKey) => {
-            const name = SCOPED_NAMES.find(item => logicalKey.startsWith(`${item}_`));
-            if (!name) return;
-            const id = logicalKey.slice(name.length + 1);
-            owners.get(window.RPHubStoryBranches.getStorySessionOwnerId(id))?.push({ name, id });
-        });
-        return owners;
+    const collect = async () => {
+        const db = window.RPHubStorage;
+        const cards = await db.getStoredValue('characters') || [];
+        const items = cards.map(card => ({ card, entries: [] }));
+        const byId = new Map(items.map(item => [item.card.uuid, item]));
+        const keys = [...await db.readStorageKeys(db.getMainDb()), ...await db.readStorageKeys(db.getLegacyDb())];
+        for (const key of new Set(keys.map(db.getStorageLogicalKey))) {
+            const name = scoped.find(prefix => key.startsWith(`${prefix}_`));
+            if (!name) continue;
+            const id = key.slice(name.length + 1);
+            const item = byId.get(owner(id));
+            if (!item) continue;
+            const value = await db.getScopedStoredValue(name, id);
+            if (value !== undefined) item.entries.push({ name, id, value });
+        }
+        const config = {};
+        for (const key of [...lists, ...objects, 'active_profile_id', 'active_tools', 'settings']) {
+            config[key] = await db.getStoredValue(key);
+        }
+        // The built-in image rule embeds the device's token in its generated replacement URL.
+        // On startup enforceSpecialRules rebuilds it from the local image settings.
+        for (const key of ['regex', 'global_regex']) {
+            config[key] = config[key].map(rule => (rule.name || rule.scriptName) === 'NAI画图正则'
+                ? { name: 'NAI画图正则', enabled: rule.enabled !== false } : rule);
+        }
+        config.settings = pick(config.settings, preferences);
+        config.active_tools = config.active_tools.map(tool => pick(tool, ['id', 'enabled', 'resultCount', 'resultCountVersion']));
+        return validate({ format, version: 1, createdAt: new Date().toISOString(), items, config });
     };
 
-    // `replaces` is this device's previous key, which the server retires once the new backup exists.
-    const createBackup = async (onProgress, replaces) => {
-        const { getScopedStoredValue, getStoredValue } = storage();
-        const characters = ((await getStoredValue('characters')) || []).filter(character => character?.uuid);
-        if (!characters.length) throw new Error('还没有角色卡可以备份');
-        const owners = await listScopedEntries(characters.map(character => character.uuid));
-        const total = characters.reduce((count, character) => count + 1 + owners.get(character.uuid).length, 0);
-
-        // 1. Every piece is measured and named first, so an oversized backup fails before anything is sent.
-        //    `read` fetches it again for sending, so only one piece at a time is held in memory.
-        const pieces = [];
-        let totalBytes = 0;
-        const measure = async (piece, value) => {
-            const bytes = encode(value);
-            totalBytes += bytes.length;
-            if (totalBytes > MAX_BACKUP_BYTES) throw new Error('角色卡和聊天加起来超过 1GB，超出单次备份上限');
-            Object.assign(piece, { hash: await sha256(bytes), size: bytes.length });
-            pieces.push(piece);
-            onProgress({ label: '正在整理数据', percent: pieces.length / total * 100, detail: `${pieces.length} / ${total} 项` });
-            return piece;
+    const readCloud = async (rawKey, progress) => {
+        const key = rawKey.toUpperCase().replace(/[\s-]/g, '').replace(/O/g, '0').replace(/[IL]/g, '1');
+        if (!apiUrl || !/^[0-9A-Z]{16}$/.test(key)) throw new Error('请输入原版备份的 16 位密钥');
+        const get = async path => {
+            const response = await fetch(`${apiUrl}/v1/backup/${key}${path}`, {
+                cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer'
+            }).catch(() => { throw new Error('无法连接原版备份服务，请稍后重试'); });
+            if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || '读取原版备份失败');
+            return response;
         };
-        const manifest = [];
-        for (const character of characters) {
+        const { characters } = await (await get('')).json();
+        requireValid(Array.isArray(characters) && characters.length);
+        const total = characters.reduce((sum, item) => sum + item.entries.length + 1, 0);
+        let count = 0;
+        const download = async ({ hash }) => {
+            requireValid(/^[a-f0-9]{64}$/.test(hash));
+            const bytes = await (await get(`/blobs/${hash}`)).arrayBuffer();
+            if (crypto.subtle) {
+                const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+                requireValid(Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('') === hash);
+            }
+            progress(`正在读取原版备份 ${++count} / ${total}`);
+            return JSON.parse(new TextDecoder().decode(bytes));
+        };
+        const items = [];
+        for (const item of characters) {
+            const card = await download(item);
+            requireValid(card?.uuid === item.uuid);
             const entries = [];
-            for (const { name, id } of owners.get(character.uuid)) {
-                const value = await getScopedStoredValue(name, id);
-                if (value !== undefined) entries.push(await measure({ name, id, read: () => getScopedStoredValue(name, id) }, value));
-            }
-            const name = String(character.name || '').slice(0, 200);
-            manifest.push(await measure({ uuid: character.uuid, name, read: () => character, entries }, character));
+            for (const entry of item.entries) entries.push({ name: entry.name, id: entry.id, value: await download(entry) });
+            items.push({ card, entries });
         }
-
-        // 2. The server says which pieces it lacks; the rest are skipped.
-        const hashes = [...new Set(pieces.map(piece => piece.hash))];
-        const missing = new Set();
-        for (let index = 0; index < hashes.length; index += 1000) {
-            const { missing: lacking } = await postJson('/v1/backup/check', { hashes: hashes.slice(index, index + 1000) });
-            lacking.forEach(hash => missing.add(hash));
-        }
-        const skipped = pieces.filter(piece => !missing.has(piece.hash)).length;
-
-        // 3. Only those go up. A chat changed since step 1 goes up as it is now.
-        const sizes = new Map(pieces.map(piece => [piece.hash, piece.size]));
-        const uploadBytes = [...missing].reduce((sum, hash) => sum + sizes.get(hash), 0);
-        const sent = new Set();
-        let sentBytes = 0;
-        const report = (extra = 0) => onProgress({
-            label: '正在上传',
-            percent: uploadBytes ? (sentBytes + extra) / uploadBytes * 100 : 100,
-            detail: `${formatMB(Math.min(uploadBytes, sentBytes + extra))} / ${formatMB(uploadBytes)}`
-        });
-        report();
-        for (const piece of pieces) {
-            if (!missing.has(piece.hash) || sent.has(piece.hash)) continue;
-            const planned = piece.size;
-            const bytes = encode(await piece.read());
-            Object.assign(piece, { hash: await sha256(bytes), size: bytes.length });
-            if (!sent.has(piece.hash)) {
-                const packed = await gzip(bytes);
-                await putPiece(piece.hash, packed || bytes, packed ? 'gzip' : 'identity', fraction => report(fraction * planned));
-                sent.add(piece.hash);
-            }
-            sentBytes += planned;
-            report();
-        }
-        onProgress({ label: '正在生成密钥', percent: 100, detail: '' });
-        return { ...await postJson('/v1/backup', { characters: manifest, replaces }), total: pieces.length, skipped };
+        return validate({ format, version: 1, items });
     };
 
-    // Look-alike letters are read as the digits they resemble, as the server does.
-    const normalizeKey = key => String(key || '').toUpperCase().replace(/[^0-9A-Z]/g, '')
-        .replace(/O/g, '0').replace(/[IL]/g, '1');
-
-    // Sorts the backup's characters against this browser: a card identical to the local one is skipped with all its
-    // chats, the same character with a different card takes the backup's card and chats, the rest are added.
-    const fetchBackup = async (rawKey, onProgress) => {
-        const key = normalizeKey(rawKey);
-        if (key.length !== 16) throw new Error('密钥应为 16 位字母和数字');
-        const { characters } = await request(`/v1/backup/${key}`).then(response => response.json());
-        const local = new Map(((await storage().getStoredValue('characters')) || []).map(character => [character?.uuid, character]));
-        const plan = { key, added: [], replaced: [], skipped: [] };
-        for (const [index, item] of characters.entries()) {
-            onProgress({ label: '正在比对本机角色卡', percent: index / characters.length * 100, detail: `${index} / ${characters.length} 个` });
-            if (!local.has(item.uuid)) {
-                plan.added.push(item);
-                continue;
+    // Copy conflicts under a fresh ID, including all session and branch references.
+    const remapTemplates = (templates, ids, keepLocal = []) => {
+        const local = new Map(keepLocal.map(template => [template.id, template]));
+        return templates.map(template => {
+            const runtime = { ...local.get(template.id)?.runtimeByCharacter };
+            for (const [scope, value] of Object.entries(template.runtimeByCharacter || {})) {
+                const id = owner(scope);
+                if (ids.has(id)) runtime[ids.get(id) + scope.slice(id.length)] = value;
             }
-            if (await sha256(encode(local.get(item.uuid))) !== item.hash) {
-                // Kept for the restore, which needs it if the card does differ.
-                item.card = await downloadPiece(key, item.hash);
-                if (!isSameCard(local.get(item.uuid), item.card)) {
-                    plan.replaced.push(item);
-                    continue;
-                }
+            return { ...template, runtimeByCharacter: runtime };
+        });
+    };
+    const applySnapshot = async ({ items, config }, includeConfig) => {
+        const db = window.RPHubStorage;
+        const cards = await db.getStoredValue('characters') || [];
+        const existing = new Set(cards.map(card => card.uuid));
+        const ids = new Map(items.map(({ card }) => [card.uuid,
+            existing.has(card.uuid) ? window.RPHubUtils.generateUUID() : card.uuid]));
+        const writes = new Map();
+        for (const { card, entries } of items) {
+            const uuid = ids.get(card.uuid);
+            const copy = { ...card, uuid };
+            if (uuid !== card.uuid) {
+                copy.name = `${card.name || '角色'}（导入）`;
+                if (Array.isArray(card.uiTemplates)) copy.uiTemplates = remapTemplates(card.uiTemplates, ids);
             }
-            plan.skipped.push(item);
+            cards.push(copy);
+            for (const { name, id, value } of entries) {
+                writes.set(`${name}_${uuid}${id.slice(card.uuid.length)}`, value);
+            }
         }
-        return plan;
+        writes.set('characters', cards);
+        if (includeConfig && config) {
+            for (const key of [...lists, ...objects]) writes.set(key, config[key]);
+            if (config.active_profile_id) writes.set('active_profile_id', config.active_profile_id);
+            writes.set('global_ui_templates', remapTemplates(config.global_ui_templates, ids, await db.getStoredValue('global_ui_templates')));
+            writes.set('settings', { ...await db.getStoredValue('settings'), ...pick(config.settings, preferences) });
+            const tools = await db.getStoredValue('active_tools') || [];
+            writes.set('active_tools', tools.map(tool => {
+                const saved = config.active_tools.find(item => item.id === tool.id);
+                return saved ? { ...tool, ...pick(saved, ['enabled', 'resultCount', 'resultCountVersion']) } : tool;
+            }));
+        }
+        await db.commitBackup(writes);
     };
 
-    const applyBackup = async ({ key, added, replaced }, onProgress) => {
-        const {
-            deleteScopedStoredValue, getScopedStoredValue, getStoredValue, setScopedStoredValue, setStoredValue, setWritesPaused
-        } = storage();
-        const items = [...added, ...replaced];
-        const entries = items.flatMap(item => item.entries);
-        const totalBytes = [...items, ...entries].reduce((sum, piece) => sum + piece.size, 0);
-        let doneBytes = 0;
-        const report = (extra = 0) => onProgress({
-            label: '正在下载',
-            percent: totalBytes ? (doneBytes + extra) / totalBytes * 100 : 100,
-            detail: `${formatMB(doneBytes + extra)} / ${formatMB(totalBytes)}`
+    const useBackup = ({ saveAll, toast }) => {
+        const backup = Vue.reactive({
+            enabled: Boolean(apiUrl), mode: '', busy: false, progress: '', restoreKey: '',
+            preview: null, includeConfig: false, error: ''
         });
-        const finish = (piece) => {
-            doneBytes += piece.size;
-            report();
+        let snapshot = null;
+        const openBackup = mode => {
+            if (backup.busy) return;
+            snapshot = null;
+            Object.assign(backup, { mode, preview: null, includeConfig: false, error: '', restoreKey: '' });
         };
-        const download = async (piece) => {
-            const value = await downloadPiece(key, piece.hash, report);
-            finish(piece);
-            return value;
-        };
-
-        // Cards are held until the end, so an interrupted restore never lists a character whose chats are missing.
-        const incoming = new Map();
-        for (const item of items) {
-            if (item.card) finish(item);
-            incoming.set(item.uuid, item.card || await download(item));
-        }
-        setWritesPaused(true);
-        try {
-            for (const entry of entries) {
-                const local = await getScopedStoredValue(entry.name, entry.id);
-                if (local !== undefined && await sha256(encode(local)) === entry.hash) {
-                    finish(entry);
-                    continue;
-                }
-                await setScopedStoredValue(entry.name, entry.id, await download(entry), { clone: false, force: true });
-                // Summaries were made from the chat this one replaces, so they no longer match it.
-                if (entry.name === 'chat') await deleteScopedStoredValue('classic_memories', entry.id);
-            }
-            // A replaced character keeps nothing the backup lacks, such as a branch made only here.
-            const incomingKeys = new Set(entries.map(entry => `${entry.name}_${entry.id}`));
-            const owners = await listScopedEntries(replaced.map(item => item.uuid));
-            for (const list of owners.values()) {
-                for (const { name, id } of list) {
-                    if (incomingKeys.has(`${name}_${id}`)) continue;
-                    await deleteScopedStoredValue(name, id);
-                    if (name === 'chat') await deleteScopedStoredValue('classic_memories', id);
-                }
-            }
-            const localCharacters = (await getStoredValue('characters')) || [];
-            const merged = localCharacters.map(character => incoming.get(character?.uuid) || character);
-            added.forEach(item => merged.push(incoming.get(item.uuid)));
-            await setStoredValue('characters', merged, { clone: false, force: true });
-        } catch (error) {
-            setWritesPaused(false);
-            throw error;
-        }
-    };
-
-    const useCloudBackup = ({ saveAll, toast }) => {
-        const cloudBackup = reactive({
-            enabled: Boolean(apiUrl),
-            mode: '', // 'upload' or 'download' while its dialog is open
-            busy: false,
-            progress: null, // { label, percent, detail }
-            key: '',
-            expiresAt: 0,
-            restoreKey: ''
-        });
-        try {
-            const last = JSON.parse(localStorage.getItem(LAST_BACKUP_STORAGE_KEY) || 'null');
-            if (last?.expiresAt > Date.now()) Object.assign(cloudBackup, { key: last.key, expiresAt: last.expiresAt });
-        } catch (_) { /* Storage can be blocked in local-file mode. */ }
-
-        const setProgress = (progress) => {
-            cloudBackup.progress = { ...progress, percent: Math.min(100, Math.max(0, progress.percent)) };
-        };
-        const run = async (task) => {
-            if (cloudBackup.busy) return;
-            cloudBackup.busy = true;
+        const run = async task => {
+            if (backup.busy) return;
+            backup.busy = true;
+            backup.error = '';
             try {
-                if (!globalThis.crypto?.subtle) throw new Error('当前网页环境不支持云端备份，请用 https 地址打开');
                 await task();
             } catch (error) {
-                toast(error?.message || '操作失败', 'error', 5000);
+                backup.error = error instanceof SyntaxError || error instanceof TypeError
+                    ? '无法读取备份，请检查文件格式和内容。' : error.message || '操作失败，请重试。';
             } finally {
-                cloudBackup.busy = false;
-                cloudBackup.progress = null;
+                backup.busy = false;
+                backup.progress = '';
             }
         };
-
-        const openCloudBackup = (mode) => {
-            cloudBackup.mode = mode;
-        };
-        const closeCloudBackup = () => {
-            if (!cloudBackup.busy) cloudBackup.mode = '';
-        };
-
-        const startCloudBackup = () => run(async () => {
-            setProgress({ label: '正在保存当前数据', percent: 0, detail: '' });
+        const exportLocalBackup = () => run(async () => {
+            backup.progress = '正在整理本地数据…';
             await saveAll();
-            const { key, expiresAt, total, skipped, replaced } = await createBackup(setProgress, cloudBackup.key || undefined);
-            Object.assign(cloudBackup, { key, expiresAt });
+            const data = await collect();
+            const stamp = data.createdAt.slice(0, 19).replaceAll(':', '-');
+            const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
+            window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
+            backup.mode = '';
+            toast('已生成本地备份，请保存下载的 JSON 文件', 'success');
+        });
+        const previewBackup = file => run(async () => {
+            backup.progress = '正在读取备份…';
+            snapshot = file ? validate(JSON.parse(await file.text()))
+                : await readCloud(backup.restoreKey, text => { backup.progress = text; });
+            const local = await window.RPHubStorage.getStoredValue('characters') || [];
+            const existing = new Set(local.map(card => card.uuid));
+            const { items, config } = snapshot;
+            backup.preview = {
+                count: items.length, copies: items.filter(({ card }) => existing.has(card.uuid)).length,
+                chats: items.reduce((sum, item) => sum + item.entries.filter(entry => entry.name === 'chat').length, 0),
+                hasConfig: Boolean(config), filename: file?.name
+            };
+            backup.includeConfig = false;
+        });
+        const importBackup = () => run(async () => {
+            if (!snapshot || !backup.preview || (!snapshot.items.length && !backup.includeConfig)) return;
+            backup.progress = '正在导入…';
+            await saveAll();
+            const db = window.RPHubStorage;
+            db.setWritesPaused(true);
             try {
-                localStorage.setItem(LAST_BACKUP_STORAGE_KEY, JSON.stringify({ key, expiresAt }));
-            } catch (_) { /* The key is still shown in the dialog. */ }
-            const summary = skipped ? `备份完成：共 ${total} 项，其中 ${skipped} 项云端已有，已跳过` : `备份完成：共 ${total} 项`;
-            toast(replaced ? `${summary}；旧密钥已作废` : summary, 'success');
-        });
-
-        // Reads the backup and merges it at once; the dialog states the rules, the closing message the counts.
-        const startCloudRestore = () => run(async () => {
-            setProgress({ label: '正在读取备份', percent: 0, detail: '' });
-            const plan = await fetchBackup(cloudBackup.restoreKey, setProgress);
-            if (!plan.added.length && !plan.replaced.length) {
-                toast('备份里的角色卡本机都有且完全相同，无需恢复', 'info');
-                return;
+                await applySnapshot(snapshot, backup.includeConfig);
+            } catch (error) {
+                db.setWritesPaused(false);
+                throw error;
             }
-            await applyBackup(plan, setProgress);
-            const counts = [`新增 ${plan.added.length} 个`, `替换 ${plan.replaced.length} 个`, `跳过 ${plan.skipped.length} 个`]
-                .filter(text => !text.includes(' 0 个'));
-            setProgress({ label: '恢复完成，正在刷新页面', percent: 100, detail: counts.join('，') });
-            toast(`恢复完成：${counts.join('，')}`, 'success', 3000);
-            setTimeout(() => location.reload(), 1500);
-            // Keeps the dialog locked until the page reloads.
-            await new Promise(() => {});
+            location.reload();
         });
-
-        const copyCloudBackupKey = () => navigator.clipboard.writeText(cloudBackup.key)
-            .then(() => toast('密钥已复制', 'success'), () => toast('复制失败，请手动选中密钥复制', 'error'));
-        const formatCloudBackupTime = time => new Date(time).toLocaleString('zh-CN', {
-            month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit'
-        });
-
-        return {
-            cloudBackup, closeCloudBackup, copyCloudBackupKey, formatCloudBackupTime, openCloudBackup,
-            startCloudBackup, startCloudRestore
-        };
+        return { backup, openBackup, exportLocalBackup, previewBackup, importBackup };
     };
-
-    window.RPHubCloudBackup = Object.freeze({ useCloudBackup });
+    window.RPHubCloudBackup = Object.freeze({ useBackup });
 })();

@@ -1,48 +1,75 @@
-// Remote version check. Configure the API URL in index.html.
+// Compare published fork releases only. The upstream version and announcement ID are independent.
 (function () {
-    const { onBeforeUnmount, onMounted } = Vue;
-    const apiUrl = String(document.querySelector('meta[name="rphub-update-api"]')?.content || '')
-        .trim()
-        .replace(/\/+$/, '');
-    const parseVersionId = value => /^\d{5}$/.test(String(value ?? '').trim())
-        ? Number(value)
-        : null;
-    const currentVersionId = parseVersionId(window.RPHubLatestUpdate.id);
-    let notifiedVersionId = 0;
+    const releaseApi = 'https://api.github.com/repos/momijineko/RP-Hub/releases/latest';
+    const interval = 30 * 60_000;
+    const cacheKey = 'rphub:github-release:momijineko';
+    const versionPattern = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+    const isNewer = (version, current) => {
+        if (!versionPattern.test(version) || !versionPattern.test(current)) return false;
+        const next = version.split('.').map(Number);
+        const previous = current.split('.').map(Number);
+        const index = next.findIndex((part, i) => part !== previous[i]);
+        return index !== -1 && next[index] > previous[index];
+    };
 
-    const useUpdateCheck = () => {
+    const useUpdateCheck = notify => {
+        const current = window.RPHubLatestUpdate.forkVersion;
+        let notified = current;
         let timer = null;
+        let nextCheck = 0;
+        let request = null;
+
         const check = async () => {
-            if (!apiUrl || currentVersionId === null || document.hidden) return;
+            const now = Date.now();
+            if (document.hidden || request || now < nextCheck) return;
+            nextCheck = now + interval;
+            let version;
             try {
-                const response = await fetch(`${apiUrl}/v1/version?current=${currentVersionId}`, {
-                    cache: 'no-store'
-                });
-                if (!response.ok) throw new Error(`HTTP ${response.status}`);
-                const data = await response.json();
-                const latestVersionId = parseVersionId(data.latestVersionId);
-                if (data.updateAvailable && latestVersionId > currentVersionId && latestVersionId > notifiedVersionId) {
-                    notifiedVersionId = latestVersionId;
-                    window.dispatchEvent(new CustomEvent('rphub:update-available', {
-                        detail: { versionId: latestVersionId }
-                    }));
+                const cached = JSON.parse(localStorage.getItem(cacheKey));
+                if (cached && now >= cached.time && now - cached.time < interval) {
+                    version = cached.version;
+                    nextCheck = cached.time + interval;
                 }
-            } catch {
-                // A failed check must not affect normal RP-Hub use.
+            } catch { /* Storage may be disabled. */ }
+            if (!version) {
+                request = new AbortController();
+                const timeout = setTimeout(() => request.abort(), 10_000);
+                try {
+                    const response = await fetch(releaseApi, {
+                        signal: request.signal, credentials: 'omit', referrerPolicy: 'no-referrer'
+                    });
+                    if (!response.ok) return;
+                    const release = await response.json();
+                    if (release.draft || release.prerelease || !release.tag_name?.startsWith('momijineko-v')) return;
+                    version = release.tag_name.slice('momijineko-v'.length);
+                    if (!versionPattern.test(version)) return;
+                    try {
+                        localStorage.setItem(cacheKey, JSON.stringify({ time: now, version }));
+                    } catch { /* Keep checking even without persistent storage. */ }
+                } catch {
+                    return; // Offline, timed out or rate limited.
+                } finally {
+                    clearTimeout(timeout);
+                    request = null;
+                }
+            }
+            if (typeof version === 'string' && isNewer(version, notified)) {
+                notified = version;
+                notify(version);
             }
         };
-        const handleVisibility = () => {
-            if (!document.hidden) check();
-        };
-        onMounted(() => {
-            check();
-            timer = setInterval(check, 20_000);
-            document.addEventListener('visibilitychange', handleVisibility);
-        });
-        onBeforeUnmount(() => {
+
+        Vue.onBeforeUnmount(() => {
             clearInterval(timer);
-            document.removeEventListener('visibilitychange', handleVisibility);
+            request?.abort();
+            document.removeEventListener('visibilitychange', check);
         });
+        return () => {
+            if (timer !== null || document.querySelector('meta[name="rphub-update-check"]')?.content !== 'github') return;
+            timer = setInterval(check, interval);
+            document.addEventListener('visibilitychange', check);
+            check();
+        };
     };
 
     window.RPHubUpdateCheck = Object.freeze({ useUpdateCheck });
