@@ -4299,7 +4299,6 @@ const app = createApp({
         const getActiveToolDisplayDescription = (tool) => tool?.displayDescription || '暂无说明';
 
         const appendActiveToolReminderToLatestUserMessage = (msgArray) => {
-            if (getEnabledActiveTools().length === 0) return msgArray;
             const reminder = getActiveToolLatestUserReminder();
             const latestUserMessage = [...msgArray].reverse().find(message => {
                 const content = String(message?.content || '');
@@ -4396,6 +4395,7 @@ const app = createApp({
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
             const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE
                 ? getEnabledActiveTools().filter(tool => !latestUserMessage?.anko || tool.type !== ACTIVE_TOOL_RANDOM_TYPE) : [];
+            const shouldPromptForTools = activeToolDepth === 0 && requestTools.length > 0;
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
@@ -4754,7 +4754,7 @@ const app = createApp({
                 worldInfoGroups: wiGroups,
                 safeTargetLimit
             });
-            if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
+            if (shouldPromptForTools) messages = appendActiveToolReminderToLatestUserMessage(messages);
             messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,
                 content: processRegex(message.content || '', {
@@ -4910,7 +4910,7 @@ const app = createApp({
                     logResponse: true,
                     replyInTool: isTruncationEnabled.value,
                     tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
+                    requireTool: shouldPromptForTools && getActiveToolAggressiveness() === 'force',
                     temperature: settings.temperature,
                     reasoningEffort: settings.reasoningEffort,
                     stream: settings.stream,
