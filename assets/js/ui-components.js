@@ -293,7 +293,6 @@
         emits: ['update:current-view', 'close'],
         setup(props, { emit }) {
             const { ref, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
-            window.RPHubUpdateCheck.useUpdateCheck();
             const isDark = ref(window.RPHubTheme.current === 'dark');
             const syncTheme = event => { isDark.value = event.detail === 'dark'; };
             const toggleTheme = () => window.RPHubTheme.set(isDark.value ? 'light' : 'dark');
@@ -653,8 +652,8 @@
             const countdown = ref(0);
             const scrolledToBottom = ref(false);
             const contentEl = ref(null);
-            const remoteUpdateId = ref(null);
-            const pendingRemoteUpdateId = ref(null);
+            const remoteVersion = ref(null);
+            const pendingVersion = ref(null);
             let countdownTimer = null;
             let countdownEndsAt = 0;
             let layoutTimer = null;
@@ -677,26 +676,21 @@
                 updateCountdown();
                 countdownTimer = setInterval(updateCountdown, 250);
             };
-            const showRemoteUpdate = (versionId) => {
+            const showRemoteUpdate = (version) => {
                 clearTimers();
-                remoteUpdateId.value = versionId;
-                pendingRemoteUpdateId.value = null;
+                remoteVersion.value = version;
+                pendingVersion.value = null;
                 countdown.value = 0;
                 scrolledToBottom.value = true;
                 show.value = true;
             };
-            const handleRemoteUpdate = (event) => {
-                const versionId = event.detail.versionId;
-                if (remoteUpdateId.value !== null) {
-                    remoteUpdateId.value = Math.max(remoteUpdateId.value, versionId);
-                } else if (show.value) {
-                    pendingRemoteUpdateId.value = Math.max(pendingRemoteUpdateId.value || 0, versionId);
-                } else {
-                    showRemoteUpdate(versionId);
-                }
-            };
-            const check = () => {
-                if (remoteUpdateId.value !== null || pendingRemoteUpdateId.value !== null) return;
+            const startUpdateCheck = window.RPHubUpdateCheck.useUpdateCheck(version => {
+                if (localStorage.getItem('rphub:dismissed-release:momijineko') === version) return;
+                if (show.value && !remoteVersion.value) pendingVersion.value = version;
+                else showRemoteUpdate(version);
+            });
+            const checkLocalAnnouncement = () => {
+                if (remoteVersion.value || pendingVersion.value) return;
                 const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id:momijineko'), 10);
                 if (Number.isFinite(lastId) && lastId >= props.update.id) return;
 
@@ -714,11 +708,15 @@
                 if (countdown.value > 0) return;
                 show.value = false;
                 clearTimers();
-                remoteUpdateId.value = null;
+                if (remoteVersion.value) {
+                    localStorage.setItem('rphub:dismissed-release:momijineko', remoteVersion.value);
+                    remoteVersion.value = null;
+                    return;
+                }
                 localStorage.setItem('roleplay_hub_update_id:momijineko', String(props.update.id));
-                if (pendingRemoteUpdateId.value !== null) {
-                    const versionId = pendingRemoteUpdateId.value;
-                    layoutTimer = setTimeout(() => showRemoteUpdate(versionId), 150);
+                if (pendingVersion.value !== null) {
+                    const version = pendingVersion.value;
+                    layoutTimer = setTimeout(() => showRemoteUpdate(version), 150);
                 }
             };
             const handleScroll = (event) => {
@@ -726,39 +724,43 @@
                 scrolledToBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 10;
             };
 
-            window.addEventListener('rphub:update-available', handleRemoteUpdate);
-            expose({ check });
-            onBeforeUnmount(() => {
-                clearTimers();
-                window.removeEventListener('rphub:update-available', handleRemoteUpdate);
+            expose({
+                check() {
+                    checkLocalAnnouncement();
+                    startUpdateCheck();
+                }
             });
-            return { contentEl, countdown, handleScroll, close, remoteUpdateId, scrolledToBottom, show };
+            onBeforeUnmount(clearTimers);
+            return { contentEl, countdown, handleScroll, close, remoteVersion, scrolledToBottom, show };
         },
         template: `
             <modal-shell :show="show" overlay-class="z-[80] p-4"
                 panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-lg flex flex-col shadow-2xl transform transition-all scale-100 overflow-hidden relative">
                     <div class="bg-gradient-to-r from-primary-50 to-white p-4 border-b border-gray-100">
                         <div class="flex items-center gap-3">
-                            <h3 class="text-xl font-bold text-gray-900">{{ remoteUpdateId ? '发现新版本' : update.title }}</h3>
+                            <h3 class="text-xl font-bold text-gray-900">{{ remoteVersion ? '发现新版本' : update.title }}</h3>
                             <span class="bg-primary-100 text-primary-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-primary-200 transform translate-y-0.5">New</span>
                         </div>
                     </div>
                     <div ref="contentEl" class="p-4 max-h-[75vh] overflow-y-auto custom-scrollbar update-content" @scroll="handleScroll">
-                        <div v-if="remoteUpdateId" class="py-6 text-center">
-                            <p class="text-lg font-bold text-gray-800">发现新版本，手动刷新页面后更新</p>
+                        <div v-if="remoteVersion" class="py-6 text-center">
+                            <p class="text-lg font-bold text-gray-800">二开 {{ remoteVersion }} 已发布</p>
+                            <p class="mt-2 text-sm text-gray-600">当前版本为 {{ update.forkVersion }}。网页版需等站点部署新版后再刷新。</p>
+                            <a class="inline-block mt-4 text-primary-600 underline" target="_blank" rel="noopener noreferrer"
+                                :href="'https://github.com/momijineko/RP-Hub/releases/tag/momijineko-v' + remoteVersion">在 GitHub 查看更新</a>
                         </div>
                         <div v-else class="prose prose-sm prose-gray max-w-none">
                             <div class="markdown-body" v-html="renderMarkdown(update.content, 'assistant', true)"></div>
                         </div>
                         <div class="mt-8 mb-2 flex justify-end">
-                            <button @click="close" :disabled="!remoteUpdateId && countdown > 0"
-                                :class="{ 'opacity-50 cursor-not-allowed': !remoteUpdateId && countdown > 0 }"
+                            <button @click="close" :disabled="!remoteVersion && countdown > 0"
+                                :class="{ 'opacity-50 cursor-not-allowed': !remoteVersion && countdown > 0 }"
                                 class="px-10 py-2.5 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg shadow-sm hover:shadow transition-all active:scale-95">
-                                知道了 <span v-if="!remoteUpdateId && countdown > 0">({{ countdown }}s)</span>
+                                知道了 <span v-if="!remoteVersion && countdown > 0">({{ countdown }}s)</span>
                             </button>
                         </div>
                     </div>
-                    <div v-show="!remoteUpdateId && !scrolledToBottom" class="absolute bottom-0 left-0 right-0 pt-12 pb-4 bg-gradient-to-t from-white via-white/80 to-transparent flex justify-center items-end pointer-events-none transition-opacity duration-300 rounded-b-xl">
+                    <div v-show="!remoteVersion && !scrolledToBottom" class="absolute bottom-0 left-0 right-0 pt-12 pb-4 bg-gradient-to-t from-white via-white/80 to-transparent flex justify-center items-end pointer-events-none transition-opacity duration-300 rounded-b-xl">
                         <div class="text-xs text-blue-500 flex items-center gap-1 animate-bounce bg-white shadow-sm border border-blue-100 px-3 py-1.5 rounded-full">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"></path></svg>
                             向下滑动查看完整内容

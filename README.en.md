@@ -83,7 +83,7 @@ RP-Hub/
 │       ├── update-check.js        # Optional remote version checks
 │       ├── ui-components.js       # Navigation, selectors, dialogs, and page components
 │       └── app.js                 # Main application logic and page state
-├── presence-server/               # Optional update-check service, not a chat backend
+├── presence-server/               # Optional cloud backup service and legacy update endpoints
 │   └── README.md                  # Deployment, environment variables, and endpoints
 ├── LICENSE
 ├── README.en.md                   # English documentation
@@ -94,11 +94,11 @@ RP-Hub/
 
 The fork starts from `0.0.0` and uses independent SemVer. Fixes increment patch, features increment minor, and breaking changes increment major. In `package.json`, `version` tracks the fork and `upstreamVersion` records the upstream baseline actually integrated. Update that baseline when syncing upstream. Announcements and Releases display `RP-Hub 2.0.6 · 二开 0.2.0`; Git tags use `momijineko-v0.2.0`. Releases only compare fork tags. PR #1 is fork version `0.1.0`; merging PR #2 produces `0.2.0`.
 
-### Optional Update-Check Service
+### Release notifications and cloud backup
 
-Set the service URL in `rphub-update-api` in `index.html`; leave it empty to disable remote version checks. The main page checks approximately every 20 seconds while visible. Failures do not affect chat. The service does not store chats, character cards, or API keys, and no longer tracks online user counts.
+The page checks the latest GitHub Release from `momijineko/RP-Hub` every 30 minutes while visible. It compares only fork versions tagged `momijineko-v` and links to the release notes when an update is available. Failed checks do not affect chat. Clear the `content` of `rphub-update-check` in `index.html` to disable checks.
 
-Deploying the service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md) for details. You do not need to deploy it to use the main webpage. Remote notifications require the matching update service. The page ignores responses that do not identify the `momijineko` channel.
+The page uses `rphub-update-api` only for cloud backup. Hosting the backup service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md).
 
 ---
 

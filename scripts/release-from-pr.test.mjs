@@ -29,6 +29,7 @@ test('fork releases advance independently of upstream tags', t => {
         assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).version, expected);
         const announcement = readFileSync(source, 'utf8');
         assert.ok(announcement.includes(`id: ${id},`));
+        assert.ok(announcement.includes(`forkVersion: '${expected}'`));
         assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).upstreamVersion, upstreamVersion);
         assert.ok(announcement.includes(`title: 'RP-Hub ${upstreamVersion} · 二开 ${expected}'`));
         assert.ok(announcement.includes(body));

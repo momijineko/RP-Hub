@@ -760,6 +760,7 @@ ${closingInstruction}
 // --- Update announcement (keep this section at the bottom) ---
 window.RPHubLatestUpdate = Object.freeze({
     id: 10227,
+    forkVersion: '0.1.0',
     title: 'RP-Hub 2.0.6 · 二开 0.1.0',
     content: `
 ### RP-Hub 2.0.6 · 二开 0.1.0

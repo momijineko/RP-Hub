@@ -82,7 +82,7 @@ RP-Hub/
 │       ├── update-check.js        # 可选的远程版本检查
 │       ├── ui-components.js       # 导航、选择器、弹窗与页面组件
 │       └── app.js                 # 主业务入口与页面状态
-├── presence-server/              # 可选更新检测服务，不是聊天后端
+├── presence-server/              # 可选云端备份服务及旧版更新接口
 │   └── README.md                  # 部署方式、环境变量和接口
 ├── LICENSE
 ├── README.en.md                   # 英文说明
@@ -93,11 +93,11 @@ RP-Hub/
 
 二开版本从 `0.0.0` 起步，使用独立的 SemVer。修复递增 patch，新增功能递增 minor，破坏性变更递增 major。`package.json` 的 `version` 保存二开版本，`upstreamVersion` 保存实际已同步的上游基线，同步上游时一并更新。公告和 Release 显示为 `RP-Hub 2.0.6 · 二开 0.2.0`，Git 标签使用 `momijineko-v0.2.0`。自动发布只比较二开标签，忽略原版标签。PR #1 对应二开 `0.1.0`，PR #2 合并后对应 `0.2.0`。
 
-### 可选的更新检测服务
+### 更新提醒与云端备份
 
-`index.html` 中的 `rphub-update-api` 配置服务地址；内容留空可关闭远程版本检查。主页面可见时约每 20 秒查询一次，失败不影响聊天。该服务不保存聊天、角色卡或密钥，也不再统计在线人数。
+网页直接查询 `momijineko/RP-Hub` 的最新 GitHub Release，只比较 `momijineko-v` 标签中的二开版本号。页面可见时每 30 分钟检查一次，发现新版可点击查看发布说明。查询失败不影响聊天。将 `index.html` 中 `rphub-update-check` 的 `content` 留空可关闭检查。
 
-服务部署需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。仅使用主网页不需要部署它。远程提醒需要配套的更新服务，网页会忽略未标明 `momijineko` 渠道的响应。
+`rphub-update-api` 仅供云端备份使用。自建备份服务需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。
 
 ---
 

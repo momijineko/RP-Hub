@@ -47,7 +47,7 @@ const announcement = body || `Changes from pull request #${pullRequestNumber}.`;
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
 const sourcePath = 'assets/js/built-in-content.js';
 let source = await readFile(sourcePath, 'utf8');
-const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
+const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*(?:forkVersion:\s*'[^']*'\s*,\s*)?title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
 
 const currentUpdate = source.match(updatePattern);
 if (!currentUpdate) {
@@ -62,6 +62,7 @@ if (latestUpdateId > 99999) {
 const replacement = [
     'window.RPHubLatestUpdate = Object.freeze({',
     `    id: ${latestUpdateId},`,
+    `    forkVersion: '${version}',`,
     `    title: '${releaseTitle}',`,
     '    content: `',
     `### ${releaseTitle}`,
