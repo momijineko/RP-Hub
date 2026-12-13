@@ -26,7 +26,7 @@ const latestVersion = tags.length && compareVersions(tags[0], currentPackageVers
     ? tags[0]
     : currentPackageVersion;
 const [major, minor, patch] = latestVersion.split('.').map(Number);
-const breaking = /(?:^|\n)BREAKING CHANGE(?::|\s)/i.test(body) || /^[a-z]+\([^)]*\)!:|^[a-z]+!:/.test(title);
+const breaking = /(?:^|\n)BREAKING CHANGE(?::|\s)/i.test(body) || /^[a-z]+(?:\([^)]*\))?!:/i.test(title);
 const kind = title.match(/^([a-z]+)(?:\([^)]*\))?!?:/i)?.[1]?.toLowerCase();
 const isFeature = kind === 'feat';
 const [nextMajor, nextMinor, nextPatch] = breaking
