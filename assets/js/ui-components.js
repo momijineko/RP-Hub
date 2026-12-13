@@ -739,7 +739,7 @@
                     <div class="bg-gradient-to-r from-primary-50 to-white p-4 border-b border-gray-100">
                         <div class="flex items-center gap-3">
                             <h3 class="text-xl font-bold text-gray-900">{{ remoteVersion ? '发现新版本' : update.title }}</h3>
-                            <span class="bg-primary-100 text-primary-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-primary-200 transform translate-y-0.5">New</span>
+                            <span class="shrink-0 bg-primary-100 text-primary-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-primary-200 transform translate-y-0.5">新版</span>
                         </div>
                     </div>
                     <div ref="contentEl" class="p-4 max-h-[75vh] overflow-y-auto custom-scrollbar update-content" @scroll="handleScroll">
@@ -756,7 +756,7 @@
                             <button @click="close" :disabled="!remoteVersion && countdown > 0"
                                 :class="{ 'opacity-50 cursor-not-allowed': !remoteVersion && countdown > 0 }"
                                 class="px-10 py-2.5 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg shadow-sm hover:shadow transition-all active:scale-95">
-                                知道了 <span v-if="!remoteVersion && countdown > 0">({{ countdown }}s)</span>
+                                知道了 <span v-if="!remoteVersion && countdown > 0">（{{ countdown }} 秒）</span>
                             </button>
                         </div>
                     </div>

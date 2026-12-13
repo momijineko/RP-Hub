@@ -763,17 +763,10 @@ window.RPHubLatestUpdate = Object.freeze({
     forkVersion: '0.1.0',
     title: 'RP-Hub 2.0.6 · 二开 0.1.0',
     content: `
-### RP-Hub 2.0.6 · 二开 0.1.0
+### 同一个角色，可以开启多段故事
 
-## Summary
-- Add independent sessions under each character card, with isolated chat, memories, variables, and story branches.
-- Add session management entry points, rename/delete actions, and newest-first pagination.
-- Add pull request web build checks and automatic semantic version, announcement, tag, and GitHub Release generation after merge into develop.
-
-## Validation
-- Verified session isolation, branch isolation, reload recovery, and pagination in the in-app browser.
-- Checked JavaScript syntax and Git diff formatting locally.
-
+- 现在可以为同一张角色卡新建多个会话。每个会话分别保存聊天记录、记忆、变量和剧情分支，互不影响。
+- 在会话列表里可以切换、重命名或删除会话。最近聊过的会话排在最前面，旧会话可以翻页查看。
 
 #### 更新时间：2026-12-13
     `

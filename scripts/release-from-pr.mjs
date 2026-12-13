@@ -43,7 +43,16 @@ const [nextMajor, nextMinor, nextPatch] = breaking
 const version = `${nextMajor}.${nextMinor}.${nextPatch}`;
 const releaseTitle = `RP-Hub ${packageJson.upstreamVersion} · 二开 ${version}`;
 
-const announcement = body || `Changes from pull request #${pullRequestNumber}.`;
+// The PR may include English review notes, test results and versioning directives.
+// Only the user-facing Markdown section belongs in the in-app announcement.
+const notes = body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n?/g, '\n');
+const heading = /^##[ \t]+更新公告[ \t]*$/m.exec(notes);
+const section = heading
+    ? notes.slice(heading.index + heading[0].length).split(/^#{1,2}[ \t]+/m, 1)[0].trim()
+    : '';
+const summary = title.replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '');
+const announcement = [section, summary].find(text => /\p{Script=Han}/u.test(text))
+    || '已更新到最新版本。详细改动请查看 GitHub 上的版本说明。';
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
 const sourcePath = 'assets/js/built-in-content.js';
 let source = await readFile(sourcePath, 'utf8');
@@ -65,8 +74,6 @@ const replacement = [
     `    forkVersion: '${version}',`,
     `    title: '${releaseTitle}',`,
     '    content: `',
-    `### ${releaseTitle}`,
-    '',
     escapedAnnouncement,
     '',
     `#### 更新时间：${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })}`,
