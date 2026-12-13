@@ -3,7 +3,9 @@ window.useAnko = function ({ requestTable, submit, busy, scope, scopeHistory }) 
     const { reactive, computed, watch } = Vue;
     const ranges = ['1–4', '5–7', '8–9', '10'];
     const hitIndex = n => n <= 4 ? 0 : n <= 7 ? 1 : n <= 9 ? 2 : 3;
-    const blank = () => ({ open: false, question: '接下来会发生什么？', outcomes: ['顺势发展', '合理变化', '意外转折', '罕见转折'],
+    const defaultQuestion = '接下来会发生什么？';
+    const defaultOutcomes = ['顺势发展', '合理变化', '意外转折', '罕见转折'];
+    const blank = () => ({ open: false, question: defaultQuestion, outcomes: [...defaultOutcomes],
         loading: false, rolling: false, roll: null, error: '' });
     const draft = reactive(blank());
     let controller, timer;
@@ -23,9 +25,10 @@ window.useAnko = function ({ requestTable, submit, busy, scope, scopeHistory }) 
     watch(scope, (next, prev) => {
         if (prev && next && next !== prev) reset();
     }, { flush: 'sync' });
-    // Discard stale drafts if the active branch history is edited, without observing stream deltas.
-    watch(() => draft.open || draft.question || draft.roll || draft.outcomes.some(Boolean)
-        ? scopeHistory() : null, (next, prev) => {
+    // A collapsed draft can still hold edits or a roll. The scope watcher resets it on generation.
+    const hasDraft = computed(() => draft.open || draft.loading || draft.rolling || draft.roll !== null
+        || draft.question !== defaultQuestion || draft.outcomes.some((text, i) => text !== defaultOutcomes[i]));
+    watch(() => !busy.value && hasDraft.value ? scopeHistory() : null, (next, prev) => {
         if (prev && next && next !== prev) reset();
     }, { flush: 'sync' });
     function cancel() {

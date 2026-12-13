@@ -1782,7 +1782,7 @@ const app = createApp({
                 delete settings.fontFamilyVersion;
                 delete settings.renderLayerLimit;
                 settings.contextSize = MAX_CONTEXT_SIZE;
-                settings.stream = true;
+                settings.stream = savedSettings?.stream !== false;
                 normalizeActiveToolAggressivenessSettings();
 
                 const savedPresets = await getStoredValue('presets');
@@ -3737,8 +3737,11 @@ const app = createApp({
                 return JSON.parse(text)?.suggestions;
             }
         });
-        const latestReply = computed(() => chatHistory.value.findLast(message =>
-            message.role === 'assistant' && !message.responseError && parseCot(message.content).main.trim()));
+        const latestReply = computed(() => {
+            if (isConversationBusy.value) return null;
+            return chatHistory.value.findLast(message =>
+                message.role === 'assistant' && !message.responseError && parseCot(message.content).main.trim());
+        });
         const requestLatestSuggestions = async () => {
             const target = latestReply.value;
             if (!target) return;
