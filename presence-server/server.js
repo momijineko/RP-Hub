@@ -8,7 +8,7 @@ const parseVersionId = value => /^\d{5}$/.test(String(value ?? '').trim())
 const versionSourceUrl = process.env.VERSION_SOURCE_URL
     || 'https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js';
 const versionRefreshMs = 60_000;
-let latestVersionId = 10189;
+let latestVersionId = null;
 let nextVersionRefreshAt = 0;
 let versionRefreshPromise = null;
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '*')
@@ -29,11 +29,11 @@ const refreshLatestVersionId = () => {
             return response.text();
         })
         .then(source => {
-            const versionId = parseVersionId(
-                source.match(/window\.RPHubLatestUpdate\s*=\s*Object\.freeze\(\s*\{\s*id\s*:\s*(\d{5})\b/)?.[1]
+            const announcement = source.match(
+                /window\.RPHubLatestUpdate\s*=\s*Object\.freeze\(\s*\{\s*id\s*:\s*(\d{5})\s*,\s*title:\s*'RP-Hub \d+\.\d+\.\d+\+momijineko'/
             );
-            if (versionId === null) throw new Error('Version ID not found');
-            latestVersionId = Math.max(latestVersionId, versionId);
+            if (!announcement) throw new Error('No momijineko release found');
+            latestVersionId = Math.max(latestVersionId ?? 0, Number(announcement[1]));
         })
         .catch(error => console.warn('Latest version check failed:', error.message))
         .finally(() => {
@@ -91,6 +91,7 @@ const server = http.createServer(async (request, response) => {
         const currentVersionId = parseVersionId(url.searchParams.get('current'));
         await refreshLatestVersionId();
         return sendJson(response, 200, {
+            channel: 'momijineko',
             latestVersionId,
             updateAvailable: currentVersionId !== null && latestVersionId > currentVersionId
         }, corsOrigin);

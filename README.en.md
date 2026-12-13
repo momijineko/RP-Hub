@@ -90,11 +90,15 @@ RP-Hub/
 └── README.md                      # Chinese documentation (default)
 ```
 
+### Fork releases
+
+This fork maintains its own version sequence starting from `2.1.0`. New Git tags and announcements use the full version, for example `2.2.0+momijineko`. On merges into `develop`, the release workflow compares `package.json` with `+momijineko` tags only. The suffix identifies the distribution and does not affect version precedence.
+
 ### Optional Update-Check Service
 
 Set the service URL in `rphub-update-api` in `index.html`; leave it empty to disable remote version checks. The main page checks approximately every 20 seconds while visible. Failures do not affect chat. The service does not store chats, character cards, or API keys, and no longer tracks online user counts.
 
-Deploying the service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md) for details. You do not need to deploy it to use the main webpage. If you maintain your own fork, also change the version file URL read by the service to avoid receiving update notifications for the upstream project.
+Deploying the service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md) for details. You do not need to deploy it to use the main webpage. Remote notifications require the matching update service. The page ignores responses that do not identify the `momijineko` channel.
 
 ---
 

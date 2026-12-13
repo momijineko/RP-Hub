@@ -36,12 +36,12 @@ npm start
 
 来源需要包含协议和端口（如 `http://127.0.0.1:8765`），不是带路径的完整页面 URL。CORS 限制不是身份验证，不能替代服务端访问控制。
 
-版本来源默认读取 `https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js`，可通过 `VERSION_SOURCE_URL` 环境变量覆盖。部署自己维护的分支时请改为自己的公开文件地址，并同步初始 `latestVersionId`。公告 ID 必须为五位数字且递增，服务运行期间不回退到更小的版本号。读取超时或失败会沿用已知版本。
+版本来源默认读取 `https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js`，可通过 `VERSION_SOURCE_URL` 环境变量覆盖。请指向实际部署的二开网页文件。服务只读取标题为 `RP-Hub x.y.z+momijineko` 的公告。公告 ID 必须为五位数字且递增，首次成功读取前为 `null`，之后读取失败时沿用已知版本。
 
 ## 接口
 
 - `GET /health`：健康检查。
-- `GET /v1/version?current=10189`：读取最新公告 ID，并判断当前版本是否需要刷新。
+- `GET /v1/version?current=10189`：返回 `channel`、`latestVersionId` 和 `updateAvailable`。新版网页只接受 `channel` 为 `momijineko` 的响应。旧服务未提供渠道标识，需同步升级才能接收远程更新提醒。
 - `POST /v1/presence`：仅供旧版页面接收更新提醒，不统计人数或保存浏览器编号。
 - `POST /v1/backup/check`：传入一批 SHA-256，返回服务器还没有的那些。
 - `PUT /v1/backup/blobs/:sha256`：上传一份内容（gzip 压缩或原文，用 `X-Blob-Encoding` 标明），服务校验 SHA-256 后保存。

@@ -11,15 +11,18 @@ if (!title || !pullRequestNumber) {
 
 const packagePath = 'package.json';
 const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
-const currentPackageVersion = packageJson.version;
-if (!/^\d+\.\d+\.\d+$/.test(currentPackageVersion || '')) {
-    throw new Error(`Invalid package.json version: ${currentPackageVersion}`);
+const forkSuffix = '+momijineko';
+const numericVersion = /^\d+\.\d+\.\d+$/;
+const currentPackageVersion = stripForkSuffix(packageJson.version);
+if (!numericVersion.test(currentPackageVersion)) {
+    throw new Error(`Invalid package.json version: ${packageJson.version}`);
 }
 
-const tags = execFileSync('git', ['tag', '--list'], { encoding: 'utf8' })
+// Upstream tags have an independent history, even when they have higher version numbers.
+const tags = execFileSync('git', ['tag', '--list', `*${forkSuffix}`], { encoding: 'utf8' })
     .split(/\r?\n/)
-    .map(tag => tag.trim())
-    .filter(tag => /^\d+\.\d+\.\d+$/.test(tag))
+    .map(stripForkSuffix)
+    .filter(tag => numericVersion.test(tag))
     .sort((left, right) => compareVersions(right, left));
 
 const latestVersion = tags.length && compareVersions(tags[0], currentPackageVersion) > 0
@@ -34,7 +37,8 @@ const [nextMajor, nextMinor, nextPatch] = breaking
     : isFeature
         ? [major, minor + 1, 0]
         : [major, minor, patch + 1];
-const version = `${nextMajor}.${nextMinor}.${nextPatch}`;
+// Build metadata identifies fork releases without changing SemVer precedence or marking them prereleases.
+const version = `${nextMajor}.${nextMinor}.${nextPatch}${forkSuffix}`;
 
 const announcement = body || `Changes from pull request #${pullRequestNumber}.`;
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
@@ -66,12 +70,17 @@ const replacement = [
     '});'
 ].join('\n');
 
-source = source.replace(updatePattern, replacement);
+source = source.replace(updatePattern, () => replacement);
 await writeFile(sourcePath, source);
 
 packageJson.version = version;
 await writeFile(packagePath, `${JSON.stringify(packageJson, null, 2)}\n`);
 console.log(`Prepared RP-Hub ${version} with update announcement ${String(latestUpdateId).padStart(5, '0')}.`);
+
+function stripForkSuffix(version) {
+    if (typeof version !== 'string') return '';
+    return version.endsWith(forkSuffix) ? version.slice(0, -forkSuffix.length) : version;
+}
 
 function compareVersions(left, right) {
     const a = left.split('.').map(Number);

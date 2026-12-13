@@ -89,11 +89,15 @@ RP-Hub/
 └── README.md                      # 中文说明（默认）
 ```
 
+### 二开版本
+
+本仓库从 `2.1.0` 开始独立维护版本。后续发布使用 `2.2.0+momijineko` 这样的完整版本号作为 Git 标签和公告标题中的版本。合并到 `develop` 时，自动发布只比较 `package.json` 和带 `+momijineko` 的标签，忽略原版标签。`+momijineko` 标识发行来源，不参与版本大小比较。
+
 ### 可选的更新检测服务
 
 `index.html` 中的 `rphub-update-api` 配置服务地址；内容留空可关闭远程版本检查。主页面可见时约每 20 秒查询一次，失败不影响聊天。该服务不保存聊天、角色卡或密钥，也不再统计在线人数。
 
-服务部署需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。仅使用主网页不需要部署它。自行维护分支时，还需调整服务读取的版本文件地址，避免收到上游项目的更新提醒。
+服务部署需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。仅使用主网页不需要部署它。远程提醒需要配套的更新服务，网页会忽略未标明 `momijineko` 渠道的响应。
 
 ---
 

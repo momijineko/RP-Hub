@@ -20,6 +20,7 @@
                 });
                 if (!response.ok) throw new Error(`HTTP ${response.status}`);
                 const data = await response.json();
+                if (data.channel !== 'momijineko') return;
                 const latestVersionId = parseVersionId(data.latestVersionId);
                 if (data.updateAvailable && latestVersionId > currentVersionId && latestVersionId > notifiedVersionId) {
                     notifiedVersionId = latestVersionId;

@@ -697,7 +697,7 @@
             };
             const check = () => {
                 if (remoteUpdateId.value !== null || pendingRemoteUpdateId.value !== null) return;
-                const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id'), 10);
+                const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id:momijineko'), 10);
                 if (Number.isFinite(lastId) && lastId >= props.update.id) return;
 
                 show.value = true;
@@ -715,7 +715,7 @@
                 show.value = false;
                 clearTimers();
                 remoteUpdateId.value = null;
-                localStorage.setItem('roleplay_hub_update_id', String(props.update.id));
+                localStorage.setItem('roleplay_hub_update_id:momijineko', String(props.update.id));
                 if (pendingRemoteUpdateId.value !== null) {
                     const versionId = pendingRemoteUpdateId.value;
                     layoutTimer = setTimeout(() => showRemoteUpdate(versionId), 150);
