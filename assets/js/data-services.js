@@ -823,6 +823,8 @@
 (function () {
     const STORY_BRANCH_MAIN_ID = 'main';
     const STORY_BRANCH_SCOPE_SEPARATOR = '__branch__';
+    const STORY_SESSION_MAIN_ID = 'main';
+    const STORY_SESSION_SCOPE_SEPARATOR = '__session__';
     const STORY_BRANCH_CHAT_EXPORT_TYPE = 'rp-hub-branch-chat';
     const STORY_BRANCH_CHAT_EXPORT_VERSION = 1;
 
@@ -831,7 +833,15 @@
         return `${characterId}${STORY_BRANCH_SCOPE_SEPARATOR}${branchId}`;
     };
 
-    const getStoryBranchOwnerId = (scopeId) => String(scopeId || '').split(STORY_BRANCH_SCOPE_SEPARATOR)[0];
+    const getStoryBranchOwnerId = (scopeId) => String(scopeId || '')
+        .split(new RegExp(`${STORY_BRANCH_SCOPE_SEPARATOR}|${STORY_SESSION_SCOPE_SEPARATOR}`))[0];
+
+    const getStorySessionScopeId = (characterId, sessionId = STORY_SESSION_MAIN_ID) => {
+        if (!characterId || !sessionId || sessionId === STORY_SESSION_MAIN_ID) return characterId || null;
+        return `${characterId}${STORY_SESSION_SCOPE_SEPARATOR}${sessionId}`;
+    };
+
+    const getStorySessionOwnerId = getStoryBranchOwnerId;
 
     const getConversationBodyLength = (history = []) => history.reduce((total, message) => {
         if (!['user', 'assistant'].includes(message?.role)) return total;
@@ -994,10 +1004,13 @@
         STORY_BRANCH_CHAT_EXPORT_TYPE,
         STORY_BRANCH_CHAT_EXPORT_VERSION,
         STORY_BRANCH_MAIN_ID,
+        STORY_SESSION_MAIN_ID,
         createStoryRouteMap,
         getConversationBodyLength,
         getStoryBranchOwnerId,
         getStoryBranchScopeId,
+        getStorySessionOwnerId,
+        getStorySessionScopeId,
         normalizeStoryBranches
     };
 })();

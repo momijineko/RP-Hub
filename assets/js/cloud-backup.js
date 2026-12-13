@@ -8,7 +8,7 @@
         .replace(/\/+$/, '');
     const MB = 1024 * 1024;
     const MAX_BACKUP_BYTES = 1024 * MB;
-    const SCOPED_NAMES = ['chat', 'branches'];
+    const SCOPED_NAMES = ['chat', 'branches', 'sessions'];
     const LAST_BACKUP_STORAGE_KEY = 'rp_hub_cloud_backup';
     const encoder = new TextEncoder();
     const storage = () => window.RPHubStorage;
@@ -91,7 +91,7 @@
             const name = SCOPED_NAMES.find(item => logicalKey.startsWith(`${item}_`));
             if (!name) return;
             const id = logicalKey.slice(name.length + 1);
-            owners.get(window.RPHubStoryBranches.getStoryBranchOwnerId(id))?.push({ name, id });
+            owners.get(window.RPHubStoryBranches.getStorySessionOwnerId(id))?.push({ name, id });
         });
         return owners;
     };

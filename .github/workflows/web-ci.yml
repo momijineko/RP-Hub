@@ -1,0 +1,38 @@
+name: Build web app
+
+on:
+  pull_request:
+    branches:
+      - develop
+    paths-ignore:
+      - mobile/**
+      - .github/workflows/mobile-android.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          while IFS= read -r file; do
+            node --check "$file"
+          done < <(find assets/js presence-server scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print)
+      - name: Build static web artifact
+        run: tar -czf rp-hub-web.tar.gz index.html assets character novel LICENSE README.md README.en.md
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp-hub-web
+          path: rp-hub-web.tar.gz
+          if-no-files-found: error
+          retention-days: 14
