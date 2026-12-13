@@ -1402,16 +1402,14 @@ const app = createApp({
                 type, model: request.model, apiUrl, apiKey: request.apiKey, ...metrics
             }) });
         };
-        const {
-            cloudBackup,
-            closeCloudBackup,
-            copyCloudBackupKey,
-            formatCloudBackupTime,
-            openCloudBackup,
-            startCloudBackup,
-            startCloudRestore
-        } = window.RPHubCloudBackup.useCloudBackup({
-            saveAll: () => saveData(),
+        const backupActions = window.RPHubCloudBackup.useBackup({
+            saveAll: async () => {
+                if (!_initComplete || isConversationBusy.value || storySessionSwitching.value || isClassicBatchExtracting.value) {
+                    throw new Error('请等待当前操作完成后再试');
+                }
+                if (currentCharacter.value) saveGlobalUiTemplateRuntimeForCharacter();
+                await saveData({ forBackup: true });
+            },
             toast: (...args) => showToast(...args)
         });
         // Export Modal State
@@ -1669,7 +1667,8 @@ const app = createApp({
                 // Save Chat State
                 if (currentCharacterIndex.value >= 0) {
                     await setStoredValue('last_active_char', currentCharacterIndex.value);
-                    await saveChatHistoryNow();
+                    const saved = await saveChatHistoryNow();
+                    if (options.forBackup && !saved) throw new Error('当前聊天未能保存，请稍后重试');
                 }
 
                 // Save Memory State
@@ -1678,6 +1677,7 @@ const app = createApp({
                     await saveClassicMemoriesNow();
                 }
             } catch (e) {
+                if (options.forBackup) throw e;
                 console.error('Save failed:', e);
                 if (e.name === 'QuotaExceededError') {
                     showToast('存储空间不足，无法保存', 'error');
@@ -8672,7 +8672,7 @@ const app = createApp({
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
             latestMainTokenUsage, formatLatestTokenCount,
             getUncachedInputTokens, formatTokenCount, formatTokenAggregate, formatTokenUsageTime, getTokenUsageCategory, clearTokenUsageHistory,
-            cloudBackup, openCloudBackup, closeCloudBackup, startCloudBackup, startCloudRestore, copyCloudBackupKey, formatCloudBackupTime,
+            ...backupActions,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
             showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, // Export for template

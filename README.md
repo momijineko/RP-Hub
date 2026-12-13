@@ -97,7 +97,9 @@ RP-Hub/
 
 网页直接查询 `momijineko/RP-Hub` 的最新 GitHub Release，只比较 `momijineko-v` 标签中的二开版本号。页面可见时每 30 分钟检查一次，发现新版可点击查看发布说明。查询失败不影响聊天。将 `index.html` 中 `rphub-update-check` 的 `content` 留空可关闭检查。
 
-`rphub-update-api` 仅供云端备份使用。自建备份服务需要 Node.js 20 或更高版本，详见 [`presence-server/README.md`](presence-server/README.md)。
+在「设置 → 备份与转移」中可将角色卡、所有会话和分支、聊天记录、总结记忆以及个人配置导出为未加密的 JSON 文件。导入前会显示数量，已有角色另存为副本。默认保留本机配置，可勾选恢复个人资料、预设、世界书、正则、全局模板及偏好。接口配置和 API 密钥留在本机。
+
+「新建云备份」暂不可用。「导入原版备份」可用原版的 16 位密钥读取有效期内的角色卡、聊天及分支。`rphub-update-api` 仅用于读取旧备份，留空不影响本地导入导出。
 
 ---
 

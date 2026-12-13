@@ -51,4 +51,4 @@ npm start
 
 上传、建备份和查密钥都按 IP 限制频率。服务不生成浏览器编号，也不接收设置、总结记忆或 API 密钥。
 
-`POST /v1/presence` 保留是为了兼容已经部署的旧页面，不应因为当前前端未调用它就直接删除。关闭 GitHub 更新提醒时，将主页面 `rphub-update-check` 的 `content` 留空。`rphub-update-api` 仅用于云端备份。
+`POST /v1/presence` 保留是为了兼容已经部署的旧页面，不应因为当前前端未调用它就直接删除。关闭 GitHub 更新提醒时，将主页面 `rphub-update-check` 的 `content` 留空。二开网页仅在用户主动导入原版备份时读取 `rphub-update-api`，已停用云端上传。本地 JSON 导入和导出不需要此服务。

@@ -98,7 +98,9 @@ The fork starts from `0.0.0` and uses independent SemVer. Fixes increment patch,
 
 The page checks the latest GitHub Release from `momijineko/RP-Hub` every 30 minutes while visible. It compares only fork versions tagged `momijineko-v` and links to the release notes when an update is available. Failed checks do not affect chat. Clear the `content` of `rphub-update-check` in `index.html` to disable checks.
 
-The page uses `rphub-update-api` only for cloud backup. Hosting the backup service requires Node.js 20 or later. See [`presence-server/README.md`](./presence-server/README.md).
+Settings → Backup & Transfer exports characters, sessions, branches, chats, summaries and personal configuration to an unencrypted JSON file. Preview the import before confirming. Existing characters are kept and conflicts are imported as copies. Restoring profiles, presets, world info, regex scripts, global templates and preferences is optional. API endpoints and keys stay on the device.
+
+New cloud backups are disabled. Enter a valid 16-character key from the original app to import its characters, chats and branches. `rphub-update-api` is used only to read these backups. Leaving it empty does not affect local backups.
 
 ---
 
