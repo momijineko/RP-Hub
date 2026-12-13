@@ -33,12 +33,22 @@ jobs:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: node scripts/release-from-pr.mjs
+        id: version
+        run: |
+          node scripts/release-from-pr.mjs
+          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+      - name: Build signed APK before publishing the version
+        id: android
+        uses: ./.github/actions/android-release
+        with:
+          tag: momijineko-v${{ steps.version.outputs.version }}
+          keystore: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
       - name: Commit version update and create tag
         id: release
         shell: bash
         run: |
-          version=$(node -p "require('./package.json').version")
+          version="${{ steps.version.outputs.version }}"
           tag="momijineko-v${version}"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -55,6 +65,7 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           VERSION: ${{ steps.release.outputs.version }}
           TAG: ${{ steps.release.outputs.tag }}
+          APK: ${{ steps.android.outputs.apk }}
         shell: bash
         run: |
           notes_file=$(mktemp)
@@ -66,5 +77,5 @@ jobs:
             fi
             printf 'Merged into develop by pull request #%s.\n' '${{ github.event.pull_request.number }}'
           } > "$notes_file"
-          gh release create "$TAG" --title "RP-Hub $upstream · 二开 $VERSION" --notes-file "$notes_file" --target develop
+          gh release create "$TAG" "$APK" --verify-tag --title "RP-Hub $upstream 路 浜屽紑 $VERSION" --notes-file "$notes_file" --target develop
           rm -f "$notes_file"

@@ -1,0 +1,68 @@
+name: Build and verify Android release
+description: Build the selected RP-Hub checkout and sign the APK with the persistent fork certificate.
+inputs:
+  source:
+    description: Directory of the app checkout
+    default: '.'
+  tag:
+    description: Expected fork release tag
+    required: true
+  keystore:
+    description: Base64 PKCS12 keystore
+    required: true
+  password:
+    description: PKCS12 password
+    required: true
+outputs:
+  apk:
+    description: Path to the signed APK
+    value: ${{ steps.sign.outputs.apk }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-java@v4
+      with:
+        distribution: temurin
+        java-version: 21
+    - uses: android-actions/setup-android@v3
+      with:
+        packages: platform-tools
+    - name: Build unsigned release
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        TAG: ${{ inputs.tag }}
+      run: |
+        sdkmanager "platforms;android-36" "build-tools;36.0.0"
+        cd "$SOURCE"
+        version=$(node -p "require('./package.json').version")
+        test "$TAG" = "momijineko-v$version"
+        npm ci --prefix mobile
+        npm run android --prefix mobile
+        node "$GITHUB_ACTION_PATH/../../../mobile/android-version.mjs"
+        cd mobile/android
+        ./gradlew --no-daemon assembleRelease
+    - name: Sign and verify APK
+      id: sign
+      shell: bash
+      env:
+        SOURCE: ${{ inputs.source }}
+        TAG: ${{ inputs.tag }}
+        KEYSTORE: ${{ inputs.keystore }}
+        SIGNING_PASSWORD: ${{ inputs.password }}
+      run: |
+        tools="$ANDROID_HOME/build-tools/36.0.0"
+        file="$RUNNER_TEMP/RP-Hub-${TAG}.apk"
+        keystore=$(mktemp)
+        trap 'rm -f "$keystore"' EXIT
+        printf '%s' "$KEYSTORE" | base64 --decode > "$keystore"
+        "$tools/apksigner" sign --ks "$keystore" --ks-type PKCS12 --ks-key-alias rphub \
+          --ks-pass env:SIGNING_PASSWORD --key-pass env:SIGNING_PASSWORD --out "$file" \
+          "$SOURCE/mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk"
+        "$tools/apksigner" verify --print-certs "$file" | tee "$RUNNER_TEMP/signature.txt"
+        grep -Fq 'certificate SHA-256 digest: c1392da54afdae60d3337874cdb706e9c856e0db090fd29440cf666f6ae7bbe6' "$RUNNER_TEMP/signature.txt"
+        "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/badging.txt"
+        grep -F "package: name='com.momijineko.rphub'" "$RUNNER_TEMP/badging.txt" | grep -F "versionName='${TAG#momijineko-v}'"
+        unzip -p "$file" assets/public/assets/js/built-in-content.js | cmp - "$SOURCE/mobile/www/assets/js/built-in-content.js"
+        sha256sum "$file"
+        echo "apk=$file" >> "$GITHUB_OUTPUT"
