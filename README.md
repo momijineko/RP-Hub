@@ -72,7 +72,8 @@ RP-Hub/
 │   │   ├── styles.css             # 主页面样式
 │   │   └── theme.css              # 三个页面共用的设计变量（配色、阴影、动效，含暗色）
 │   └── js/
-│       ├── built-in-content.js    # 默认预设、模式提示词、画师串与更新公告
+│       ├── built-in-content.js    # 默认预设、模式提示词、画师串与原版公告
+│       ├── fork-update.js         # 二开版本与中文更新公告
 │       ├── core-utils.js          # 通用工具、角色卡处理与基础配置
 │       ├── api-utils.js           # HTTP、流式解析、工具调用与空回重试
 │       ├── data-services.js       # 存储、记忆、上下文、分支与 UI 状态

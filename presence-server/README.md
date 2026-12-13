@@ -36,7 +36,7 @@ npm start
 
 来源需要包含协议和端口（如 `http://127.0.0.1:8765`），不是带路径的完整页面 URL。CORS 限制不是身份验证，不能替代服务端访问控制。
 
-版本来源默认读取 `https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js`，可通过 `VERSION_SOURCE_URL` 环境变量覆盖。请指向实际部署的二开网页文件。服务只读取标题为 `RP-Hub x.y.z · 二开 a.b.c` 的公告。公告 ID 必须为五位数字且递增，首次成功读取前为 `null`，之后读取失败时沿用已知版本。
+版本来源默认读取 `https://momijineko.github.io/RP-Hub/assets/js/fork-update.js`，可通过 `VERSION_SOURCE_URL` 环境变量覆盖。请指向实际部署的二开网页文件。服务只读取标题为 `RP-Hub x.y.z · 二开 a.b.c` 的公告。公告 ID 必须为五位数字且递增，首次成功读取前为 `null`，之后读取失败时沿用已知版本。
 
 ## 接口
 

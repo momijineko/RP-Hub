@@ -71,6 +71,7 @@ function getScriptPaths() {
         'assets/js/cloud-backup.js',
         'assets/js/core-utils.js',
         'assets/js/data-services.js',
+        'assets/js/fork-update.js',
         'assets/js/presence.js',
         'assets/js/runtime-services.js',
         'assets/js/tailwind-theme.js',

@@ -64,5 +64,9 @@ runs:
         "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/badging.txt"
         grep -F "package: name='com.momijineko.rphub'" "$RUNNER_TEMP/badging.txt" | grep -F "versionName='${TAG#momijineko-v}'"
         unzip -p "$file" assets/public/assets/js/built-in-content.js | cmp - "$SOURCE/mobile/www/assets/js/built-in-content.js"
+        # Older tags bundled both presets and fork notes in built-in-content.js.
+        if [[ -f "$SOURCE/assets/js/fork-update.js" ]]; then
+          unzip -p "$file" assets/public/assets/js/fork-update.js | cmp - "$SOURCE/mobile/www/assets/js/fork-update.js"
+        fi
         sha256sum "$file"
         echo "apk=$file" >> "$GITHUB_OUTPUT"

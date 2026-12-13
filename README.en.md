@@ -73,7 +73,8 @@ RP-Hub/
 │   │   ├── styles.css             # Main page styles
 │   │   └── theme.css              # Shared design tokens (palette, shadows, motion, dark mode)
 │   └── js/
-│       ├── built-in-content.js    # Default presets, mode prompts, artist tags, and announcements
+│       ├── built-in-content.js    # Default presets, mode prompts, artist tags, and upstream notes
+│       ├── fork-update.js         # Fork version and Chinese release notes
 │       ├── core-utils.js          # Shared utilities, character card handling, and configuration
 │       ├── api-utils.js           # HTTP, streaming, tool calls, and empty-response retries
 │       ├── data-services.js       # Storage, memory, context, branches, and UI state

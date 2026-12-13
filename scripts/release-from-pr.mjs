@@ -51,10 +51,19 @@ const section = heading
     ? notes.slice(heading.index + heading[0].length).split(/^#{1,2}[ \t]+/m, 1)[0].trim()
     : '';
 const summary = title.replace(/^[a-z]+(?:\([^)]*\))?!?:\s*/i, '');
-const announcement = [section, summary].find(text => /\p{Script=Han}/u.test(text))
-    || '已更新到最新版本。详细改动请查看 GitHub 上的版本说明。';
+const entries = section.split('\n')
+    .map(line => line.trim())
+    .filter(line => !/^#{1,6}\s/.test(line) && /\p{Script=Han}/u.test(line))
+    .map(line => line.replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1'));
+if (!entries.length) {
+    entries.push(/\p{Script=Han}/u.test(summary) ? summary : '详细改动请查看 GitHub 上的版本说明');
+}
+const announcement = entries.map(text => `- ${text}`).join('\n');
+const releaseDate = new Date().toLocaleDateString('zh-CN', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'
+});
 const escapedAnnouncement = announcement.replaceAll('\\', '\\\\').replaceAll('`', '\\`').replaceAll('${', '\\${');
-const sourcePath = 'assets/js/built-in-content.js';
+const sourcePath = 'assets/js/fork-update.js';
 let source = await readFile(sourcePath, 'utf8');
 const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*(?:forkVersion:\s*'[^']*'\s*,\s*)?title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
 
@@ -74,9 +83,11 @@ const replacement = [
     `    forkVersion: '${version}',`,
     `    title: '${releaseTitle}',`,
     '    content: `',
+    `### ${releaseTitle}`,
+    '',
     escapedAnnouncement,
     '',
-    `#### 更新时间：${new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })}`,
+    `#### 更新时间：${releaseDate}`,
     '    `',
     '});'
 ].join('\n');

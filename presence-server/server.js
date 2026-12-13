@@ -6,7 +6,7 @@ const parseVersionId = value => /^\d{5}$/.test(String(value ?? '').trim())
     ? Number(value)
     : null;
 const versionSourceUrl = process.env.VERSION_SOURCE_URL
-    || 'https://momijineko.github.io/RP-Hub/assets/js/built-in-content.js';
+    || 'https://momijineko.github.io/RP-Hub/assets/js/fork-update.js';
 const versionRefreshMs = 60_000;
 let latestVersionId = null;
 let nextVersionRefreshAt = 0;
