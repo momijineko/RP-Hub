@@ -77,5 +77,5 @@ jobs:
             fi
             printf 'Merged into develop by pull request #%s.\n' '${{ github.event.pull_request.number }}'
           } > "$notes_file"
-          gh release create "$TAG" "$APK" --verify-tag --title "RP-Hub $upstream 路 浜屽紑 $VERSION" --notes-file "$notes_file" --target develop
+          gh release create "$TAG" "$APK" --verify-tag --title "RP-Hub $upstream · 二开 $VERSION" --notes-file "$notes_file" --target develop
           rm -f "$notes_file"

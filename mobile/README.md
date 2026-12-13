@@ -31,4 +31,12 @@ The APK is created at `mobile/android/app/build/outputs/apk/debug/app-debug.apk`
 
 The `build` script copies the site pages and local JavaScript/CSS dependencies into the Capacitor web directory. Online fonts, model APIs, cloud backup, and web search still require a network connection. Application data stays on the device.
 
-GitHub Actions also builds a debug APK when this branch is pushed. Download it from the `roleplay-hub-android-debug` artifact on the workflow run. Artifacts are retained for 14 days.
+To build a debug APK in GitHub Actions, run **Build Android app** with `release_tag` empty. Download the `roleplay-hub-android-debug` artifact within 14 days.
+
+## Install or publish a signed APK
+
+Download `RP-Hub-momijineko-vX.Y.Z.apk` from the fork's GitHub Releases. Newer releases use the same signing certificate so they can update a previous release in place. If you installed a debug build, back up your data before uninstalling it to switch to the release signature.
+
+When a pull request merges into `develop`, **Release develop merge** prepares the fork version, builds and verifies the signed APK, then publishes it with the release. The workflow uses the repository secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep the original signing key for future updates.
+
+To supply a missing APK for an existing release, run **Build Android app** from a branch with the signing workflow. Set `release_tag` to the exact release tag, such as `momijineko-v0.1.0`. The workflow builds the tagged app and stores the signed APK in `android-<release_tag>` for 14 days. Download and extract the artifact, compare its SHA-256 with the workflow log, then upload the APK to the matching release.
