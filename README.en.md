@@ -41,7 +41,7 @@ Open **Session Management** from a character card or the chat input toolbar to c
 - **Secondary Compression**: Individual summaries are kept for the most recent **25 turns**. Earlier history is compressed in groups of **5 turn positions**. Confirmed empty turns without response text can be skipped; turns with response text but failed summaries must be filled in. Original per-turn summaries remain stored after compression. Enhanced retrieval uses those per-turn summaries, not the compressed groups.
 - **Backfill**: A dialog shows progress and estimated completion times for per-turn summaries, embeddings, and secondary compression as needed. Enhanced Mode requires an embedding model for backfill. After changing embedding models, regenerate the embeddings. Background backfill waits for the current response to finish before continuing.
 
-A message and a turn are different units: one user input followed by one AI response normally counts as two messages and one turn. Legacy Vector Mode settings migrate to Enhanced Mode, but old response chunks do not automatically become the new vector memories. Storage Management counts them as unused leftovers that can be removed after user confirmation.
+A message and a turn are different units: one user input followed by one AI response normally counts as two messages and one turn. Legacy Vector Mode settings migrate to Enhanced Mode, but old response chunks do not automatically become the new vector memories and are no longer used.
 
 ### Tools
 
@@ -78,7 +78,8 @@ RP-Hub/
 │       ├── core-utils.js          # Shared utilities, character card handling, and configuration
 │       ├── api-utils.js           # HTTP, streaming, tool calls, and empty-response retries
 │       ├── data-services.js       # Storage, memory, context, branches, and UI state
-│       ├── runtime-services.js    # Message rendering, usage tracking, and storage management
+│       ├── runtime-services.js    # Message rendering and usage tracking
+│       ├── cloud-backup.js        # Backup & transfer: characters and chats to the cloud, restored elsewhere with a key
 │       ├── tailwind-theme.js      # Shared Tailwind config; colors read theme.css tokens
 │       ├── theme.js               # Theme persistence and embedded page synchronization
 │       ├── update-check.js        # Optional remote version checks

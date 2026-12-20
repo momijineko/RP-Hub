@@ -8,8 +8,9 @@ const html = fs.readFileSync(require.resolve('../novel/index.html'), 'utf8');
 // Run the page setup with controlled I/O and no browser lifecycle or timers.
 function createPage(write, requestChatCompletion = assert.fail, read = assert.fail) {
     const script = html.slice(html.lastIndexOf('<script>') + 8, html.lastIndexOf('</script>'))
-        .replace(/const novelStorageGet = async [\s\S]*?\n                \};/, 'const novelStorageGet = read;')
-        .replace(/const novelStorageSet = async [\s\S]*?\n                \};/, 'const novelStorageSet = write;')
+        .replace(/const readLibrary = async [\s\S]*?\n                \};/, 'const readLibrary = read;')
+        .replace(/const writeLibrary = async [\s\S]*?\n                \};/, 'const writeLibrary = async () => {};')
+        .replace(/const commitLibrary = async [\s\S]*?\n                \};/, 'const commitLibrary = value => write(NOVEL_LIBRARY_STORAGE_KEY, value);')
         .replace(/const downloadBook = \(content, format\) => \{[\s\S]*?\n                \};/,
             'const downloadBook = (content, format) => window.downloads.push({content, format});')
         .replace('desk, openDesk, resetPreview,', 'loadBook, restoreBook, parseTxtBackup, saveMutation, generateChapterComments, desk, openDesk, resetPreview,');
@@ -17,14 +18,14 @@ function createPage(write, requestChatCompletion = assert.fail, read = assert.fa
     const noop = () => {};
     const Vue = {
         ref: value => ({ value }), computed: get => ({ get value() { return get(); } }),
-        onMounted: noop, watch: noop, nextTick: noop,
+        onMounted: noop, watch: noop, nextTick: noop, toRaw: value => value,
         createApp: app => ({ mount() { page = app.setup(); } })
     };
-    const window = { downloads: [], RPHubApiUtils: { buildApiEndpoint: noop }, RPHubUtils: { getToastIcon: noop },
+    const window = { downloads: [], RPHubApiUtils: { buildApiEndpoint: noop }, RPHubUtils: { getToastIcon: noop, generateUUID: () => crypto.randomUUID() },
         RPHubApiClient: { requestChatCompletion } };
     const alerts = [];
-    new Function('Vue', 'NovelImport', 'window', 'read', 'write', 'console', 'setTimeout', 'alert', 'DOMPurify', script)(
-        Vue, novel, window, read, write, { error: noop }, noop, message => alerts.push(message), { sanitize: text => text });
+    new Function('Vue', 'NovelImport', 'window', 'read', 'write', 'console', 'setTimeout', 'alert', 'DOMPurify', 'document', script)(
+        Vue, novel, window, read, write, { error: noop }, noop, message => alerts.push(message), { sanitize: text => text }, { getElementById: noop });
     page.alerts = alerts;
     page.downloads = window.downloads;
     page.libraryState.value = 'ready';

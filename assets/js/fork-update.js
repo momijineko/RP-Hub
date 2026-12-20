@@ -4,9 +4,9 @@ window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;
 window.RPHubLatestUpdate = Object.freeze({
     id: 10230,
     forkVersion: '0.4.0',
-    title: 'RP-Hub 2.0.6 · 二开 0.4.0',
+    title: 'RP-Hub 2.0.7 · 二开 0.4.0',
     content: `
-### RP-Hub 2.0.6 · 二开 0.4.0
+### RP-Hub 2.0.7 · 二开 0.4.0
 
 - 角色卡支持多条开场白，可在聊天开始前切换，也可在编辑器和工坊中排序、预览并设置默认开场白。
 - 角色卡旁新增快捷新建会话按钮，保留旧对话；点击卡片仍可继续上次会话。

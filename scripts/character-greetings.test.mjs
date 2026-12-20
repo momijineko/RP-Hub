@@ -3,6 +3,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 
 globalThis.window = { RPHubBuiltinContent: {} };
+globalThis.document = { currentScript: { src: new URL('../assets/js/core-utils.js', import.meta.url).href } };
 await import('../assets/js/core-utils.js');
 const cards = window.RPHubCardUtils;
 const greetings = ['开场 A', '  {{user}}\r\n**B** ', '<html><body>C</body></html>', 'D', 'E'];
