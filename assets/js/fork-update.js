@@ -2,14 +2,13 @@
 window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;
 
 window.RPHubLatestUpdate = Object.freeze({
-    id: 10231,
-    forkVersion: '0.4.1',
-    title: 'RP-Hub 2.0.7 · 二开 0.4.1',
+    id: 10232,
+    forkVersion: '0.4.2',
+    title: 'RP-Hub 2.0.7 · 二开 0.4.2',
     content: `
-### RP-Hub 2.0.7 · 二开 0.4.1
+### RP-Hub 2.0.7 · 二开 0.4.2
 
-- 开发版与正式版分开发布，正式版更新检查不会提示安装开发版。
-- Android 开发版可覆盖升级至同版本正式版。
+- 修复 Android 开发版因旧版在线统计脚本已移除而无法打包的问题。
 
 #### 更新时间：2026/12/21
     `
