@@ -46,6 +46,10 @@ jobs:
           done < <(find assets/js presence-server scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print)
       - name: Check fork release versions
         run: node --test scripts/release-from-pr.test.mjs
+      - name: Build mobile web assets
+        run: |
+          npm ci --prefix mobile
+          npm run build --prefix mobile
       - name: Build static web artifact
         run: tar -czf rp-hub-web.tar.gz index.html assets character novel LICENSE README.md README.en.md
       - name: Upload web artifact
