@@ -1,9 +1,10 @@
-name: Release develop merge
+name: Publish development or stable release
 
 on:
   pull_request:
     branches:
       - develop
+      - main
     types:
       - closed
 
@@ -11,60 +12,74 @@ permissions:
   contents: write
 
 concurrency:
-  group: develop-release
-  cancel-in-progress: false
+  group: release-${{ github.event.pull_request.base.ref }}
+  queue: max
 
 jobs:
   release:
-    if: github.event.pull_request.merged == true
+    if: >-
+      github.event.pull_request.merged &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.pull_request.base.ref == 'develop' ||
+       github.event.pull_request.head.ref == 'develop')
     runs-on: ubuntu-latest
+    env:
+      CHANNEL: ${{ github.event.pull_request.base.ref }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
-      - name: Check out develop
+      - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: develop
+          ref: ${{ github.event.pull_request.base.ref == 'main' && github.event.pull_request.merge_commit_sha || 'develop' }}
           fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Update application version and announcement
+      - name: Prepare development version or verify promotion
         env:
+          GH_TOKEN: ${{ github.token }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         id: version
         run: |
-          node scripts/release-from-pr.mjs
-          echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
-      - name: Build signed APK before publishing the version
+          if [[ "$CHANNEL" == develop ]]; then
+            # A retry after a failed build must reuse the original version.
+            previous=$(git log -1 --first-parent --format=%H --author='github-actions\[bot\]' --grep="^chore(release): .* (PR #${PR_NUMBER})$" HEAD)
+            if [[ -n "$previous" ]]; then
+              git checkout --detach "$previous"
+            else
+              node scripts/release-from-pr.mjs
+              version=$(node -p "require('./package.json').version")
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add assets/js/fork-update.js package.json
+              git commit -m "chore(release): ${version} (PR #${PR_NUMBER})"
+              git push origin HEAD:develop
+            fi
+          fi
+          version=$(node -p "require('./package.json').version")
+          tag="momijineko-v${version}"
+          if [[ "$CHANNEL" == develop ]]; then
+            tag="${tag}-dev"
+          else
+            git diff --exit-code --quiet "refs/tags/${tag}-dev" HEAD
+            test "$(gh release view "${tag}-dev" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Build signed APK
         id: android
         uses: ./.github/actions/android-release
         with:
-          tag: momijineko-v${{ steps.version.outputs.version }}
+          tag: ${{ steps.version.outputs.tag }}
           keystore: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           password: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-      - name: Commit version update and create tag
-        id: release
-        shell: bash
-        run: |
-          version="${{ steps.version.outputs.version }}"
-          tag="momijineko-v${version}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add assets/js/fork-update.js package.json
-          git commit -m "chore(release): ${version}"
-          git tag "$tag"
-          git push --atomic origin HEAD:develop "$tag"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-          VERSION: ${{ steps.release.outputs.version }}
-          TAG: ${{ steps.release.outputs.tag }}
+          TAG: ${{ steps.version.outputs.tag }}
           APK: ${{ steps.android.outputs.apk }}
         shell: bash
         run: |
@@ -75,7 +90,20 @@ jobs:
             if [[ -n "$PR_BODY" ]]; then
               printf '%s\n\n' "$PR_BODY"
             fi
-            printf 'Merged into develop by pull request #%s.\n' '${{ github.event.pull_request.number }}'
+            printf 'Merged into %s by pull request #%s.\n' "$CHANNEL" "$PR_NUMBER"
           } > "$notes_file"
-          gh release create "$TAG" "$APK" --verify-tag --title "RP-Hub $upstream · 二开 $VERSION" --notes-file "$notes_file" --target develop
+          if [[ "$CHANNEL" == develop ]]; then
+            flags=(--prerelease --latest=false)
+            label=开发版
+          else
+            flags=(--latest)
+            label=正式版
+          fi
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            test "$(git rev-parse "$TAG^{commit}")" = "$(git rev-parse HEAD)"
+          else
+            git push origin "HEAD:refs/tags/$TAG"
+          fi
+          gh release create "$TAG" "$APK" --verify-tag "${flags[@]}" \
+            --title "RP-Hub $upstream · 二开 ${TAG#momijineko-v} · $label" --notes-file "$notes_file"
           rm -f "$notes_file"

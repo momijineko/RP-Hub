@@ -4,14 +4,31 @@ on:
   pull_request:
     branches:
       - develop
-    paths-ignore:
-      - mobile/**
-      - .github/workflows/mobile-android.yml
+      - main
 
 permissions:
   contents: read
 
 jobs:
+  promotion:
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require this repository's develop branch
+        env:
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$SOURCE" = "$GITHUB_REPOSITORY" && test "$GITHUB_HEAD_REF" = develop
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compare proposed merge with published development build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er .version package.json)
+          tag="momijineko-v${version}-dev"
+          git diff --exit-code --quiet "refs/tags/$tag" HEAD
+          test "$(gh release view "$tag" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
   build:
     runs-on: ubuntu-latest
     steps:

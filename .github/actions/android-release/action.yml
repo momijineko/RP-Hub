@@ -36,10 +36,10 @@ runs:
         sdkmanager "platforms;android-36" "build-tools;36.0.0"
         cd "$SOURCE"
         version=$(node -p "require('./package.json').version")
-        test "$TAG" = "momijineko-v$version"
+        test "${TAG%-dev}" = "momijineko-v$version"
         npm ci --prefix mobile
         npm run android --prefix mobile
-        node "$GITHUB_ACTION_PATH/../../../mobile/android-version.mjs"
+        node "$GITHUB_ACTION_PATH/../../../mobile/android-version.mjs" . "${TAG#momijineko-v}"
         cd mobile/android
         ./gradlew --no-daemon assembleRelease
     - name: Sign and verify APK

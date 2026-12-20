@@ -24,7 +24,7 @@ if (!numericVersion.test(packageJson.upstreamVersion)) {
 // Upstream tags have an independent history, even when they have higher version numbers.
 const tags = execFileSync('git', ['tag', '--list', `${tagPrefix}*`], { encoding: 'utf8' })
     .split(/\r?\n/)
-    .map(tag => tag.slice(tagPrefix.length))
+    .map(tag => tag.slice(tagPrefix.length).replace(/-dev$/, ''))
     .filter(tag => numericVersion.test(tag))
     .sort((left, right) => compareVersions(right, left));
 

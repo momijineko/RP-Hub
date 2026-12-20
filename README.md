@@ -93,6 +93,10 @@ RP-Hub/
 
 ### 二开版本
 
+开发和修复均从最新 `develop` 新建分支，完成后向 `develop` 提 PR。每次合并自动发布带签名 APK 的开发版（例如 `momijineko-v0.4.1-dev`），标记为 Pre-release，不触发正式版更新提示。
+
+积累并验证稳定后，由维护者提交 `develop → main` 的 PR，汇总本次正式版改动。合并内容须与已发布的开发版相同。合并后自动发布同版本正式版（例如 `momijineko-v0.4.1`），设为 Latest。不会自动把开发版合入 `main`。
+
 二开版本从 `0.0.0` 起步，使用独立的 SemVer。修复递增 patch，新增功能递增 minor，破坏性变更递增 major。`package.json` 的 `version` 保存二开版本，`upstreamVersion` 保存实际已同步的上游基线，同步上游时一并更新。公告和 Release 显示为 `RP-Hub 2.0.6 · 二开 0.2.0`，Git 标签使用 `momijineko-v0.2.0`。自动发布只比较二开标签，忽略原版标签。PR #1 对应二开 `0.1.0`，PR #2 合并后对应 `0.2.0`。
 
 ### 更新提醒与云端备份
