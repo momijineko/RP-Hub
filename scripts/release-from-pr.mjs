@@ -13,7 +13,9 @@ const packagePath = 'package.json';
 const packageJson = JSON.parse(await readFile(packagePath, 'utf8'));
 const tagPrefix = 'momijineko-v';
 const numericVersion = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
-const currentPackageVersion = packageJson.version;
+const base = process.env.RELEASE_BASE;
+const fromBase = path => execFileSync('git', ['show', `${base}:${path}`], { encoding: 'utf8' });
+const currentPackageVersion = base ? JSON.parse(fromBase(packagePath)).version : packageJson.version;
 if (!numericVersion.test(currentPackageVersion)) {
     throw new Error(`Invalid package.json version: ${packageJson.version}`);
 }
@@ -67,7 +69,7 @@ const sourcePath = 'assets/js/fork-update.js';
 let source = await readFile(sourcePath, 'utf8');
 const updatePattern = /window\.RPHubLatestUpdate = Object\.freeze\(\{\s*id:\s*(\d+)\s*,\s*(?:forkVersion:\s*'[^']*'\s*,\s*)?title:\s*'[^']*'\s*,\s*content:\s*`[\s\S]*?`\s*\}\);/;
 
-const currentUpdate = source.match(updatePattern);
+const currentUpdate = (base ? fromBase(sourcePath) : source).match(updatePattern);
 if (!currentUpdate) {
     throw new Error(`Could not locate the update announcement in ${sourcePath}.`);
 }
@@ -92,7 +94,16 @@ const replacement = [
     '});'
 ].join('\n');
 
-source = source.replace(updatePattern, () => replacement);
+if (!updatePattern.test(source)) throw new Error('Missing fork announcement in PR');
+const updated = source.replace(updatePattern, () => replacement);
+if (process.argv.includes('--check')) {
+    const withoutDate = text => text.replace(/#### 更新时间：\d{4}\/\d{2}\/\d{2}/, '#### 更新时间');
+    if (packageJson.version !== version || withoutDate(source) !== withoutDate(updated)) {
+        throw new Error('Stale PR version or announcement. Update from develop and convert back to draft to regenerate.');
+    }
+    process.exit(0);
+}
+source = updated;
 await writeFile(sourcePath, source);
 
 packageJson.version = version;

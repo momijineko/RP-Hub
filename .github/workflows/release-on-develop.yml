@@ -30,34 +30,17 @@ jobs:
       - name: Check out release source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.ref == 'main' && github.event.pull_request.merge_commit_sha || 'develop' }}
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
           fetch-depth: 0
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Prepare development version or verify promotion
+      - name: Use reviewed version or verify promotion
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_BODY: ${{ github.event.pull_request.body }}
         id: version
         run: |
-          if [[ "$CHANNEL" == develop ]]; then
-            # A retry after a failed build must reuse the original version.
-            previous=$(git log -1 --first-parent --format=%H --author='github-actions\[bot\]' --grep="^chore(release): .* (PR #${PR_NUMBER})$" HEAD)
-            if [[ -n "$previous" ]]; then
-              git checkout --detach "$previous"
-            else
-              node scripts/release-from-pr.mjs
-              version=$(node -p "require('./package.json').version")
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git add assets/js/fork-update.js package.json
-              git commit -m "chore(release): ${version} (PR #${PR_NUMBER})"
-              git push origin HEAD:develop
-            fi
-          fi
           version=$(node -p "require('./package.json').version")
           tag="momijineko-v${version}"
           if [[ "$CHANNEL" == develop ]]; then
