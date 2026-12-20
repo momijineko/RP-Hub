@@ -35,7 +35,7 @@ jobs:
           TAG: ${{ inputs.release_tag }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          [[ "$TAG" =~ ^momijineko-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$TAG" =~ ^momijineko-v[0-9]+\.[0-9]+\.[0-9]+(-dev)?$ ]]
           gh release view "$TAG" --json tagName
       - uses: actions/checkout@v4
         with:

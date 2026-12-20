@@ -94,6 +94,10 @@ RP-Hub/
 
 ### Fork releases
 
+Branch from the latest `develop` for fixes and features. Each PR merged into `develop` publishes a signed APK as a pre-release (e.g. `momijineko-v0.4.1-dev`). Stable update checks ignore these builds.
+
+After testing, a maintainer opens a `develop` to `main` PR summarizing the accumulated changes. The merged tree must match the published development build. Merging publishes the same version without `-dev` as Latest. Promotion is never automatic.
+
 The fork starts from `0.0.0` and uses independent SemVer. Fixes increment patch, features increment minor, and breaking changes increment major. In `package.json`, `version` tracks the fork and `upstreamVersion` records the upstream baseline actually integrated. Update that baseline when syncing upstream. Announcements and Releases display `RP-Hub 2.0.6 · 二开 0.2.0`; Git tags use `momijineko-v0.2.0`. Releases only compare fork tags. PR #1 is fork version `0.1.0`; merging PR #2 produces `0.2.0`.
 
 ### Release notifications and cloud backup

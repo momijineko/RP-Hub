@@ -9,6 +9,29 @@ import { runInNewContext } from 'node:vm';
 
 const script = fileURLToPath(new URL('./release-from-pr.mjs', import.meta.url));
 
+test('signed APK upgrades from legacy to development to stable releases', t => {
+    const cwd = mkdtempSync(join(tmpdir(), 'rp-hub-android-'));
+    t.after(() => rmSync(cwd, { recursive: true, force: true }));
+    const app = join(cwd, 'mobile/android/app');
+    mkdirSync(app, { recursive: true });
+    const gradle = join(app, 'build.gradle');
+    const encoder = fileURLToPath(new URL('../mobile/android-version.mjs', import.meta.url));
+    function encode(version, name) {
+        writeFileSync(join(cwd, 'package.json'), JSON.stringify({ version }));
+        writeFileSync(gradle, 'versionCode 1\nversionName "1.0"\n');
+        execFileSync(process.execPath, [encoder, cwd, name], { stdio: 'pipe' });
+        const result = readFileSync(gradle, 'utf8');
+        assert.ok(result.includes(`versionName "${name}"`));
+        return Number(result.match(/versionCode (\d+)/)[1]);
+    }
+    const legacy = encode('0.4.0', '0.4.0');
+    const dev = encode('0.4.1', '0.4.1-dev');
+    const stable = encode('0.4.1', '0.4.1');
+    assert.equal(legacy, 4001);
+    assert.ok(legacy < dev && dev < stable && stable < encode('0.4.2', '0.4.2-dev'));
+    assert.throws(() => encode('0.4.2', '0.4.1-dev'));
+});
+
 test('fork releases advance independently of upstream tags', t => {
     const cwd = mkdtempSync(join(tmpdir(), 'rp-hub-release-'));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -45,7 +68,7 @@ test('fork releases advance independently of upstream tags', t => {
         assert.ok(announcement.includes(`forkVersion: '${expected}'`));
         assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).upstreamVersion, upstreamVersion);
         assert.ok(announcement.includes(`title: 'RP-Hub ${upstreamVersion} · 二开 ${expected}'`));
-        git('tag', `momijineko-v${expected}`);
+        git('tag', `momijineko-v${expected}-dev`);
         return announcement;
     }
 
@@ -53,7 +76,7 @@ test('fork releases advance independently of upstream tags', t => {
         '## Summary\n- Add independent sessions.\n## Validation\n- Passed.');
     assert.match(fallback, /版本说明/);
     assert.doesNotMatch(fallback, /Summary|sessions|Validation/);
-    for (const tag of ['2.1.0', '9.9.9', '2.2.0+momijineko', 'momijineko-vinvalid']) git('tag', tag);
+    for (const tag of ['2.1.0', '9.9.9', '2.2.0+momijineko', 'momijineko-vinvalid', 'momijineko-v0.1.0']) git('tag', tag);
     const notes = release('0.1.0', 'feat(chat): dice', '0.2.0', 10229, '2.0.6',
         '## Summary\r\n技术说明\r\n## 更新公告\r\n<!-- 填写说明 -->\r\n### 安科\r\n- **掷骰**决定剧情。$&\r\n新增回复建议\r\n## Validation\r\n测试通过');
     assert.match(notes, /\n- 掷骰决定剧情。\$&\n- 新增回复建议\n/);
@@ -62,7 +85,8 @@ test('fork releases advance independently of upstream tags', t => {
         '## 更新公告\n<!-- 填写说明 -->\n## 开发说明\n技术说明');
     assert.match(fromTitle, /修复聊天滚动/);
     assert.doesNotMatch(fromTitle, /fix\(chat\)|填写说明|技术说明/);
-    release('0.3.0', 'fix: sync', '0.3.1', 10231, '2.0.7');
+    git('tag', 'momijineko-v0.3.0');
+    release('0.2.1', 'fix: sync', '0.3.1', 10231, '2.0.7');
     release('0.3.1', 'Feat(api)!: change', '1.0.0', 10232, '2.0.7');
     const breaking = release('1.0.0', 'fix: change', '2.0.0', 10233, '2.0.7',
         '## 更新公告\n请先备份数据。\n## 开发说明\nBREAKING CHANGE: format');

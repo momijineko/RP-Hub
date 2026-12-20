@@ -37,6 +37,6 @@ To build a debug APK in GitHub Actions, run **Build Android app** with `release_
 
 Download `RP-Hub-momijineko-vX.Y.Z.apk` from the fork's GitHub Releases. Newer releases use the same signing certificate so they can update a previous release in place. If you installed a debug build, back up your data before uninstalling it to switch to the release signature.
 
-When a pull request merges into `develop`, **Release develop merge** prepares the fork version, builds and verifies the signed APK, then publishes it with the release. The workflow uses the repository secrets `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep the original signing key for future updates.
+PRs merged into `develop` publish signed `-dev` pre-releases. Promoting `develop` to `main` publishes the matching stable APK with a higher Android version code. Both use the same package and signing certificate, so installing a development APK updates the existing app in place. The workflow uses `ANDROID_KEYSTORE_BASE64` and `ANDROID_KEYSTORE_PASSWORD`. Keep the original signing key for future updates.
 
 To supply a missing APK for an existing release, run **Build Android app** from a branch with the signing workflow. Set `release_tag` to the exact release tag, such as `momijineko-v0.1.0`. The workflow builds the tagged app and stores the signed APK in `android-<release_tag>` for 14 days. Download and extract the artifact, compare its SHA-256 with the workflow log, then upload the APK to the matching release.
