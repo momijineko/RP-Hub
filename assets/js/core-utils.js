@@ -829,10 +829,9 @@ window.RPHubUtils = {
         return block.outerHTML;
     };
 
-    const renderStaticGreeting = (text, emptyText) => {
-        const opening = helperText(text, true);
+    const createStaticGreeting = (opening) => {
         if (!/<(?:div|span|p|b|strong|em|br|font)\b/i.test(opening) || !window.DOMPurify?.isSupported) {
-            return renderHelperFallback(opening, emptyText);
+            return null;
         }
         const wrapper = document.createElement('div');
         wrapper.className = 'helper-static-html';
@@ -854,7 +853,12 @@ window.RPHubUtils = {
             element.style.cssText = allowed.cssText;
         }
         wrapper.append(fragment);
-        return wrapper.outerHTML;
+        return wrapper;
+    };
+
+    const renderStaticGreeting = (text, emptyText) => {
+        const opening = helperText(text, true);
+        return createStaticGreeting(opening)?.outerHTML ?? renderHelperFallback(opening, emptyText);
     };
 
     const greetingLabel = (text) => {
@@ -1142,6 +1146,7 @@ window.RPHubUtils = {
         helperText,
         isStaticGreetingBlock,
         renderHelperFallback,
+        createStaticGreeting,
         renderStaticGreeting,
         playableGreetings,
         tavernWorldInfoFields,

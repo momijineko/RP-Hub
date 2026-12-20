@@ -180,10 +180,13 @@ await page.addInitScript(() => {
 });
 const vm = fn => page.evaluate(fn);
 const wait = (fn, value) => page.waitForFunction(fn, value);
-const boot = async () => {
-    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+const attachApp = async () => {
     await wait(() => window.v = document.querySelector('#app')?.__vue_app__?._container?._vnode?.component?.proxy);
     await wait(() => !v.switchingConversation && (v.showUserSetupModal || v.currentCharacter));
+};
+const boot = async () => {
+    await page.goto(appUrl, { waitUntil: 'domcontentloaded' });
+    await attachApp();
     await page.evaluate(base => {
         v.showUserSetupModal = false; v.user.name = 'Tester'; v.showAutoImageGenModal = false;
         v.settings.replyAssistEnabled = false; v.memorySettings.enabled = false; v.settings.stream = false;
@@ -202,6 +205,8 @@ const points = n => wait(n => v.tavernHelper.active && !v.tavernHelper.pending
     && v.chatHistory.at(-1)?.tavernVariables?.stat_data?.points === n, n);
 const settings = page.locator('#tavern-helper-settings');
 const click = text => settings.getByText(text, { exact: true }).click();
+const helperHint = page.getByLabel('酒馆助手快捷入口');
+const hintButton = name => helperHint.getByRole('button', { name, exact: true });
 const grantToggle = settings.locator('label').filter({ has: page.getByLabel('授权当前角色卡') });
 const extensions = settings.locator('#tavern-extensions');
 const extension = key => extensions.locator(`[data-extension="${key}"]`);
@@ -280,28 +285,198 @@ async function checkLongChat(index) {
 
 let approved = false;
 page.on('console', event => { if (event.text() === 'approved-reply:true') approved = true; });
-async function checkExisting() {
+async function checkNotices() {
+    const trigger = settings.getByRole('button', { name: '来源与许可' });
+    const dialog = page.getByRole('dialog', { name: '来源与许可' });
+    const text = dialog.locator('pre');
+    const close = dialog.getByRole('button', { name: '关闭' });
+    const expected = readFileSync(join(webRoot, 'assets/tavern-helper/ENHANCED-NOTICES.txt'), 'utf8');
+    await page.locator('.entry-transition').waitFor({ state: 'hidden' });
+    await trigger.click({ trial: true });
+    const scroll = () => page.locator('.settings-view').evaluate(el => el.scrollTop);
+    const before = await scroll();
+    await trigger.click();
+    await text.filter({ hasText: 'JS-Slash-Runner' }).waitFor();
+    assert.ok((await text.textContent()).replace(/\r\n/g, '\n') === expected.replace(/\r\n/g, '\n'));
+    assert.ok(await text.evaluate(el => {
+        el.scrollTop = el.scrollHeight;
+        return el.scrollTop > 0 && el.scrollWidth <= el.clientWidth + 1;
+    }));
+    await close.click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await scroll(), before);
+    assert.ok(await trigger.evaluate(el => el === document.activeElement));
+    await trigger.click();
+    assert.equal(await text.evaluate(el => el.scrollTop), 0);
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    if (!process.env.LOCAL_FILE) {
+        await page.route('**/ENHANCED-NOTICES.txt', route => route.fulfill({ status: 404 }), { times: 1 });
+        await trigger.click();
+        await dialog.getByText(/无法读取许可/).waitFor();
+        await page.mouse.click(5, 5);
+        await dialog.waitFor({ state: 'hidden' });
+    }
+    assert.equal(page.url(), appUrl);
+    assert.equal(page.context().pages().length, 1);
+    assert.deepEqual(await vm(() => [v.currentView, v.tavernHelper.installed, v.tavernHelper.pack.current]), ['settings', false, null]);
+    console.log('OK', width, 'notices, close after scroll, reopen, Escape, settings preserved');
+}
+async function checkHelperShortcut() {
     await load(card, 0);
+    await hintButton('安装助手').waitFor();
+    assert.ok(await helperHint.evaluate(el => el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth));
     assert.equal(await vm(() => v.tavernHelper.installed), false);
     assert.deepEqual(downloads, []);
+    await hintButton('关闭酒馆助手提示').click();
+    await helperHint.waitFor({ state: 'hidden' });
+    await vm(() => v.currentView = 'characters');
+    await vm(() => v.selectCharacter(0));
     await vm(() => RPHubStorage.setStoredValue('tavern_panels_old_version', 'obsolete'));
-    await vm(() => v.currentView = 'settings');
-    await click('安装酒馆助手');
-    await click('全局启用');
+    if (process.env.SHORTCUT_ONLY) {
+        await page.getByTitle('全屏聊天').click();
+        await wait(() => v.isChatFullscreen && document.fullscreenElement);
+    }
+    await hintButton('酒馆助手设置').click();
+    assert.ok(await vm(() => !v.isChatFullscreen && !document.fullscreenElement));
+    assert.ok(await settings.evaluate(el => el === document.activeElement && el.getBoundingClientRect().top < innerHeight));
+    await checkNotices();
+    await settings.getByRole('button', { name: '返回聊天' }).click();
+    await hintButton('安装助手').click();
+    await hintButton('全局启用').waitFor();
+    assert.equal(await vm(() => v.tavernHelper.enabled), false);
+    await hintButton('全局启用').click();
     await wait(() => v.tavernHelper.enabled);
     assert.equal(await vm(() => RPHubStorage.getStoredValue('tavern_panels_old_version')), undefined);
     assert.equal(await page.locator('.tavern-frame').count(), 0);
+    await hintButton('酒馆助手设置').click();
     await extensions.locator('summary').click();
     await extension('opening').locator('label').click();
     assert.equal(await extension('opening').locator('input').isChecked(), false);
+    await settings.getByRole('button', { name: '返回聊天' }).click();
     rejectDialog = true;
-    await expectRisk(() => grantToggle.click(), card.name);
+    await expectRisk(() => hintButton('授权此卡').click(), card.name);
     assert.equal(await vm(() => v.tavernHelper.authorized), false);
     assert.equal(await page.locator('.tavern-frame').count(), 0);
     rejectDialog = false;
-    await grantToggle.click();
+    await expectRisk(() => hintButton('授权此卡').click(), card.name);
     await points(2);
+    await helperHint.waitFor({ state: 'hidden' });
     assert.equal(await page.locator('.tavern-frame:not([hidden])').count(), 0);
+    console.log('OK', width, 'helper shortcut on import, dismiss, reopen, settings, install, enable, decline and grant');
+}
+async function checkMarkdown() {
+    const opening = '## 夜晚\n\n**你好**，*旅行者*。';
+    const mixed = '**之前** `<b>`\n<div style="border:1px dashed pink"><b>便签</b><br>\n**明日见**</div>\n*之后*';
+    const reply = ['**继续**，~~昨天~~ `code` [M3]', '', '> 引用', '', '- 列表', '',
+        '| 时间 | 地点 |', '| --- | --- |', '| 今天 | 门口 |', '',
+        '```js', 'const example = "' + 'x'.repeat(120) + '";', '```',
+        '', '[链接](https://example.org/)', '![插图](https://example.org/illustration.png)',
+        '<script>void 0</script><button>hidden</button>',
+        '<UpdateVariable>hidden</UpdateVariable><StatusPlaceHolderImpl/>'].join('\n');
+    const network = [];
+    const record = request => { if (request.url().startsWith('https://example.org/')) network.push(request.url()); };
+    page.on('request', record);
+    const bubble = i => page.locator(`[data-chat-index="${i}"] .message-content-wrapper > .markdown-body`);
+    const checkOpening = async () => {
+        assert.deepEqual(await bubble(0).locator('h2, strong, em').allTextContents(), ['夜晚', '你好', '旅行者']);
+        assert.equal(await vm(() => v.chatHistory[0].content), opening);
+    };
+    await load({ name: 'Plain Markdown', first_mes: opening }, await vm(() => v.characters.length));
+    await checkOpening();
+    await load({ name: 'Helper Markdown', first_mes: opening, alternate_greetings: [mixed],
+        extensions: { tavern_helper: { scripts: [{ enabled: true, content: listener }] } }
+    }, await vm(() => v.characters.length));
+    await checkOpening();
+    await page.getByLabel('选择初始开场白').first().selectOption('1');
+    assert.deepEqual(await bubble(0).locator('strong, code, .helper-static-html b, em').allTextContents(),
+        ['之前', '<b>', '便签', '明日见', '之后']);
+    assert.equal(await bubble(0).locator('[style*="dashed"]').count(), 1);
+    assert.equal(await bubble(0).locator('[style*="dashed"] br').count(), 1);
+    await page.evaluate(content => {
+        v.isGenerating = true;
+        v.chatHistory.push({ id: crypto.randomUUID(), role: 'user', isSelf: true, content: '**出发**' },
+            { id: crypto.randomUUID(), role: 'assistant', content });
+    }, reply.slice(0, reply.indexOf('~~')));
+    assert.equal(await bubble(2).locator('strong').innerText(), '继续');
+    await page.evaluate(content => { v.chatHistory.at(-1).content = content; v.isGenerating = false; }, reply);
+    const checkReply = async () => {
+        assert.deepEqual(await bubble(1).locator('strong').allTextContents(), ['出发']);
+        const body = bubble(2);
+        assert.deepEqual(await body.locator('strong, del, p code, blockquote p, li, th, a').allTextContents(),
+            ['继续', '昨天', 'code', '引用', '列表', '时间', '地点', '链接']);
+        assert.equal(await body.locator('.memory-cite[data-memory-nos="3"]').count(), 1);
+        assert.equal(await body.locator('img, iframe, script, style').count(), 0);
+        assert.equal(await body.locator('a').getAttribute('href'), 'https://example.org/');
+        assert.equal(await body.locator('a').getAttribute('rel'), 'noopener noreferrer');
+        assert.doesNotMatch(await body.innerText(), /hidden|UpdateVariable|StatusPlaceHolderImpl/);
+        assert.ok(await body.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        assert.ok(await body.locator('pre').evaluate(el => el.scrollWidth > el.clientWidth));
+        assert.deepEqual(await vm(() => v.chatHistory.map(m => m.content)), [mixed, '**出发**', reply]);
+    };
+    await checkReply();
+    await vm(() => v.editMessage(2));
+    assert.equal(await page.locator('[data-chat-index="2"] textarea').inputValue(), reply);
+    await vm(() => v.cancelEditMessage(2));
+    await vm(async () => { await v.tavernHelper.install(); await v.tavernHelper.toggle(); });
+    await authorizeFixture();
+    await wait(() => v.tavernHelper.active && !v.tavernHelper.pending);
+    await checkReply();
+    if (process.env.MARKDOWN_SCREEN) {
+        await bubble(2).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+        await page.screenshot({ path: process.env.MARKDOWN_SCREEN, animations: 'disabled' });
+    }
+    page.off('request', record);
+    assert.deepEqual(network, []);
+    await vm(() => v.tavernHelper.uninstall());
+    console.log('OK', width, 'Markdown, mixed opening, user/assistant, code scroll, citations, helper off/on and raw text');
+}
+async function checkAnkoButton() {
+    const dice = page.getByRole('button', { name: '安科', exact: true });
+    const panel = page.getByRole('dialog', { name: '安科骰表' });
+    const toggle = page.getByLabel('显示安科骰子按钮');
+    const change = async enabled => {
+        await vm(() => v.currentView = 'settings');
+        assert.equal(await toggle.isChecked(), !enabled);
+        await page.getByText('显示安科骰子按钮', { exact: true }).click();
+        assert.equal(await toggle.isChecked(), enabled);
+        // The settings save is debounced. Check the committed value before reloading.
+        await page.evaluate(async value => {
+            const deadline = performance.now() + 5000;
+            while ((await RPHubStorage.getStoredValue('settings'))?.showAnkoButton !== value) {
+                if (performance.now() > deadline) throw Error('Dice preference was not saved');
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        }, enabled);
+        await boot();
+        await vm(() => { v.currentView = 'chat'; v.showAutoImageGenModal = false; });
+        assert.equal(await vm(() => v.settings.showAnkoButton), enabled);
+        assert.equal(await dice.count(), Number(enabled));
+        assert.equal(await panel.count(), 0);
+    };
+    await load({ name: 'Anko', first_mes: '接下来会发生什么？' }, await vm(() => v.characters.length));
+    assert.equal(await dice.count(), 0);
+    await change(true);
+    await dice.click();
+    await panel.getByRole('button', { name: '掷骰', exact: true }).click();
+    await wait(() => !!v.anko.draft.roll);
+    const roll = await vm(() => v.anko.draft.roll);
+    await panel.getByRole('button', { name: '按结果续写' }).click();
+    await wait(() => !v.isConversationBusy && v.chatHistory.some(m => m.anko));
+    await dice.click();
+    await panel.waitFor();
+    await change(false);
+    const record = page.locator('.anko-record');
+    assert.ok((await record.innerText()).includes(`1D10 → ${roll}`));
+    await record.locator('summary').click();
+    assert.equal(await record.locator('div:visible').count(), 4);
+    assert.ok(await page.locator('.island-toolbar').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    console.log('OK', width, 'dice hidden by default, toggle, reload, roll and history preserved when hidden');
+}
+async function checkExisting() {
+    await checkHelperShortcut();
+    await vm(() => v.currentView = 'settings');
+    await extensions.locator('summary').click();
     await extension('opening').locator('label').click();
     await readyFrames(1);
     assert.equal(await vm(() => v.chatHistory[0].tavernVariables.stat_data.level), 3);
@@ -731,7 +906,33 @@ async function checkGreeting(file) {
 }
 try {
     await boot();
-    if (process.env.RPHUB_EXACT_GREETING === '1') {
+    if (process.env.MODELS_ONLY) {
+        const { checkModels } = await import('./model-check.mjs');
+        await checkModels({ page, vm, wait, load, attachApp, width });
+        assert.deepEqual(errors, []);
+    } else if (process.env.CHAT_ONLY) {
+        await checkMarkdown();
+        await checkAnkoButton();
+        assert.deepEqual(errors, []);
+    } else if (process.env.SHORTCUT_ONLY) {
+        await checkHelperShortcut();
+        await load({ name: 'Plain', first_mes: '<div>Static</div>' }, 1);
+        assert.equal(await helperHint.count(), 0);
+        await vm(() => v.selectCharacter(0));
+        await points(2);
+        assert.equal(await helperHint.count(), 0);
+        await vm(() => v.tavernHelper.chooseMode('native'));
+        await hintButton('前往设置').click();
+        assert.equal(await vm(() => v.tavernHelper.mode), 'native');
+        await settings.getByRole('button', { name: '返回聊天' }).click();
+        await vm(() => v.currentView = 'settings');
+        assert.equal(await settings.getByRole('button', { name: '返回聊天' }).count(), 0);
+        assert.deepEqual(errors, []);
+    } else if (process.env.NOTICES_ONLY) {
+        await vm(() => v.currentView = 'settings');
+        await checkNotices();
+        assert.deepEqual(errors, []);
+    } else if (process.env.RPHUB_EXACT_GREETING === '1') {
         await checkGreeting(process.argv[2]);
     } else if (process.env.SESSIONS_ONLY) {
         await checkSessions({ page, vm, wait, boot, load, requests });
@@ -760,6 +961,8 @@ try {
         console.log('OK', width, 'opt-in, permissions, sandbox, Zod, MVU, draft, prompt, session, reload, revoke');
         if (!process.env.COMPAT_ONLY) {
             await checkSessions({ page, vm, wait, boot, load, requests });
+            await checkMarkdown();
+            await checkAnkoButton();
             assert.deepEqual(errors, []);
         }
     }

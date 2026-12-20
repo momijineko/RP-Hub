@@ -319,16 +319,39 @@
             guard(record.value);
             if (current.value) save({ ...record.value, enabled: !enabled.value });
         });
-        const notices = () => run(async () => {
-            const url = URL.createObjectURL(new Blob([(await readPackage(current.value)).notices], { type: 'text/plain;charset=utf-8' }));
+        const notice = ref(null);
+        async function notices(dialog, installed = false) {
+            const view = reactive({ title: installed ? '增强包许可' : '来源与许可', text: '正在读取许可…' });
+            notice.value = view;
+            await Vue.nextTick();
+            if (!dialog.isConnected || notice.value !== view) return;
+            dialog.showModal();
+            try {
+                if (installed) {
+                    view.text = (await readPackage(current.value)).notices;
+                    view.downloadable = !window.Capacitor?.isNativePlatform?.();
+                } else if (location.protocol === 'file:') {
+                    // Local files cannot fetch sibling text files. Read the same notices without installing the package.
+                    view.text = (await unpack(await bundledBytes(), bundled)).notices;
+                } else {
+                    const response = await fetch('assets/tavern-helper/ENHANCED-NOTICES.txt');
+                    if (!response.ok) throw Error('无法读取许可');
+                    view.text = await response.text();
+                }
+            } catch {
+                view.text = '无法读取许可，请关闭后重试。';
+            }
+        }
+        function downloadNotices() {
+            const url = URL.createObjectURL(new Blob([notice.value.text], { type: 'text/plain;charset=utf-8' }));
             const link = document.createElement('a');
             link.href = url;
             link.download = 'Tavern-Runtime-NOTICES.txt';
             link.click();
             setTimeout(() => URL.revokeObjectURL(url), 30000);
-        });
+        }
         const ui = reactive({ current, previous, upstream, rollback, enabled, id: computed(() => record.value.id),
-            latest, progress, error, check, install, toggle, uninstall, notices,
+            latest, progress, error, check, install, toggle, uninstall, notice, notices, downloadNotices,
             separateUpdates: !!source, obsolete: computed(() => !!record.value.obsolete),
             update: computed(() => current.value && newer(latest.value.version, current.value.version)) });
         return { ui, load: () => readPackage(current.value), recover };

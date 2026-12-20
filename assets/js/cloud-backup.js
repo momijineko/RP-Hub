@@ -5,12 +5,16 @@
     const scoped = ['chat', 'branches', 'sessions', 'classic_memories'];
     const lists = ['presets', 'regex', 'global_regex', 'worldinfo', 'global_worldinfo', 'global_ui_templates', 'user_profiles'];
     const objects = ['user', 'memory_settings', 'worldinfo_settings'];
+    const modelPreferences = [
+        'model', 'chatProviderId', 'qualityModel', 'balancedModel', 'fastModel',
+        'assistModel', 'assistProviderId', 'assistReasoningEffort'
+    ];
     const preferences = [
-        'model', 'temperature', 'reasoningEffort', 'stream', 'activeToolAggressiveness', 'useCharacterBackground',
-        'immersiveMode', 'showLatestUsageBar', 'preventTruncation', 'styleFilterEnabled', 'replyAssistEnabled',
+        ...modelPreferences, 'temperature', 'reasoningEffort', 'stream', 'activeToolAggressiveness', 'useCharacterBackground',
+        'immersiveMode', 'showLatestUsageBar', 'showAnkoButton', 'preventTruncation', 'styleFilterEnabled', 'replyAssistEnabled',
         'uiTemplateEnabled', 'uiTemplateModel', 'uiTemplateAnalysisDepth', 'uiTemplateInjectContext',
         'uiTemplateMainModelAnalysis', 'fontSize', 'imageStyle', 'customImageArtists', 'imageModel', 'imageSize',
-        'imageGenCount', 'qualityModel', 'balancedModel', 'fastModel'
+        'imageGenCount'
     ];
     const pick = (source, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
     const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -159,7 +163,12 @@
             for (const key of [...lists, ...objects]) writes.set(key, config[key]);
             if (config.active_profile_id) writes.set('active_profile_id', config.active_profile_id);
             writes.set('global_ui_templates', remapTemplates(config.global_ui_templates, ids, await db.getStoredValue('global_ui_templates')));
-            writes.set('settings', { ...await db.getStoredValue('settings'), ...pick(config.settings, preferences) });
+            const settings = { ...await db.getStoredValue('settings') };
+            // A pre-provider backup must not inherit this device's unrelated model bindings.
+            if (modelPreferences.some(key => Object.hasOwn(config.settings, key))) {
+                for (const key of modelPreferences) delete settings[key];
+            }
+            writes.set('settings', { ...settings, ...pick(config.settings, preferences) });
             const tools = await db.getStoredValue('active_tools') || [];
             writes.set('active_tools', tools.map(tool => {
                 const saved = config.active_tools.find(item => item.id === tool.id);

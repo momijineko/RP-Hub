@@ -257,11 +257,27 @@
                     </div>
                 </div>
 
+                <aside v-if="tavernHint" class="tavern-hint" aria-label="酒馆助手快捷入口">
+                    <button v-if="!tavernHint.settingsOnly" type="button" class="tavern-hint__icon"
+                        aria-label="酒馆助手设置" title="酒馆助手设置" @click="openTavernSettings">
+                        <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><use href="#icon-settings"></use></svg>
+                    </button>
+                    <div class="min-w-0 flex-1" role="status">
+                        <strong class="block font-semibold">此卡使用酒馆助手</strong>
+                        <span class="block text-xs text-gray-500">{{ tavernHelper.status }}</span>
+                    </div>
+                    <button type="button" class="tavern-hint__action" :disabled="tavernHelper.busy || isConversationBusy"
+                        @click="tavernHint.run()">{{ tavernHint.label }}</button>
+                    <button type="button" class="tavern-hint__icon" aria-label="关闭酒馆助手提示" title="暂时关闭"
+                        @click="tavernHintDismissed = true"><i class="g-icon g-dismiss" aria-hidden="true"></i></button>
+                </aside>
+
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
-                    class="flex-1 overflow-y-auto overflow-x-hidden px-2 pt-14 md:pt-16 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
-                    :class="!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : ''">
+                    class="flex-1 overflow-y-auto overflow-x-hidden px-2 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
+                    :class="[!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : '',
+                        tavernHint ? 'pt-3' : 'pt-14 md:pt-16']">
                     <div v-if="!currentCharacter" class="chat-empty">
                         <div class="chat-empty__icon">
                             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -314,6 +330,10 @@
                                 <div v-show="!settings.immersiveMode"
                                     :class="['msg-name-tag truncate max-w-[210px] md:max-w-[250px]', msg.isSelf ? 'ml-auto mr-1' : 'mr-auto ml-1', msg.shouldAnimate && msg.role !== 'system' ? 'animate-message-fade-in' : '']">
                                     {{ msg.name || (msg.role === 'user' ? user.name : (currentCharacter.name || 'Unknown')) }}
+                                    <span v-if="msg.role === 'assistant' && msg.generatedBy?.model"
+                                        class="ml-1 text-[11px] font-normal opacity-75" :title="modelLabel(msg.generatedBy.providerId, msg.generatedBy.model)">
+                                        {{ modelLabel(msg.generatedBy.providerId, msg.generatedBy.model) }}
+                                    </span>
                                 </div>
                                 <!-- Message Bubble -->
                                 <div class="group relative min-w-0 max-w-full"
@@ -514,7 +534,7 @@
                                                 <template v-else>
                                                     <div class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseMessage(msg).main, false).text, msg.role, false, true, msg)">
+                                                        v-html="renderMarkdown(stripUiTemplateUpdateBlock(parseMessage(msg).main), msg.role, false, true, msg)">
                                                     </div>
                                                 </template>
                                             </template>
@@ -540,7 +560,7 @@
                                     <div v-if="msg.role === 'assistant' && (replyAssist.hasOptions(msg) || replyAssist.error(msg))
                                         && !msg.isEditing_Message && !msg.responseError
                                         && !(index === chatHistory.length - 1 && isConversationBusy)
-                                        && !isMessageThinkingOrRunning(msg) && parseCot(msg.content).main.trim()"
+                                        && !isMessageThinkingOrRunning(msg) && parseMessage(msg).main.trim()"
                                         class="reply-suggestions" :aria-busy="replyAssist.isLoading(msg)">
                                         <div v-if="replyAssist.hasOptions(msg)" class="reply-options" aria-live="polite">
                                             <button v-for="suggestion in msg.replySuggestions" :key="suggestion" type="button"
@@ -753,23 +773,14 @@
                                             </svg>
                                         </button>
                                     </div>
-                                    <div class="chat-model-slots relative grid auto-rows-fr gap-1.5 rounded-xl bg-gray-100/70 p-1">
-                                        <div class="segmented-switch__indicator flex items-center justify-end px-2.5 text-primary-600" aria-hidden="true"
-                                            v-show="chatModelSlots.some(slot => slot.mode === modelMode && slot.model)"
-                                            :style="{ '--slot-index': chatModelSlots.findIndex(slot => slot.mode === modelMode) }">
-                                            <svg class="w-4 h-4 flex-none" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="m5 12 4 4L19 6"></path>
-                                            </svg>
-                                        </div>
-                                        <button v-for="(slot, slotIndex) in chatModelSlots" :key="slot.mode"
-                                            type="button" @click="selectChatModelSlot(slot)"
-                                            :disabled="!slot.model" :aria-pressed="modelMode === slot.mode && !!slot.model"
-                                            :class="['relative z-10 flex min-w-0 items-center gap-2 rounded-lg px-2.5 py-2 text-left transition-colors', modelMode === slot.mode && slot.model ? 'text-primary-600' : 'text-gray-500', !slot.model ? 'cursor-not-allowed opacity-45' : 'hover:text-primary-600']">
-                                            <span class="flex-none text-xs font-semibold">槽位 {{ slotIndex + 1 }}</span>
-                                            <span class="min-w-0 flex-1 truncate text-[13px] font-medium" :title="slot.model">{{ slot.model || '未配置' }}</span>
-                                            <span class="w-4 flex-none" aria-hidden="true"></span>
-                                        </button>
-                                    </div>
+                                    <button type="button" @click="openModelSelector('model')" aria-label="切换聊天主模型"
+                                        class="flex shrink-0 items-center gap-2 rounded-lg bg-primary-50 px-3 py-2.5 text-left text-primary-700 hover:bg-primary-100">
+                                        <span class="min-w-0 flex-1">
+                                            <span class="block text-xs font-semibold">聊天主模型</span>
+                                            <span class="mt-1 block truncate text-sm font-medium" :title="modelFields.model.value">{{ modelFields.model.value || '请选择模型' }}</span>
+                                        </span>
+                                        <img src="./assets/lucide/chevron-right.svg" alt="" class="h-4 w-4 shrink-0 opacity-60">
+                                    </button>
                                     <div class="min-w-0 rounded-xl bg-gray-50 px-3 py-2.5">
                                         <div class="mb-1 flex flex-wrap items-center justify-between gap-x-1 text-xs">
                                             <span class="font-bold text-gray-500">推理强度</span>
@@ -807,7 +818,7 @@
                                 </div>
                             </div>
                         </transition>
-                        <section v-if="anko.draft.open" class="anko-panel chat-quick-panel rounded-2xl p-3 text-sm"
+                        <section v-if="settings.showAnkoButton && anko.draft.open" class="anko-panel chat-quick-panel rounded-2xl p-3 text-sm"
                             role="dialog" aria-label="安科骰表" @keydown.esc.stop="anko.draft.open = false" @click.stop>
                             <div class="flex items-center justify-between">
                                 <strong class="text-primary-600">安科 · 1D10</strong>
@@ -895,7 +906,7 @@
                                         <use href="#icon-story-branch"></use>
                                     </svg>
                                 </button>
-                                <button @click="showChatModelSelector = false; anko.draft.open = !anko.draft.open"
+                                <button v-if="settings.showAnkoButton" @click="showChatModelSelector = false; anko.draft.open = !anko.draft.open"
                                     class="island-button" :class="{'is-active': anko.draft.open || anko.draft.roll}"
                                     :disabled="isConversationBusy || !currentCharacter" title="安科 · 掷骰决定剧情"
                                     aria-label="安科" :aria-expanded="anko.draft.open">
@@ -1577,21 +1588,25 @@
 
                                 <!-- Model Configuration Inputs -->
                                 <div class="grid grid-cols-1 md:grid-cols-2 gap-5">
-                                    <div v-for="item in [
-                                        { target: 'quickModels', label: '聊天主模型', value: '已配置 ' + [settings.qualityModel, settings.balancedModel, settings.fastModel].filter(Boolean).length + ' / 3 个槽位' },
-                                        { target: 'memoryClassicModel', label: '记忆总结模型', value: memorySettings.classicModel },
-                                        { target: 'memoryEmbeddingModel', label: '记忆向量模型', value: memorySettings.embeddingModel },
-                                        { target: 'uiTemplateModel', label: '变量分析模型', value: settings.uiTemplateModel }
-                                    ]" :key="item.target" class="min-w-0">
-                                        <label :for="'model-config-' + item.target" class="settings-label">{{ item.label }}</label>
-                                        <button type="button" :id="'model-config-' + item.target"
-                                            @click="openModelSelector(item.target)" :aria-label="'选择' + item.label"
+                                    <div v-for="(item, target) in modelFields" :key="target" class="min-w-0" :class="{ 'md:col-span-2': target === 'uiTemplateModel' }">
+                                        <label :for="'model-config-' + target" class="settings-label">{{ item.label }}</label>
+                                        <button type="button" :id="'model-config-' + target"
+                                            @click="openModelSelector(target)" :aria-label="'选择' + item.label"
                                             class="settings-control flex items-center justify-between text-left" :title="item.value">
                                             <span class="truncate mr-2 text-sm">{{ item.value || '请选择模型' }}</span>
                                             <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"></path>
                                             </svg>
                                         </button>
+                                        <label v-if="item.effort" class="mt-2 flex items-center justify-between gap-2 text-xs text-gray-500">
+                                            推理强度
+                                            <select v-model="settings[item.effort]" :aria-label="item.label + '推理强度'"
+                                                class="h-9 min-w-0 rounded-lg border border-gray-200 bg-white px-2 text-sm text-gray-700">
+                                                <option v-for="option in reasoningEffortOptions" :key="option.value" :value="option.value">
+                                                    {{ option.value === 'none' ? '关闭（None）' : option.label }}
+                                                </option>
+                                            </select>
+                                        </label>
                                     </div>
                                     <button type="button" @click="fetchModels(true)"
                                         class="settings-action w-full text-primary-600 md:col-span-2">
@@ -1696,10 +1711,12 @@
                         </div>
                     </div>
 
-                    <section class="settings-card" id="tavern-helper-settings">
+                    <section class="settings-card" id="tavern-helper-settings" tabindex="-1" aria-label="酒馆助手">
                         <div class="settings-card__header">
                             <div class="settings-card__title">
-                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
+                                <button v-if="tavernSettingsFromChat" class="settings-action settings-action--icon" type="button"
+                                    aria-label="返回聊天" title="返回聊天" @click="currentView = 'chat'"><i class="g-icon g-prev" aria-hidden="true"></i></button>
+                                <svg v-else fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
                                 酒馆助手
                                 <small class="text-xs text-gray-500">核心版 {{ tavernHelper.version }}</small>
                             </div>
@@ -1711,7 +1728,8 @@
                         <div class="settings-card__body space-y-3">
                             <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
                                 <span role="status">{{ tavernHelper.status }}</span>
-                                <a class="text-xs text-gray-500 underline" href="assets/tavern-helper/ENHANCED-NOTICES.txt" target="_blank" rel="noopener">来源与许可</a>
+                                <button type="button" class="text-xs text-gray-500 underline py-2" aria-haspopup="dialog"
+                                    @click="tavernHelper.pack.notices($refs.tavernNotices)">来源与许可</button>
                             </div>
                             <div v-if="tavernHelper.installed" class="grid grid-cols-1 md:grid-cols-2 gap-3">
                                 <label class="settings-toggle-row">
@@ -1800,7 +1818,8 @@
                                     <input ref="tavernFile" type="file" hidden accept=".rptavern,application/gzip,application/octet-stream"
                                         @change="if ($event.target.files[0]) tavernHelper.pack.install($event.target.files[0]); $event.target.value = ''">
                                     <button v-if="tavernHelper.pack.separateUpdates" type="button" class="settings-action" @click="tavernHelper.pack.check()">检查更新</button>
-                                    <button v-if="tavernHelper.pack.current" type="button" class="settings-action" @click="tavernHelper.pack.notices()">增强包许可</button>
+                                    <button v-if="tavernHelper.pack.current" type="button" class="settings-action" aria-haspopup="dialog"
+                                        @click="tavernHelper.pack.notices($refs.tavernNotices, true)">增强包许可</button>
                                     <button v-if="tavernHelper.pack.current" type="button" class="settings-action" @click="tavernHelper.pack.uninstall()">卸载增强包</button>
                                 </fieldset>
                                 <small v-if="tavernHelper.pack.progress || tavernHelper.pack.error" role="status" class="block mt-2 break-words">
@@ -1853,6 +1872,17 @@
                                 <button type="button" class="settings-action" :disabled="tavernHelper.busy" @click="tavernHelper.restart()">重新加载助手</button>
                             </details>
                         </div>
+                        <dialog ref="tavernNotices" class="tavern-notices" aria-labelledby="tavern-notices-title"
+                            @click.self="$refs.tavernNotices.close()" @close="tavernHelper.pack.notice = null">
+                            <div class="flex items-center gap-2 flex-none px-4 py-2 border-b border-gray-200">
+                                <h3 id="tavern-notices-title" class="flex-1 font-semibold">{{ tavernHelper.pack.notice?.title }}</h3>
+                                <button v-if="tavernHelper.pack.notice?.downloadable" type="button" class="settings-action"
+                                    @click="tavernHelper.pack.downloadNotices()">下载</button>
+                                <button type="button" class="settings-action" autofocus @click="$refs.tavernNotices.close()">关闭</button>
+                            </div>
+                            <pre v-if="tavernHelper.pack.notice" class="custom-scrollbar" tabindex="0"
+                                v-text="tavernHelper.pack.notice.text"></pre>
+                        </dialog>
                     </section>
 
                     <!-- Advanced Settings -->
@@ -1907,10 +1937,17 @@
                                 </label>
                                 <label class="settings-toggle-row group">
                                     <span class="text-sm font-medium text-gray-600">自动生成回复建议
-                                        <small class="block text-xs text-gray-500">每次角色回复后额外调用一次主模型</small>
+                                        <small class="block text-xs text-gray-500">每次角色回复后额外调用一次安科与回复建议模型</small>
                                     </span>
                                     <span class="relative inline-flex flex-none items-center">
                                         <input type="checkbox" v-model="settings.replyAssistEnabled" class="settings-toggle-input sr-only">
+                                        <span class="settings-toggle"></span>
+                                    </span>
+                                </label>
+                                <label class="settings-toggle-row group">
+                                    <span class="text-sm font-medium text-gray-600 group-hover:text-gray-900 transition-colors">显示安科骰子按钮</span>
+                                    <span class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" v-model="settings.showAnkoButton" class="settings-toggle-input sr-only">
                                         <span class="settings-toggle"></span>
                                     </span>
                                 </label>
@@ -2668,10 +2705,11 @@
 
         <model-selector-modal :show="showModelSelector" :target="modelSelectionTarget"
             :search-query="modelSearchQuery" :active-tag="activeModelTag" :tags="modelTags"
-            :models="filteredModels"
-            :slot-models="[settings.qualityModel, settings.balancedModel, settings.fastModel]"
-            :current-model="modelSelectionTarget === 'memoryEmbeddingModel' ? memorySettings.embeddingModel : (modelSelectionTarget === 'memoryClassicModel' ? memorySettings.classicModel : settings[modelSelectionTarget])"
-            @close="showModelSelector = false" @select="selectModel" @select-slots="selectQuickModels"
+            :models="filteredModels" :label="selectorField.label" :current-model="selectorModel"
+            :providers="selectorField.providerId ? providerChoices : []"
+            :provider-id="selectorProviderId" :loading="selectorCatalog?.loading" :error="selectorCatalog?.error"
+            :can-follow="selectorField.canFollow" :following="selectorField.following"
+            @close="showModelSelector = false" @select="selectModel" @browse="browseProvider" @refresh="fetchModels(true, selectorProviderId)"
             @update:search-query="modelSearchQuery = $event"
             @update:active-tag="activeModelTag = $event"></model-selector-modal>
 
