@@ -112,6 +112,7 @@ const {
 } = window.RPHubUiTemplateUtils;
 const {
     cloneForStorage,
+    commitBackup,
     deleteScopedStoredValue,
     deleteStoredValue,
     getLegacyDb,
@@ -179,6 +180,7 @@ const app = createApp({
         CharacterEditorModal,
         CharacterCard,
         CharacterDeck,
+        GreetingSwitcher: window.RPHubGreetings.GreetingSwitcher,
         CustomSelect: window.RPHubCustomSelect,
         ContextViewerModal,
         EmbeddedViewContent,
@@ -1342,6 +1344,7 @@ const app = createApp({
         const activeStorySessionId = ref(STORY_SESSION_MAIN_ID);
         const selectedStorySessionId = ref(STORY_SESSION_MAIN_ID);
         const storySessionSwitching = ref(false);
+        const switchingConversation = computed(() => storySessionSwitching.value || switchingCharacterIndex.value !== -1);
         const showStoryBranchModal = ref(false);
         const showStoryBranchNameEditor = ref(false);
         const storyBranchNameDraft = ref('');
@@ -1404,7 +1407,7 @@ const app = createApp({
         };
         const backupActions = window.RPHubCloudBackup.useBackup({
             saveAll: async () => {
-                if (!_initComplete || isConversationBusy.value || storySessionSwitching.value || isClassicBatchExtracting.value) {
+                if (!_initComplete || isConversationBusy.value || switchingConversation.value || isClassicBatchExtracting.value) {
                     throw new Error('请等待当前操作完成后再试');
                 }
                 if (currentCharacter.value) saveGlobalUiTemplateRuntimeForCharacter();
@@ -1551,6 +1554,16 @@ const app = createApp({
 
         let chatHistorySaveTimer = null;
         let chatHistorySaveQueue = Promise.resolve(true);
+        let importingChatScope = null;
+        const pendingBookSaves = new Map();
+        const cancelBookSavesFrom = index => {
+            const scopeId = getCurrentStoryBranchScopeId();
+            for (const write of pendingBookSaves.values()) {
+                if (write.scopeId !== scopeId || write.index < index) continue;
+                write.invalidated = true;
+                write.controller.abort();
+            }
+        };
         let lastChatSaveErrorToastAt = 0;
 
         const isRetryableChatStorageError = (error) => {
@@ -1570,23 +1583,39 @@ const app = createApp({
             showToast(message, 'error', 5000);
         };
 
-        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value) => {
+        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value, bookWrite = null) => {
             if (chatHistorySaveTimer) {
                 clearTimeout(chatHistorySaveTimer);
                 chatHistorySaveTimer = null;
             }
-            if (!storyScopeId) return Promise.resolve(false);
+            if (!storyScopeId || storyScopeId === importingChatScope) return Promise.resolve(false);
 
             try {
                 const historyToSave = cloneForStorage(history);
+                // Autosaves queued during a book write must follow its commit or rollback.
+                const pending = [];
+                for (const [floor, write] of pendingBookSaves) {
+                    if (storyScopeId === write.scopeId && history[write.index] === floor && floor.content === write.content) {
+                        pending.push(write);
+                    }
+                }
+                if (bookWrite) historyToSave.at(-1).tavernBook = bookWrite.value;
                 const saveTask = async () => {
+                    for (const write of pending) {
+                        if (write.committed && !write.invalidated) historyToSave[write.index].tavernBook = write.value;
+                    }
+                    const signal = bookWrite?.controller.signal;
                     let lastError = null;
                     for (let attempt = 1; attempt <= 3; attempt++) {
                         try {
+                            if (signal?.aborted) return false;
                             if (!getMainDb()) await initDB();
-                            await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false });
+                            const saved = await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, signal });
+                            if (saved === false || bookWrite?.invalidated) return false;
+                            if (bookWrite) bookWrite.committed = true;
                             return true;
                         } catch (error) {
+                            if (signal?.aborted) return false;
                             lastError = error;
                             if (attempt === 3 || !isRetryableChatStorageError(error)) break;
                             await new Promise(resolve => setTimeout(resolve, attempt * 250));
@@ -1601,6 +1630,28 @@ const app = createApp({
             } catch (error) {
                 notifyChatSaveFailure(error);
                 return Promise.resolve(false);
+            }
+        };
+
+        const saveTavernBook = async value => {
+            const history = chatHistory.value, index = history.length - 1;
+            const floor = history[index];
+            if (!floor || pendingBookSaves.has(floor)) return false;
+            const scopeId = getCurrentStoryBranchScopeId();
+            const write = { value, content: floor.content, scopeId, index, committed: false,
+                invalidated: false, controller: new AbortController() };
+            // Only the host can cancel the actual transaction and distinguish abort from commit.
+            const timer = setTimeout(() => write.controller.abort(), 10000);
+            const task = saveChatHistoryNow(scopeId, history, write);
+            pendingBookSaves.set(floor, write);
+            try {
+                if (!await task || write.invalidated || floor.content !== write.content
+                    || scopeId !== getCurrentStoryBranchScopeId() || chatHistory.value[index] !== floor) return false;
+                floor.tavernBook = value;
+                return true;
+            } finally {
+                clearTimeout(timer);
+                pendingBookSaves.delete(floor);
             }
         };
 
@@ -1638,11 +1689,16 @@ const app = createApp({
 
         const saveCharactersNow = async () => {
             if (!getMainDb()) await initDB();
-            await setStoredValue('characters', unwrapForStorage(characters.value), { clone: false });
+            if (!await setStoredValue('characters', unwrapForStorage(characters.value), { clone: false })) {
+                throw new Error('正在恢复备份，请稍后再试');
+            }
         };
 
         const saveData = async (options = {}) => {
             const { saveMemories = true, saveCharacters = true } = options;
+            // Settings saves can span a restore or a switch. Never persist a partially loaded conversation.
+            const scopeId = _initComplete && !switchingConversation.value ? getCurrentStoryBranchScopeId() : null;
+            const stillSelected = () => scopeId && !switchingConversation.value && scopeId === getCurrentStoryBranchScopeId();
             try {
                 if (!getMainDb()) await initDB();
                 settings.contextSize = MAX_CONTEXT_SIZE;
@@ -1665,15 +1721,17 @@ const app = createApp({
                 }
 
                 // Save Chat State
-                if (currentCharacterIndex.value >= 0) {
+                if (stillSelected()) {
                     await setStoredValue('last_active_char', currentCharacterIndex.value);
-                    const saved = await saveChatHistoryNow();
+                    const saved = stillSelected() && await saveChatHistoryNow();
                     if (options.forBackup && !saved) throw new Error('当前聊天未能保存，请稍后重试');
+                } else if (options.forBackup && currentCharacter.value) {
+                    throw new Error('当前会话已切换，请重新备份');
                 }
 
                 // Save Memory State
                 await saveMemorySettingsNow();
-                if (saveMemories) {
+                if (saveMemories && stillSelected()) {
                     await saveClassicMemoriesNow();
                 }
             } catch (e) {
@@ -1728,10 +1786,9 @@ const app = createApp({
                             char.uuid = generateUUID();
                             migrated = true;
                             // Try to migrate old index-based chat history to UUID-based
-                            getScopedStoredValue('chat', index).then(oldChat => {
-                                if (oldChat) {
-                                    setScopedStoredValue('chat', char.uuid, oldChat);
-                                    deleteScopedStoredValue('chat', index); // Clean up old key
+                            getScopedStoredValue('chat', index).then(async oldChat => {
+                                if (oldChat && await setScopedStoredValue('chat', char.uuid, oldChat)) {
+                                    await deleteScopedStoredValue('chat', index);
                                 }
                             }).catch(() => { });
                         }
@@ -2312,6 +2369,7 @@ const app = createApp({
         const currentCharacter = computed(() => {
             return currentCharacterIndex.value >= 0 ? characters.value[currentCharacterIndex.value] : null;
         });
+        const helperTextMode = computed(() => cardUtils.hasHelperScripts(currentCharacter.value));
         // PNG 角色卡的头像连同整张卡的数据一起保存，可达十几 MB。界面显示改用短的 blob 地址，
         // 否则每次重绘背景样式、每新建一个消息头像，浏览器都要重新解析整段 data URL。
         let avatarDisplayCache = { source: '', url: '' };
@@ -3324,7 +3382,7 @@ const app = createApp({
             clearCaches: clearMessageRenderCaches,
             contentUsesHtmlFrame,
             decorateMemoryCitations,
-            renderMarkdown
+            renderMarkdown: renderMessageMarkdown
         } = createMessageRenderer({
             processRegex,
             replaceUserPlaceholder: replaceUserNamePlaceholder,
@@ -3338,8 +3396,22 @@ const app = createApp({
             clearMessageRenderCaches();
         }, { deep: true });
 
+        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, message = null) => {
+            if (!helperTextMode.value || !allowHtml) return renderMessageMarkdown(text, role, skipRegex, allowHtml);
+            if (role !== 'assistant') return renderMessageMarkdown(text, role, true, false);
+            const displayed = tavern.displayText(text, message);
+            const isOpening = message && message === chatHistory.value[0]
+                && (Number.isInteger(message.greetingIndex) || cardUtils.playableGreetings(currentCharacter.value).includes(message.content));
+            if (displayed !== text && !cardUtils.helperText(displayed, isOpening)) return '';
+            const replaced = replaceUserNamePlaceholder(displayed);
+            const filtered = skipRegex ? replaced : filterBlockedStyleText(replaced);
+            const emptyText = tavern.ui.active ? '酒馆助手 · 交互界面' : undefined;
+            if (isOpening) return cardUtils.renderStaticGreeting(filtered, emptyText);
+            return cardUtils.renderHelperFallback(filtered, emptyText);
+        };
+
         const messageUsesHtmlFrame = (msg) => {
-            if (!msg || !msg.content) return false;
+            if (!msg || !msg.content || helperTextMode.value) return false;
             if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role);
             const parsed = parseCot(msg.content);
             return contentUsesHtmlFrame(parsed.main || msg.content, msg.role);
@@ -3630,9 +3702,11 @@ const app = createApp({
         };
 
         const sendMessage = async () => {
+            if (switchingConversation.value) return;
             if ((!userInput.value.trim() && pendingChatImages.value.length === 0 && !pendingCardInteraction.value) || isConversationBusy.value || pendingChatImageReadCount.value > 0) return;
 
             const content = userInput.value.trim();
+            tavern.confirmDraft(content);
             const cardInteraction = pendingCardInteraction.value;
             const imageAttachments = pendingChatImages.value.map(({ dataUrl }) => ({ dataUrl }));
             const startTime = Date.now(); // Record click time
@@ -3785,14 +3859,8 @@ const app = createApp({
                 clearPendingCardInteraction();
                 abortConversationBackgroundWork();
                 resetChatRenderWindow();
-                chatHistory.value = [];
-                if (currentCharacter.value && currentCharacter.value.first_mes) {
-                    chatHistory.value.push({
-                        role: 'assistant',
-                        name: currentCharacter.value.name,
-                        content: currentCharacter.value.first_mes
-                    });
-                }
+                cancelBookSavesFrom(0);
+                chatHistory.value = createInitialChatHistory(currentCharacter.value);
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
                 saveData();
@@ -3890,6 +3958,8 @@ const app = createApp({
                     finalContent = msg.originalCot + '\n\n' + finalContent;
                 }
                 msg.content = finalContent;
+                cancelBookSavesFrom(index);
+                tavern.invalidate(index);
                 delete msg.replySuggestions;
                 delete msg.styleFilterHits;
                 openStyleFilterMessageKey.value = '';
@@ -4230,7 +4300,9 @@ const app = createApp({
                 if (affectedTurn) {
                     await removeClassicMemoriesForConversationTurn(snapshot, affectedTurn);
                 }
+                cancelBookSavesFrom(index);
                 chatHistory.value = nextHistory;
+                tavern.invalidate(index);
                 restoreSecondaryClassicMemoriesForTurnCount(
                     buildConversationTurnSnapshot(nextHistory, { includeSystem: false }).turns.length
                 );
@@ -4281,6 +4353,7 @@ const app = createApp({
                     if (msg.id) {
                         recentGenerationTimes.value = recentGenerationTimes.value.filter(t => (t.id || t) !== msg.id);
                     }
+                    cancelBookSavesFrom(index);
                     chatHistory.value = chatHistory.value.slice(0, index);
                     syncMemoryConversationBindings(buildConversationTurnSnapshot());
                     removeOrphanedUiTemplateCorrections();
@@ -4402,6 +4475,11 @@ const app = createApp({
                 return;
             }
 
+            const openingSourceMessage = chatHistory.value[0]?.role === 'assistant' ? chatHistory.value[0] : null;
+            if (openingSourceMessage && !openingSourceMessage.greetingLocked) {
+                openingSourceMessage.greetingLocked = true;
+                scheduleChatHistorySave();
+            }
             const continuationTargetMessage = continueAssistantMessageId
                 ? chatHistory.value.find(msg => msg && msg.role === 'assistant' && msg.id === continueAssistantMessageId) || null
                 : null;
@@ -4436,6 +4514,7 @@ const app = createApp({
 
 
             // --- Advanced World Info Processing ---
+            const tavernPrompts = await tavern.prepare();
 
             // 中途检索的 assistant 已由原生调用消息携带，不能再作为普通聊天重复注入。
             const postprocessedChatHistory = getPostprocessedChatMessages(chatHistory.value.map(message => (
@@ -4445,12 +4524,14 @@ const app = createApp({
                 entries: budgetedEntries,
                 groups: wiGroups,
                 triggerMap: triggeredEntries
-            } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings);
+            } = resolveWorldInfoEntries(tavern.worldbook(worldInfo.value), postprocessedChatHistory, worldInfoSettings,
+                tavernPrompts.filter(prompt => prompt.scan).map(prompt => prompt.content).join('\n'));
 
             // Construct Prompt Parts
             const enabledPresets = presets.value
                 .map(normalizePreset)
-                .filter(p => isPresetEnabled(p) && p.content.trim());
+                .filter(p => isPresetEnabled(p) && p.content.trim())
+                .map(p => ({ ...p, content: tavern.expand(p.content) }));
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
             const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
@@ -4464,8 +4545,8 @@ const app = createApp({
                 .join('\n\n');
             const otherPresets = systemPresets.filter(p => p.name !== '破限');
 
-            const charPrompt = getCurrentCharacterPrompt();
-            const mesExample = currentCharacter.value.mes_example;
+            const charPrompt = tavern.expand(getCurrentCharacterPrompt());
+            const mesExample = tavern.expand(currentCharacter.value.mes_example);
 
             let userPrompt = buildUserInfoPrompt();
 
@@ -4563,35 +4644,16 @@ const app = createApp({
                 safeTargetLimit += 1;
             }
 
-            // 确保开场白存在 (Double check for First Message)
-            // 如果聊天记录为空，或者第一条不是开场白，且角色有开场白，则手动添加
-            // 注意：通常 chatHistory 会包含开场白，这里是为了响应用户反馈的强制保险
-            const hasFirstMesInHistory = chatHistory.value.length > 0 &&
-                chatHistory.value[0].role === 'assistant' &&
-                chatHistory.value[0].content === currentCharacter.value.first_mes;
-
+            // The session's first message is the snapshot, even after the card is edited.
             const useThinkingTag = usesThinkingCotTag(requestModel);
             const retainedThinkingTag = useThinkingTag ? 'thinking' : 'cot';
-            const openingText = String(currentCharacter.value.first_mes || '').trim();
-            const openingSourceMessage = openingText
-                ? chatHistory.value.find(source => source?.role === 'assistant'
-                    && parseCot(source.content || '').main.trim() === openingText)
-                : null;
-            const openingThinking = cotPresets.length > 0
+            const openingThinking = openingSourceMessage && cotPresets.length > 0
                 ? wrapAnalysis(retainedThinkingTag, BUILTIN_PROMPTS.buildOpeningAnalysisContent({
                     memoryEnabled: memorySettings.enabled,
                     uiTemplateEnabled: isUiTemplateAnalysisEnabled(),
                     characterName: currentCharacter.value.name
                 }))
                 : '';
-
-            if (!hasFirstMesInHistory && currentCharacter.value.first_mes) {
-                messages.push({
-                    role: 'assistant',
-                    name: currentCharacter.value.name,
-                    content: `${openingThinking}${currentCharacter.value.first_mes}`
-                });
-            }
 
             // 记忆压缩：一次总结替换旧 AI 消息；二次总结合并每五轮中有效的记忆。
             const recentThinkingByMessage = new Map();
@@ -4755,6 +4817,7 @@ const app = createApp({
                 safeTargetLimit
             });
             if (shouldPromptForTools) messages = appendActiveToolReminderToLatestUserMessage(messages);
+            if (tavernPrompts.length) messages = tavern.inject(messages, tavernPrompts, safeTargetLimit);
             messages = postprocessContextMessages(messages).map((message, index, array) => ({
                 ...message,
                 content: processRegex(message.content || '', {
@@ -4997,7 +5060,6 @@ const app = createApp({
                 if (cancelled) {
                     wasCancelled = true;
                     showToast('生成已中止', 'info');
-                    isGenerating.value = false;
                     isThinking.value = false;
                 }
                 if (targetMessage) {
@@ -5026,6 +5088,7 @@ const app = createApp({
                     continuationToolCall.status = 'done';
                 }
                 collapseActiveNativeReasoning();
+                tavern.finished(wasCancelled || requestSignal.aborted || generationFailed);
                 await saveChatHistoryNow();
                 isThinking.value = false;
                 isGenerating.value = false;
@@ -6457,6 +6520,7 @@ const app = createApp({
                 name: 'New Character',
                 description: '',
                 first_mes: 'Hello!',
+                alternate_greetings: [],
                 avatar: defaultAvatar,
                 personality: '',
                 mes_example: '',
@@ -6480,23 +6544,36 @@ const app = createApp({
             showCharacterEditor.value = true;
         };
 
-        const saveCharacter = () => {
+        let savingCharacter = false;
+        const saveCharacter = async () => {
+            if (savingCharacter) return;
             const characterRegexScripts = (editingCharacter.data.regexScripts || [])
                 .map(script => normalizeRegexScript({ ...script, scope: 'character' }, 'character'))
                 .filter(script => script.scope !== 'global');
             const normalizedCharacterData = {
                 ...editingCharacter.data,
+                ...cardUtils.greetingFields(editingCharacter.data),
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
             delete normalizedCharacterData.scenario;
-            if (editingCharacter.id !== undefined) {
-                characters.value[editingCharacter.id] = normalizedCharacterData;
-            } else {
-                characters.value.push(normalizedCharacterData);
+            const index = editingCharacter.id ?? characters.value.length;
+            const previous = characters.value[index];
+            savingCharacter = true;
+            suspendCharacterAutoSave = true;
+            try {
+                characters.value[index] = normalizedCharacterData;
+                await saveCharactersNow();
+                showCharacterEditor.value = false;
+                showToast('角色已保存', 'success');
+            } catch (error) {
+                if (previous) characters.value[index] = previous;
+                else characters.value.splice(index, 1);
+                showToast(`角色保存失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                suspendCharacterAutoSave = false;
+                savingCharacter = false;
             }
-            showCharacterEditor.value = false;
-            showToast('角色已保存', 'success');
         };
 
         const createUiTemplate = () => {
@@ -6632,6 +6709,7 @@ const app = createApp({
 
         const deleteCharacterData = async (char, legacyIndex, knownStorageKeys = null) => {
             if (!getMainDb()) await initDB();
+            await tavern.revoke(char.uuid);
             let savedBranches = null;
             if (char.uuid) {
                 try { savedBranches = await getScopedStoredValue('branches', char.uuid); } catch (_) { }
@@ -6915,11 +6993,48 @@ const app = createApp({
                 return msg;
             });
 
-        const createInitialChatHistory = (char) => char?.first_mes ? [{
-            role: 'assistant',
-            name: char.name,
-            content: char.first_mes
-        }] : [];
+        const createInitialChatHistory = (char, greetingIndex = 0) => {
+            const content = char && cardUtils.playableGreetings(char)[greetingIndex];
+            return content ? [{ role: 'assistant', name: char.name, content, greetingIndex }] : [];
+        };
+
+        const greetingChoice = computed(() => {
+            if (!currentCharacter.value || chatHistory.value.length !== 1 || isConversationBusy.value
+                || switchingConversation.value) return null;
+            const first = chatHistory.value[0];
+            if (first.role !== 'assistant' || first.greetingLocked || first.isEditing_Message) return null;
+            const items = cardUtils.playableGreetings(currentCharacter.value);
+            if (items.length < 2) return null;
+            // Match older chats and reordered cards by text, without replacing a custom opening.
+            const current = items[first.greetingIndex] === first.content ? first.greetingIndex : items.indexOf(first.content);
+            return current < 0 ? null : {
+                current, count: items.length, labels: items.map(cardUtils.greetingLabel),
+                helperTextMode: helperTextMode.value && !tavern.ui.active
+            };
+        });
+
+        const switchGreeting = (step) => {
+            const choice = greetingChoice.value;
+            if (!choice) return;
+            const index = (choice.current + step + choice.count) % choice.count;
+            if (index === choice.current) return;
+            clearPendingCardInteraction();
+            cancelBookSavesFrom(0);
+            chatHistory.value = createInitialChatHistory(currentCharacter.value, index);
+            saveChatHistoryNow();
+            scrollChatToBottom();
+        };
+
+        const tavern = window.useTavernHelper({
+            card: currentCharacter, characters, history: chatHistory, user, input: userInput,
+            presets, settings, isPresetEnabled,
+            scope: getCurrentStoryBranchScopeId, generating: isGenerating,
+            switching: () => switchingConversation.value,
+            canSwipe: () => !!greetingChoice.value,
+            selectOpening: index => switchGreeting(index - greetingChoice.value.current),
+            save: saveChatHistoryNow, saveBook: saveTavernBook, toast: showToast,
+            mainText: msg => msg.role === 'assistant' ? parseCot(msg.content || '').main : msg.content || ''
+        });
 
         const getStoredChatHistoryWithRetry = async (id) => {
             for (let attempt = 1; attempt <= 3; attempt++) {
@@ -7047,13 +7162,17 @@ const app = createApp({
             return { activeBranchId, branches };
         };
 
+        const updateBranchCounts = (branch, messages) => {
+            branch.floorCount = postprocessChatHistory(messages, { includeSystem: false }).length;
+            branch.messageCount = messages.filter(message => ['user', 'assistant'].includes(message?.role)).length;
+            branch.wordCount = getConversationBodyLength(messages);
+        };
+
         const updateCurrentStoryBranchSummary = () => {
             const branch = storyBranches.value.find(item => item.id === activeStoryBranchId.value);
             if (!branch) return;
             branch.updatedAt = Date.now();
-            branch.floorCount = postprocessChatHistory(chatHistory.value, { includeSystem: false }).length;
-            branch.messageCount = chatHistory.value.filter(message => ['user', 'assistant'].includes(message?.role)).length;
-            branch.wordCount = getConversationBodyLength(chatHistory.value);
+            updateBranchCounts(branch, chatHistory.value);
             const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
             if (session) session.updatedAt = branch.updatedAt;
         };
@@ -7112,11 +7231,34 @@ const app = createApp({
             showSessionManagerModal.value = true;
         };
 
+        const quickNewSession = async (index) => {
+            if (storySessionSwitching.value || switchingCharacterIndex.value !== -1 || isBatchDeleteMode.value) return;
+            const target = characters.value[index];
+            if (!target) return;
+            const previous = currentCharacter.value;
+            try {
+                if (previous !== target && !await selectCharacter(index, false, { silent: true })) return;
+                if (currentCharacter.value !== target || await createStorySession()) return;
+            } catch (error) {
+                showToast(`切换角色失败：${error.message || '请稍后重试'}`, 'error');
+            }
+            if (previous && previous !== target && currentCharacter.value === target) {
+                const previousIndex = characters.value.indexOf(previous);
+                if (previousIndex >= 0) {
+                    try {
+                        await selectCharacter(previousIndex, false, { silent: true });
+                    } catch (error) {
+                        showToast(`恢复原角色失败：${error.message || '请重新选择角色'}`, 'error');
+                    }
+                }
+            }
+        };
+
         const switchStorySession = async (sessionId, options = {}) => {
             const { closeModal = true, notify = true, lockOwned = false, alreadySaved = false } = options;
             const char = currentCharacter.value;
             const target = storySessions.value.find(session => session.id === sessionId);
-            if (!char?.uuid || !target || (storySessionSwitching.value && !lockOwned)) return;
+            if (!char?.uuid || !target || (switchingConversation.value && !lockOwned)) return;
             if (sessionId === activeStorySessionId.value) {
                 currentView.value = 'chat';
                 showSessionManagerModal.value = false;
@@ -7164,7 +7306,7 @@ const app = createApp({
 
         const createStorySession = async () => {
             const char = currentCharacter.value;
-            if (!char?.uuid || storySessionSwitching.value) return;
+            if (!char?.uuid || switchingConversation.value) return;
             storySessionSwitching.value = true;
             const sessionId = generateUUID();
             let sessionScopeId = null;
@@ -7208,10 +7350,11 @@ const app = createApp({
                 selectedStorySessionId.value = sessionId;
                 showSessionManagerModal.value = false;
                 showToast(`已创建并进入“${session.name}”`, 'success');
+                return true;
             } catch (error) {
                 if (activeStorySessionId.value === sessionId) {
                     showToast('会话已保存，显示失败，请刷新页面', 'error');
-                    return;
+                    return true;
                 }
                 storySessions.value = storySessions.value.filter(session => session.id !== sessionId);
                 if (sessionScopeId) {
@@ -7746,8 +7889,11 @@ const app = createApp({
                 if (isNewImport) showAutoImageGenModal.value = true;
             }
 
-            _characterSwitchSavePromise = setStoredValue('last_active_char', index);
-            await _characterSwitchSavePromise;
+            // A failed preference write must not reject every subsequent character switch.
+            _characterSwitchSavePromise = setStoredValue('last_active_char', index).catch(() => false);
+            if (!await _characterSwitchSavePromise && isLatestSwitch()) {
+                showToast('已切换角色，但未能记住本次选择，刷新后请重新选择', 'warning');
+            }
             return isLatestSwitch();
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;
@@ -7822,10 +7968,12 @@ const app = createApp({
             const char = {
                 name: imported.name,
                 description: imported.description,
-                first_mes: imported.first_mes,
+                ...cardUtils.greetingFields(imported),
+                ...cardUtils.dialogueFields(imported),
                 avatar: avatarUrl || defaultAvatar,
                 personality: imported.personality,
                 creator_notes: imported.creator_notes,
+                extensions: imported.extensions,
                 worldInfo: imported.worldInfoEntries
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
                     .filter(entry => entry.scope !== 'global'),
@@ -7866,7 +8014,7 @@ const app = createApp({
             return char;
         };
 
-        const importCharacter = (event) => {
+        const importCharacter = async (event) => {
             const file = event.target.files[0];
             if (!file) return;
 
@@ -7876,6 +8024,32 @@ const app = createApp({
             event.target.value = '';
 
             if (file.name.toLowerCase().endsWith('.jsonl')) {
+                const char = currentCharacter.value;
+                const scopeId = getCurrentStoryBranchScopeId();
+                let ownsLock = false;
+                const checkImportScope = () => {
+                    if (currentCharacter.value !== char || getCurrentStoryBranchScopeId() !== scopeId
+                        || switchingCharacterIndex.value !== -1 || (storySessionSwitching.value && !ownsLock)) {
+                        throw new Error('当前会话已切换，请重新导入');
+                    }
+                };
+                const commitImport = async (chatByBranch, branches, activeBranchId) => {
+                    await window.rebindTavernBooks(char, chatByBranch.values());
+                    checkImportScope();
+                    ownsLock = storySessionSwitching.value = true;
+                    if (!await stopCurrentCharacterWork()) return false;
+                    checkImportScope();
+                    // Do not queue an autosave of the old history behind the incoming snapshot.
+                    importingChatScope = scopeId;
+                    const writes = [...chatByBranch].map(([id, messages]) =>
+                        [`chat_${getStoryBranchScopeId(char.uuid, id)}`, messages]);
+                    writes.push([`branches_${getCurrentStorySessionScopeId(char.uuid)}`, {
+                        version: 1, activeBranchId, branches: cloneForStorage(branches)
+                    }]);
+                    await commitBackup(writes);
+                    checkImportScope();
+                    return true;
+                };
                 const reader = new FileReader();
                 reader.onload = async (e) => {
                     try {
@@ -7884,13 +8058,12 @@ const app = createApp({
                             .filter(line => line.trim())
                             .map(line => JSON.parse(line));
                         if (!records.length) throw new Error('文件中没有有效的聊天记录');
-                        if (currentCharacterIndex.value < 0) {
+                        if (!char) {
                             showToast('请先选择一个角色才能导入聊天记录', 'warning');
                             return;
                         }
-
-                        const char = currentCharacter.value;
-                        if (!char?.uuid) throw new Error('当前角色缺少有效标识');
+                        if (!char.uuid) throw new Error('当前角色缺少有效标识');
+                        checkImportScope();
 
                         if (records[0]?.type === STORY_BRANCH_CHAT_EXPORT_TYPE) {
                             const manifest = records[0];
@@ -7917,10 +8090,7 @@ const app = createApp({
                             const importedBranches = normalizeStoryBranches(char, { branches: manifest.branches });
                             importedBranches.forEach(branch => {
                                 if (!chatByBranch.has(branch.id)) throw new Error(`缺少分支“${branch.name}”的聊天记录`);
-                                const messages = chatByBranch.get(branch.id);
-                                branch.floorCount = postprocessChatHistory(messages, { includeSystem: false }).length;
-                                branch.messageCount = messages.filter(message => ['user', 'assistant'].includes(message.role)).length;
-                                branch.wordCount = getConversationBodyLength(messages);
+                                updateBranchCounts(branch, chatByBranch.get(branch.id));
                             });
                             const importedIds = new Set(importedBranches.map(branch => branch.id));
                             if ([...chatByBranch.keys()].some(branchId => !importedIds.has(branchId))) {
@@ -7930,22 +8100,7 @@ const app = createApp({
                                 ? String(manifest.activeBranchId)
                                 : STORY_BRANCH_MAIN_ID;
 
-                            if (!await stopCurrentCharacterWork()) return;
-                            if (!getMainDb()) await initDB();
-                            await Promise.all([
-                                ...importedBranches.map(branch => setScopedStoredValue(
-                                    'chat',
-                                    getStoryBranchScopeId(char.uuid, branch.id),
-                                    chatByBranch.get(branch.id),
-                                    { clone: false }
-                                )),
-                                setScopedStoredValue('branches', getCurrentStorySessionScopeId(char.uuid), {
-                                    version: 1,
-                                    activeBranchId: importedActiveId,
-                                    branches: cloneForStorage(importedBranches)
-                                }, { clone: false })
-                            ]);
-
+                            if (!await commitImport(chatByBranch, importedBranches, importedActiveId)) return;
                             _isApplyingCharacterScopedData = true;
                             storyBranches.value = importedBranches;
                             activeStoryBranchId.value = importedActiveId;
@@ -7971,50 +8126,42 @@ const app = createApp({
                             throw new Error('聊天记录包含无效消息');
                         }
                         const importedChat = cloneForStorage(records);
-                        if (!await stopCurrentCharacterWork()) return;
+                        const id = activeStoryBranchId.value;
+                        const branches = cloneForStorage(storyBranches.value);
+                        const branch = branches.find(entry => entry.id === id);
+                        if (!branch) throw new Error('当前分支不存在');
+                        branch.updatedAt = Date.now();
+                        updateBranchCounts(branch, importedChat);
+                        if (!await commitImport(new Map([[id, importedChat]]), branches, id)) return;
                         _isApplyingCharacterScopedData = true;
+                        resetChatRenderWindow();
                         chatHistory.value = prepareLoadedChatHistoryForDisplay(importedChat);
-                        await setScopedStoredValue('chat', getCurrentStoryBranchScopeId(), importedChat, { clone: false });
-                        updateCurrentStoryBranchSummary();
-                        await saveStoryBranchesForCharacter(char);
+                        storyBranches.value = branches;
+                        const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
+                        if (session) session.updatedAt = branch.updatedAt;
+                        clearStoryBranchTransientContext();
                         finishApplyingCharacterScopedData();
                         showToast(`成功为 ${char.name} 导入 ${importedChat.length} 条聊天记录`, 'success');
                     } catch (err) {
-                        _isApplyingCharacterScopedData = false;
+                        if (ownsLock) _isApplyingCharacterScopedData = false;
                         console.error('Chat import error:', err);
-                        showToast('聊天记录解析失败: ' + err.message, 'error');
+                        showToast('聊天记录导入失败: ' + err.message, 'error');
+                    } finally {
+                        if (ownsLock) {
+                            importingChatScope = null;
+                            storySessionSwitching.value = false;
+                        }
                     }
                 };
                 reader.readAsText(file);
-            } else if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
-                const reader = new FileReader();
-                reader.onload = async (e) => {
-                    try {
-                        const data = JSON.parse(e.target.result);
-                        await importCharacterData(data, null);
-                    } catch (err) {
-                        showToast('JSON解析失败: ' + err.message, 'error');
-                    }
-                };
-                reader.readAsText(file);
-            } else if (file.type === 'image/png' || file.name.endsWith('.png')) {
-                const reader = new FileReader();
-                reader.onload = async (e) => {
-                    try {
-                        const buffer = e.target.result;
-                        const { data } = cardUtils.parsePngCharacterData(buffer);
-                        const blob = new Blob([buffer], { type: 'image/png' });
-                        const avatarUrl = await cardUtils.blobToDataUrl(blob);
-                        await importCharacterData(data, avatarUrl);
-                    } catch (err) {
-                        if (err.chunks) console.warn("Available chunks:", Object.keys(err.chunks));
-                        console.error(err);
-                        showToast('PNG解析失败: ' + err.message, 'error');
-                    }
-                };
-                reader.readAsArrayBuffer(file);
-            } else {
-                showToast('不支持的文件格式', 'error');
+                return;
+            }
+
+            try {
+                const { data, avatarUrl } = await cardUtils.readCharacterCardFile(file);
+                await importCharacterData(data, avatarUrl);
+            } catch (err) {
+                showToast(err.message || '角色卡导入失败', 'error', 4000);
             }
         };
 
@@ -8044,25 +8191,24 @@ const app = createApp({
             if (!char) return;
 
             try {
-                if (!getMainDb()) await initDB();
-                const isCurrentCharacter = currentCharacterIndex.value === index;
-                if (isCurrentCharacter) await flushPendingChatHistorySave();
-                const sessionId = isCurrentCharacter
-                    ? activeStorySessionId.value
-                    : (await readStorySessionsForCharacter(char)).activeSessionId;
+                // Bind the live branch before any await; the user may switch while another branch loads.
+                const active = currentCharacter.value === char ? {
+                    sessionId: activeStorySessionId.value,
+                    branchId: activeStoryBranchId.value,
+                    branches: cloneForStorage(storyBranches.value),
+                    history: chatHistory.value
+                } : null;
+                if (active) await flushPendingChatHistorySave();
+                const sessionId = active?.sessionId ?? (await readStorySessionsForCharacter(char)).activeSessionId;
                 const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
-                const savedBranches = char.uuid ? await getScopedStoredValue('branches', sessionScopeId) : null;
-                const branches = isCurrentCharacter
-                    ? cloneForStorage(storyBranches.value)
-                    : normalizeStoryBranches(char, savedBranches);
-                const activeBranchId = isCurrentCharacter
-                    ? activeStoryBranchId.value
-                    : String(savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
+                const savedBranches = !active && char.uuid ? await getScopedStoredValue('branches', sessionScopeId) : null;
+                const branches = active?.branches ?? normalizeStoryBranches(char, savedBranches);
+                const activeBranchId = active?.branchId ?? String(savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
 
                 const branchChats = await Promise.all(branches.map(async branch => {
                     let messages;
-                    if (isCurrentCharacter && branch.id === activeStoryBranchId.value) {
-                        messages = cloneForStorage(chatHistory.value);
+                    if (active && branch.id === activeBranchId) {
+                        messages = active.history;
                     } else if (char.uuid) {
                         messages = await getScopedStoredValue(
                             'chat',
@@ -8082,6 +8228,7 @@ const app = createApp({
                     showToast('当前角色没有可导出的聊天记录', 'warning');
                     return;
                 }
+                await window.rebindTavernBooks(char, branchChats.map(branch => branch.messages));
 
                 const chatByBranch = new Map(branchChats.map(branch => [branch.branchId, branch.messages]));
                 const branchMetadata = branches.map(branch => {
@@ -8336,6 +8483,7 @@ const app = createApp({
             // Restore Last Active Session
             if (lastActiveCharacterId.value !== null && characters.value[lastActiveCharacterId.value]) {
                 // Restore character selection without clearing chat history (we load it from DB)
+                storySessionSwitching.value = true;
                 _isApplyingCharacterScopedData = true;
                 currentCharacterIndex.value = lastActiveCharacterId.value;
                 resetChatRenderWindow();
@@ -8365,12 +8513,15 @@ const app = createApp({
                         currentCharacterIndex.value,
                         storyScopeId
                     );
+                    await loadCharacterMemories(storyScopeId, ' on restore');
                 } catch (error) {
                     console.error('Error loading chat history on restore:', error);
                     currentCharacterIndex.value = -1;
                     _isApplyingCharacterScopedData = false;
                     showToast('聊天记录恢复失败，原记录未被覆盖，请重新选择角色重试', 'error', 5000);
                     return;
+                } finally {
+                    storySessionSwitching.value = false;
                 }
                 loadGlobalUiTemplateRuntimeForCharacter(char);
 
@@ -8380,8 +8531,6 @@ const app = createApp({
 
                 if (char.recentGenerationTimes) recentGenerationTimes.value = JSON.parse(JSON.stringify(char.recentGenerationTimes));
                 else recentGenerationTimes.value = [];
-
-                await loadCharacterMemories(getCurrentStoryBranchScopeId(), ' on restore');
 
                 // Enforce special rules (Nai画图正则 & 自动生图)
                 enforceSpecialRules();
@@ -8659,8 +8808,9 @@ const app = createApp({
             lastContextTotalLength, // Context Viewer
             showSessionManagerModal, showSessionNameEditor, sessionNameDraft,
             storySessions, activeStorySessionId, selectedStorySessionId, currentStorySession,
-            storySessionSwitching, selectedStorySessionCanDelete,
-            openStorySessionManager, createStorySession, switchStorySession,
+            storySessionSwitching, switchingConversation, selectedStorySessionCanDelete,
+            openStorySessionManager, createStorySession, switchStorySession, quickNewSession,
+            greetingChoice, switchGreeting, tavernHelper: tavern.ui, tavernMount: tavern.mount,
             openStorySessionNameEditor, saveStorySessionName, deleteSelectedStorySession,
             showStoryBranchModal, showStoryBranchNameEditor, storyBranchNameDraft,
             storyBranches, storyRouteMap, currentStoryBranch, selectedStoryRouteNode,

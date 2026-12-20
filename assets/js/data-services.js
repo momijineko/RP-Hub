@@ -103,15 +103,30 @@
     const legacyScopedStorageKey = (name, id) => `${legacyStorageKey(name)}_${id}`;
 
     const dbSetTo = (targetDb, key, value, options) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite')
-            .objectStore('store')
-            .put(options.clone === false ? value : cloneForStorage(value), key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
+        const { signal } = options;
+        if (signal?.aborted) return resolve(false);
+        const transaction = targetDb.transaction(['store'], 'readwrite');
+        const cancel = () => {
+            // A transaction already committing must report its actual outcome.
+            try { transaction.abort(); } catch (error) {
+                if (error.name !== 'InvalidStateError') throw error;
+            }
+        };
+        signal?.addEventListener('abort', cancel, { once: true });
+        transaction.oncomplete = () => {
+            signal?.removeEventListener('abort', cancel);
+            resolve(true);
+        };
+        transaction.onabort = () => {
+            signal?.removeEventListener('abort', cancel);
+            if (signal?.aborted) resolve(false);
+            else reject(transaction.error || new DOMException('写入已取消', 'AbortError'));
+        };
+        transaction.objectStore('store').put(options.clone === false ? value : cloneForStorage(value), key);
     });
 
     const dbSet = async (key, value, options = {}) => {
-        if (writesPaused && !options.force) return;
+        if (writesPaused && !options.force) return false;
         if (!mainDb) await initDB();
         try {
             return await dbSetTo(mainDb, key, value, options);
@@ -148,15 +163,17 @@
     };
 
     const dbDeleteFrom = (targetDb, key) => new Promise((resolve, reject) => {
-        const request = targetDb.transaction(['store'], 'readwrite').objectStore('store').delete(key);
-        request.onsuccess = () => resolve();
-        request.onerror = (event) => reject(event.target.error);
+        if (writesPaused) return reject(new Error('正在恢复备份，请稍后再试'));
+        const transaction = targetDb.transaction(['store'], 'readwrite');
+        transaction.oncomplete = () => resolve();
+        transaction.onabort = () => reject(transaction.error || new DOMException('删除已取消', 'AbortError'));
+        transaction.objectStore('store').delete(key);
     });
 
     const dbDeleteWithLegacy = async (key, oldKey) => {
         if (!mainDb) await initDB();
-        await dbDeleteFrom(mainDb, key);
         if (legacyDb) await dbDeleteFrom(legacyDb, oldKey);
+        await dbDeleteFrom(mainDb, key);
     };
 
     const readStorageKeys = (targetDb) => new Promise((resolve, reject) => {
@@ -174,8 +191,9 @@
     };
 
     // Commit a validated snapshot in one transaction so a failed restore leaves no partial chats.
-    const commitBackup = async writes => {
+    const commitBackup = async (writes, { force = false } = {}) => {
         const database = await initDB();
+        if (writesPaused && !force) throw new Error('正在恢复备份，请稍后再试');
         return new Promise((resolve, reject) => {
             const transaction = database.transaction('store', 'readwrite');
             transaction.oncomplete = () => resolve();
@@ -575,11 +593,11 @@
 
     // 同一段扫描文本要和几千条世界书的关键词逐个比对，小写结果只算一次。
     let lowerCaseCache = { text: '', lower: '' };
-    const worldInfoKeyMatchesText = (entry, key, text) => {
+    const worldInfoKeyMatchesText = (useRegex, key, text) => {
         const rawKey = String(key || '').trim();
         const rawText = String(text || '');
         if (!rawKey || !rawText) return false;
-        if (!entry?.useRegex) {
+        if (!useRegex) {
             if (lowerCaseCache.text !== rawText) lowerCaseCache = { text: rawText, lower: rawText.toLowerCase() };
             return lowerCaseCache.lower.includes(rawKey.toLowerCase());
         }
@@ -591,7 +609,7 @@
         }
     };
 
-    const resolveWorldInfoEntries = (entries, messages, settings) => {
+    const resolveWorldInfoEntries = (entries, messages, settings, extraScanText = '') => {
         const activeEntries = (Array.isArray(entries) ? entries : []).filter(entry => entry?.enabled !== false);
         const chatMessages = Array.isArray(messages) ? messages : [];
         const probabilityResults = new Map();
@@ -609,6 +627,7 @@
 
         activeEntries.forEach(entry => {
             if (entry.constant) {
+                if (entry.tavern && !passesProbability(entry)) return;
                 triggerMap.set(entry, { score: Infinity, matchedKeys: ['常驻 (Constant)'] });
                 return;
             }
@@ -619,12 +638,22 @@
             const keys = Array.isArray(entry.keys) ? entry.keys : [];
             if (scanDepth === 0 || keys.length === 0 || !passesProbability(entry)) return;
 
-            if (!scanTexts.has(scanDepth)) scanTexts.set(scanDepth, chatMessages.slice(-scanDepth).map(message => message?.content || '').join('\n'));
+            if (!scanTexts.has(scanDepth)) {
+                const parts = chatMessages.slice(-scanDepth).map(message => message?.content || '');
+                if (extraScanText) parts.push(extraScanText);
+                scanTexts.set(scanDepth, parts.join('\n'));
+            }
             const scanText = scanTexts.get(scanDepth);
             const matchedKeys = keys
                 .map(key => String(key || '').trim())
-                .filter(key => key && worldInfoKeyMatchesText(entry, key, scanText));
+                .filter(key => key && worldInfoKeyMatchesText(entry.useRegex, key, scanText));
             if (matchedKeys.length > 0) {
+                if (entry.tavern?.secondary.length) {
+                    const { secondary, secondaryUseRegex, logic } = entry.tavern;
+                    const hits = secondary.map(key => worldInfoKeyMatchesText(secondaryUseRegex, key, scanText));
+                    const any = hits.some(Boolean), all = hits.every(Boolean);
+                    if (![any, !all, !any, all][logic]) return;
+                }
                 triggerMap.set(entry, { score: matchedKeys.length, matchedKeys: [...new Set(matchedKeys)] });
             }
         });
@@ -678,7 +707,7 @@
             data.matchedKeys.forEach(key => {
                 if (key === '常驻 (Constant)') return;
                 for (let index = entryStart; index < chatMessages.length; index++) {
-                    if (!worldInfoKeyMatchesText(entry, key, chatMessages[index].content)) continue;
+                    if (!worldInfoKeyMatchesText(entry.useRegex, key, chatMessages[index].content)) continue;
                     if (!floorInfo.has(key)) floorInfo.set(key, new Set());
                     floorInfo.get(key).add(index + 1);
                 }
@@ -790,7 +819,7 @@
         depthEntries.sort((a, b) => (a.order || 0) - (b.order || 0));
         depthEntries.forEach(entry => {
             finalMessages.splice(findDepthIndex(entry.depth !== undefined ? entry.depth : 4), 0, {
-                role: 'user',
+                role: entry.tavern?.role || 'user',
                 content: `[${entry.comment || 'Entry'}]\n${entry.content}`,
                 _worldInfoEntries: [entry]
             });

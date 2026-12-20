@@ -106,7 +106,9 @@ RP-Hub/
 
 ## 协议与许可 (License)
 
-本项目严格遵守以下开源协议：
+本版本由 [momijineko/RP-Hub](https://github.com/momijineko/RP-Hub) 基于 [STA1N156 的 RP-Hub](https://github.com/STA1N156/RP-Hub) 修改，增加独立会话、多开场白、移动打包及可选的酒馆助手兼容环境。原项目及其改写部分适用以下许可，第三方组件保留各自许可。
+
+「设置 → 酒馆助手 → 增强兼容环境」支持从 [JS-Slash-Runner 原仓库](https://github.com/N0VI028/JS-Slash-Runner) 安装和检查更新，也可离线安装。新版本在隔离环境通过自检后才切换，并保留上一版供回退。轻量核心和 RP-Hub 兼容层随应用更新，不包含 SillyTavern 运行程序。酒馆助手和 StageDog 工具使用 PolyForm Noncommercial 1.0.0。详见[第三方声明](./assets/tavern-helper/ENHANCED-NOTICES.txt)和[兼容范围与授权风险](./scripts/tavern-helper/README.md)。
 
 **[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/deed.zh-hans)**
 

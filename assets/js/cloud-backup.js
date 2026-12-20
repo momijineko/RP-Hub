@@ -134,12 +134,23 @@
         for (const { card, entries } of items) {
             const uuid = ids.get(card.uuid);
             const copy = { ...card, uuid };
+            let transferred = entries;
             if (uuid !== card.uuid) {
                 copy.name = `${card.name || '角色'}（导入）`;
+                // Keep the preview intact in case the transaction fails and the user retries.
+                const chats = [];
+                transferred = entries.map(entry => {
+                    if (entry.name !== 'chat') return entry;
+                    const value = entry.value.map(msg => isObject(msg.tavernBook)
+                        ? { ...msg, tavernBook: { ...msg.tavernBook } } : msg);
+                    chats.push(value);
+                    return { ...entry, value };
+                });
+                await window.rebindTavernBooks(card, chats, copy);
                 if (Array.isArray(card.uiTemplates)) copy.uiTemplates = remapTemplates(card.uiTemplates, ids);
             }
             cards.push(copy);
-            for (const { name, id, value } of entries) {
+            for (const { name, id, value } of transferred) {
                 writes.set(`${name}_${uuid}${id.slice(card.uuid.length)}`, value);
             }
         }
@@ -155,7 +166,7 @@
                 return saved ? { ...tool, ...pick(saved, ['enabled', 'resultCount', 'resultCountVersion']) } : tool;
             }));
         }
-        await db.commitBackup(writes);
+        await db.commitBackup(writes, { force: true });
     };
 
     const useBackup = ({ saveAll, toast }) => {

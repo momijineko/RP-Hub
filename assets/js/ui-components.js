@@ -1135,7 +1135,7 @@
                             <label class="choice-card">
                                 <span class="choice-card__icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg></span>
                                 <span class="choice-card__body"><span class="choice-card__title">导入角色卡</span><span class="choice-card__desc">导入 .png 或 .json 文件</span></span>
-                                <input type="file" accept=".png,.json" @change="$emit('import-character', $event)" class="hidden">
+                                <input type="file" accept=".png,.json,.jpg,.jpeg,application/json,image/png,image/jpeg" @change="$emit('import-character', $event)" class="hidden">
                             </label>
                             <label class="choice-card">
                                 <span class="choice-card__icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg></span>
@@ -1339,6 +1339,7 @@
     }
 
     const CharacterEditorModal = {
+        components: { GreetingEditor: window.RPHubGreetings.GreetingEditor },
         props: {
             show: Boolean,
             character: { type: Object, required: true },
@@ -1413,9 +1414,8 @@
                                 class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="详细的角色性格、外貌、喜好等设定..."></textarea>
                         </div>
                         <div v-if="tab === 'first_mes'" class="animate-fade-in h-full flex flex-col">
-                            <div class="flex justify-between items-center mb-2"><label class="block text-sm font-bold text-gray-600">开场白</label><span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded">{{ (character.first_mes || '').length }} 字</span></div>
-                            <textarea :value="character.first_mes" @input="updateField('first_mes', $event.target.value)"
-                                class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="角色在对话开始时说的第一句话..."></textarea>
+                            <greeting-editor :character="character"
+                                @change="updateField('first_mes', $event.first_mes); updateField('alternate_greetings', $event.alternate_greetings)"></greeting-editor>
                         </div>
                     </div>
 
@@ -2741,7 +2741,7 @@
             worldInfoCount: { type: Number, default: 0 },
             regexCount: { type: Number, default: 0 }
         },
-        emits: ['select', 'sessions', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'new-session', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup() {
             let pressStartedAt = 0;
             let releaseTimer = null;
@@ -2807,6 +2807,11 @@
                         <span class="text-sm font-semibold tracking-wide">正在切换</span>
                     </div>
                 </div>
+                <button v-if="!batchMode" type="button" class="character-new-session absolute z-20 left-3"
+                    :class="active ? 'top-14' : 'top-3'" :disabled="loading"
+                    title="新建会话" aria-label="新建会话" @pointerdown.stop @click.stop="$emit('new-session')">
+                    <i class="g-icon g-new-chat" aria-hidden="true"></i>
+                </button>
                 <template v-if="mobile">
                     <div v-if="deck" class="character-deck__placeholder" aria-hidden="true">{{ (char.name || '角').slice(0, 1) }}</div>
                     <img v-if="!deck || char.avatar" :src="char.avatar" :alt="char.name" draggable="false"
@@ -2944,7 +2949,7 @@
             worldInfoCount: { type: Function, required: true },
             regexCount: { type: Function, required: true }
         },
-        emits: ['select', 'sessions', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'new-session', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup(props, { expose }) {
             const focusedId = ref(props.activeId || '');
             const opening = ref(false);
@@ -3148,6 +3153,7 @@
                                 :world-info-count="worldInfoCount(item.char)" :regex-count="regexCount(item.char)"
                                 :inert="item.offset !== 0" :aria-hidden="item.offset !== 0"
                                 @sessions="$emit('sessions', item.originalIndex)"
+                                @new-session="$emit('new-session', item.originalIndex)"
                                 @edit="$emit('edit', item.originalIndex)" @export-card="$emit('export-card', item.originalIndex)"
                                 @toggle-favorite="$emit('toggle-favorite', item.originalIndex)" @delete-card="$emit('delete-card', item.originalIndex)">
                             </character-card>

@@ -1,0 +1,158 @@
+.g-icon {
+    display: inline-block;
+    width: 17px;
+    height: 17px;
+    background: currentColor;
+    mask: var(--icon) center / contain no-repeat;
+    -webkit-mask: var(--icon) center / contain no-repeat;
+}
+.g-plus { --icon: url("../lucide/plus.svg"); }
+.g-up { --icon: url("../lucide/arrow-up.svg"); }
+.g-down { --icon: url("../lucide/arrow-down.svg"); }
+.g-star { --icon: url("../lucide/star.svg"); }
+.g-trash { --icon: url("../lucide/trash-2.svg"); }
+.g-eye { --icon: url("../lucide/eye.svg"); }
+.g-prev { --icon: url("../lucide/chevron-left.svg"); }
+.g-next { --icon: url("../lucide/chevron-right.svg"); }
+.g-new-chat { --icon: url("../lucide/message-square-plus.svg"); }
+/* Chromium disallows cross-file SVG masks, but permits local background images. */
+.rphub-local-file .g-icon {
+    mask: none;
+    -webkit-mask: none;
+    background: var(--icon) center / contain no-repeat;
+}
+.rphub-local-file .character-new-session .g-icon,
+.rphub-local-file[data-app-theme="dark"] .greeting-editor .g-icon { filter: invert(1); }
+
+.greeting-editor {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    gap: 10px;
+    font-size: 14px;
+    container-type: inline-size;
+}
+.greeting-editor--workshop { display: block; }
+.greeting-toolbar, .greeting-meta, .greeting-switcher {
+    display: flex;
+    align-items: center;
+    gap: 3px;
+}
+.greeting-toolbar { flex-wrap: wrap; }
+.greeting-toolbar select, .greeting-editor textarea, .greeting-preview {
+    min-width: 0;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, currentColor 20%, transparent);
+    background: transparent;
+    color: inherit;
+}
+.greeting-toolbar select {
+    flex: 1;
+    width: 100%;
+    padding: 6px;
+    text-overflow: ellipsis;
+}
+@container (max-width: 340px) {
+    .greeting-toolbar select { flex-basis: 100%; }
+}
+.greeting-editor textarea, .greeting-preview {
+    flex: 1;
+    min-height: 12rem;
+    padding: 12px;
+    line-height: 1.75;
+    width: 100%;
+    resize: none;
+}
+.greeting-preview { overflow: auto; }
+.greeting-editor--workshop textarea { height: 16rem; resize: vertical; margin: 8px 0; }
+.greeting-meta { justify-content: space-between; font-size: 12px; font-variant-numeric: tabular-nums; }
+.greeting-meta span { opacity: 0.75; }
+.greeting-editor button, .greeting-switcher button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    border-radius: 8px;
+    min-width: 34px;
+    min-height: 34px;
+    color: inherit;
+}
+.greeting-editor button:disabled { opacity: 0.28; cursor: default; }
+.greeting-editor button:enabled:hover, .greeting-switcher button:hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+}
+.greeting-switcher {
+    width: fit-content;
+    max-width: 100%;
+    flex-wrap: wrap;
+    justify-content: center;
+    margin: 5px auto;
+    border-radius: 8px;
+    color: #435571;
+    background: rgb(255 255 255 / 90%);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+}
+.greeting-switcher select {
+    width: 116px;
+    height: 34px;
+    padding: 0 3px;
+    color: inherit;
+    background: transparent;
+    cursor: pointer;
+    font-variant-numeric: tabular-nums;
+}
+.greeting-mode {
+    color: #406858;
+    padding: 0 9px 0 4px;
+    font-size: 12px;
+    line-height: 26px;
+}
+.character-new-session {
+    width: 36px;
+    height: 36px;
+    display: grid;
+    place-items: center;
+    background: rgb(20 29 48 / 65%);
+    border: 1px solid rgb(255 255 255 / 45%);
+    color: white;
+    border-radius: 50%;
+    flex-shrink: 0;
+}
+.character-new-session:hover { background: rgb(20 29 48 / 90%); }
+.char-grid-item .character-new-session .g-icon { width: 19px; height: 19px; }
+.helper-static-html { white-space: pre-wrap; overflow-wrap: anywhere; overflow: clip; }
+.helper-static-html * { max-width: 100%; box-sizing: border-box; }
+.helper-static-html :is(div, p) { white-space: normal; }
+.tavern-mount:not(:has(iframe:not([hidden]))) { display: none; }
+.tavern-mount { width: min(100%, 56rem); margin-inline: auto; }
+.tavern-frame { width: 100%; height: 20rem; border: 0; vertical-align: top; }
+.tavern-list { font-size: 14px; border-top: 1px solid var(--c-border-soft); }
+.tavern-list summary { cursor: pointer; padding: 12px 0 2px; font-weight: 500; }
+.tavern-row { display: flex; align-items: center; gap: 6px; padding: 8px 0; }
+.tavern-row + .tavern-row { border-top: 1px solid var(--c-border-soft); }
+.tavern-item { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.tavern-item small { display: block; margin-top: 2px; color: var(--c-text-3); font-size: 12px; }
+.tavern-tool { width: 36px; height: 36px; display: grid; place-items: center; border-radius: 6px; }
+.tavern-tool svg { width: 18px; height: 18px; }
+.tavern-tool:enabled:hover { background: var(--c-border-soft); }
+.tavern-tool:disabled, .tavern-row label:has(:disabled) { opacity: 0.45; cursor: default; }
+.tavern-row label { min-height: 40px; margin-left: 4px; }
+.tavern-row .settings-toggle { position: relative; }
+.tavern-modes {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2px;
+    border-radius: 8px;
+    padding: 3px;
+    background: var(--c-border-soft);
+}
+.tavern-modes button { min-height: 36px; border-radius: 6px; font-size: 14px; }
+.tavern-modes button[aria-pressed=true] {
+    background: var(--c-raised);
+    color: var(--c-accent-text);
+    font-weight: 600;
+}
+.tavern-modes button:disabled, #tavern-package label:has(:disabled) .settings-toggle { opacity: 0.5; }
+#tavern-package .settings-toggle-row { padding: 12px 0; }

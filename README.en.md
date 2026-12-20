@@ -107,6 +107,10 @@ New cloud backups are disabled. Enter a valid 16-character key from the original
 
 ## License
 
+This [momijineko/RP-Hub fork](https://github.com/momijineko/RP-Hub) modifies [RP-Hub by STA1N156](https://github.com/STA1N156/RP-Hub) with independent sessions, alternate greetings, mobile packaging and optional Tavern Helper support. Third-party components retain their own licenses.
+
+Enhanced mode can install and update Tavern Helper directly from [JS-Slash-Runner](https://github.com/N0VI028/JS-Slash-Runner) on request. Updates must pass sandbox checks before activation. The previous version is retained for rollback, and an offline fallback is bundled. The light core and RP-Hub host ship with the app; no SillyTavern runtime is bundled. Tavern Helper and the StageDog utilities use PolyForm Noncommercial 1.0.0. See [third-party notices](./assets/tavern-helper/ENHANCED-NOTICES.txt) and [compatibility and permissions](./scripts/tavern-helper/README.md).
+
 This project follows:
 
 **[Creative Commons Attribution-NonCommercial 4.0 International (CC BY-NC 4.0)](https://creativecommons.org/licenses/by-nc/4.0/)**
