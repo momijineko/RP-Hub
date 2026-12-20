@@ -365,6 +365,127 @@ async function checkHelperShortcut() {
     assert.equal(await page.locator('.tavern-frame:not([hidden])').count(), 0);
     console.log('OK', width, 'helper shortcut on import, dismiss, reopen, settings, install, enable, decline and grant');
 }
+async function checkHelperReply() {
+    const content = [
+        '**抵达** <span style="color:teal">海边</span> `<b>示例</b>`',
+        '<details open><summary>行程</summary>',
+        '<table><tr><th>时间</th><td>清晨</td></tr></table>',
+        '</details>',
+        '```html', '<div style="border:1px dashed pink">**天气**：晴</div>', '```',
+        '`image###inline, example###`',
+        '~~~js', 'image###code, example###', '~~~',
+        '<UpdateVariable>image###hidden, example###</UpdateVariable>',
+        '<img src="https://example.org/untrusted.png"><div class="generated-image-card" data-image-tag="fake">正文</div>',
+        'image###sea, blue_sky###', '', '返程', '', 'image###road, "red & gold"###'
+    ].join('\n');
+    let prompt;
+    const reply = route => {
+        prompt = route.request().postDataJSON().messages;
+        return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' },
+            json: { choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] } });
+    };
+    const jobs = [];
+    const images = route => {
+        const request = route.request();
+        const headers = { 'Access-Control-Allow-Origin': '*' };
+        if (request.method() === 'POST') {
+            jobs.push(request.postDataJSON());
+            return route.fulfill({ headers, json: { id: `img${jobs.length}`, status: 'queued' } });
+        }
+        const path = new URL(request.url()).pathname;
+        if (path.endsWith('/content')) return route.fulfill({ headers, contentType: 'image/png',
+            body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64') });
+        return route.fulfill({ headers, json: { id: path.split('/').at(-1), status: 'done' } });
+    };
+    await page.route('**/v1/chat/completions', reply);
+    await page.route('**/api/jobs**', images);
+    await vm(() => {
+        v.settings.imageGenKey = 'test-only';
+        v.setAutoImageGen(true);
+        v.userInput = '下一站';
+        return v.sendMessage();
+    });
+    await wait(() => !v.isGenerating && v.tavernHelper.active && !v.tavernHelper.pending);
+    assert.ok(prompt.some(m => m.content.includes('<auto_image_gen>')));
+    const body = page.locator('[data-chat-index="4"] .message-content-wrapper > .markdown-body');
+    const cards = body.locator('.generated-image-card');
+    assert.equal(await cards.count(), 2);
+    assert.deepEqual(await body.locator('strong, span[style*="teal"], summary, th, td').allTextContents(),
+        ['抵达', '海边', '行程', '时间', '清晨', '天气']);
+    assert.equal(await body.locator('details[open], div[style*="dashed"]').count(), 2);
+    assert.deepEqual(await body.locator('code').allTextContents().then(a => a.map(t => t.trim())),
+        ['<b>示例</b>', 'image###inline, example###', 'image###code, example###']);
+    assert.equal(await body.locator('iframe, script, img[src*="example.org"]').count(), 0);
+    assert.ok(await body.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await wait(() => v.chatHistory.at(-1).generatedImages?.filter(img => img?.status === 'done').length === 2);
+    await wait(() => [...document.querySelectorAll('.generated-image-card img')].every(img => img.naturalWidth === 1));
+    assert.deepEqual(jobs.map(job => job.tag), ['sea, blue_sky', 'road, "red & gold"']);
+    assert.equal(await vm(() => v.chatHistory.at(-1).content), content);
+    assert.ok(await vm(() => !JSON.stringify(v.chatHistory).includes('test-only')));
+    await cards.first().getByRole('button', { name: '重新生成图片' }).click();
+    await wait(() => v.chatHistory.at(-1).generatedImages?.[0]?.id === 'img3');
+    assert.equal(await vm(() => v.chatHistory.at(-1).content), content.replace('sea, blue_sky', 'blue_sky, sea'));
+    assert.equal(jobs[2].nocache, '1');
+    await vm(() => {
+        v.isGenerating = true;
+        v.chatHistory.push({ id: crypto.randomUUID(), role: 'assistant', content: '<b>黄昏</b>\nimage###lake, sun' });
+    });
+    const stream = page.locator('[data-chat-index="5"] .markdown-body');
+    assert.equal(await stream.locator('b').innerText(), '黄昏');
+    assert.equal(await stream.locator('.generated-image-card').count(), 0);
+    await vm(() => { v.chatHistory.at(-1).content += 'set###'; });
+    await stream.locator('.generated-image-card').waitFor();
+    await vm(() => { v.chatHistory.at(-1).content += '\n\n**晚安**'; });
+    await wait(() => v.chatHistory.at(-1).generatedImages?.[0]?.status === 'done');
+    await vm(() => { v.isGenerating = false; });
+    await stream.locator('[data-image-job-state="done"]').waitFor();
+    assert.equal(await stream.locator('strong').innerText(), '晚安');
+    assert.deepEqual(jobs.slice(3).map(job => job.tag), ['lake, sunset']);
+    await vm(() => { v.setAutoImageGen(false); v.settings.imageGenKey = ''; });
+    await vm(() => v.editMessage(4));
+    await vm(() => v.cancelEditMessage(4));
+    await cards.nth(1).locator('img').waitFor();
+    assert.equal(await cards.first().getAttribute('data-image-job-id'), 'img3');
+    const saved = await vm(() => v.chatHistory[4].generatedImages[0]);
+    await vm(() => { v.chatHistory[4].generatedImages[0] = null; });
+    await body.locator('[data-image-job-id="img2"]').waitFor();
+    assert.equal(await cards.count(), 1);
+    assert.equal(jobs.length, 4);
+    // A mounted helper panel hides the first image. The second still owns slot 1.
+    const panelReply = '<PICK>image###first, panel###</PICK>\nimage###{{user}}, beach###';
+    await page.evaluate(content => {
+        v.chatHistory.push({ id: crypto.randomUUID(), role: 'assistant', content, generatedImages: [
+            { tag: 'first, panel', id: 'old1', status: 'done' },
+            { tag: 'Tester, beach', id: 'old2', status: 'done' }
+        ] });
+    }, panelReply);
+    await readyFrames(1);
+    const visible = page.locator('[data-chat-index="6"] .generated-image-card');
+    await wait(() => !document.querySelector('[data-chat-index="6"] [data-image-job-id="old1"]'));
+    assert.equal(await visible.count(), 1);
+    assert.equal(await visible.getAttribute('data-image-job-id'), 'old2');
+    const picture = await visible.boundingBox();
+    assert.ok(picture.width >= 160 && picture.width <= width, `Unexpected picture width: ${picture.width}`);
+    await page.evaluate(saved => {
+        v.chatHistory[4].generatedImages[0] = saved;
+        v.settings.imageGenKey = 'test-only';
+        v.setAutoImageGen(true);
+    }, saved);
+    const reroll = visible.getByRole('button', { name: '重新生成图片' });
+    await reroll.evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+    await reroll.click();
+    await wait(() => v.chatHistory.at(-1).generatedImages[1]?.id === 'img5');
+    assert.equal(await vm(() => v.chatHistory.at(-1).content), panelReply.replace('{{user}}, beach', 'beach, {{user}}'));
+    await vm(() => v.chatHistory.push({ id: crypto.randomUUID(), role: 'assistant',
+        content: '`<code>`\n\nimage###pier, dawn###' }));
+    await wait(() => v.chatHistory.at(-1).generatedImages?.[0]?.status === 'done');
+    assert.deepEqual(jobs.slice(4).map(job => job.tag), ['beach, Tester', 'pier, dawn']);
+    assert.doesNotMatch(await vm(() => v.renderMarkdown('极其', 'assistant')), /极其/);
+    await vm(() => { v.setAutoImageGen(false); v.settings.imageGenKey = ''; });
+    await page.unroute('**/v1/chat/completions', reply);
+    await page.unroute('**/api/jobs**', images);
+    console.log('OK', width, 'helper HTML, image prompts, jobs, reroll, saved images and protected text');
+}
 async function checkMarkdown() {
     const opening = '## 夜晚\n\n**你好**，*旅行者*。';
     const mixed = '**之前** `<b>`\n<div style="border:1px dashed pink"><b>便签</b><br>\n**明日见**</div>\n*之后*';
@@ -385,7 +506,9 @@ async function checkMarkdown() {
     await load({ name: 'Plain Markdown', first_mes: opening }, await vm(() => v.characters.length));
     await checkOpening();
     await load({ name: 'Helper Markdown', first_mes: opening, alternate_greetings: [mixed],
-        extensions: { tavern_helper: { scripts: [{ enabled: true, content: listener }] } }
+        extensions: { tavern_helper: { scripts: [{ enabled: true, content: listener }] },
+            regex_scripts: [{ placement: [2], findRegex: '<PICK>(.*?)</PICK>',
+                replaceString: '<body><div>$1</div><script>void 0</script></body>' }] }
     }, await vm(() => v.characters.length));
     await checkOpening();
     await page.getByLabel('选择初始开场白').first().selectOption('1');
@@ -426,6 +549,7 @@ async function checkMarkdown() {
         await bubble(2).evaluate(el => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
         await page.screenshot({ path: process.env.MARKDOWN_SCREEN, animations: 'disabled' });
     }
+    await checkHelperReply();
     page.off('request', record);
     assert.deepEqual(network, []);
     await vm(() => v.tavernHelper.uninstall());

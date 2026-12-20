@@ -2054,6 +2054,7 @@ const app = createApp({
             if (entry) entry.enabled = enabled;
         };
 
+        const imageCardTemplate = `<div class="generated-image-card is-generating" data-image-tag="$1" style="width:100%;height:auto;max-width:100%;box-sizing:border-box;padding:2px;border:1px solid rgba(255,255,255,.58);background:transparent;position:relative;border-radius:12px;overflow:hidden;display:flex;justify-content:center;align-items:center;box-shadow:0 4px 14px rgba(148,163,184,.06)"><img alt="" style="max-width:100%;height:100%;width:100%;display:block;object-fit:contain;border-radius:9px;transition:transform .3s ease"><div class="generated-image-progress" aria-live="polite"><svg class="generated-image-spinner" viewBox="0 0 50 50" aria-hidden="true"><circle class="generated-image-spinner-path" cx="25" cy="25" r="20" fill="none" stroke-width="2"></circle></svg><span class="generated-image-progress-label">等待生成</span><span class="generated-image-progress-track"><i class="generated-image-progress-bar"></i></span></div><button type="button" class="generated-image-reroll" title="重新生成图片" aria-label="重新生成图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg></button></div>`;
         const generatedImageTasks = new Map();
         let generatedImageObserver = null;
 
@@ -2165,7 +2166,8 @@ const app = createApp({
             const row = card.closest('[data-chat-index]');
             const message = chatHistory.value[row?.dataset.chatIndex];
             if (!message) return;
-            const index = [...row.querySelectorAll('.generated-image-card')].indexOf(card);
+            const index = helperTextMode.value && card.dataset.imageSourceIndex !== undefined
+                ? Number(card.dataset.imageSourceIndex) : [...row.querySelectorAll('.generated-image-card')].indexOf(card);
             const tag = rerollTag ?? card.dataset.imageTag;
             const saved = message.generatedImages?.[index];
             const reuse = !rerollTag && saved?.tag === tag;
@@ -2223,6 +2225,11 @@ const app = createApp({
             hydrateGeneratedImages(container);
         });
 
+        // Keep the original offsets for rerolls, even when helper state or examples precede a picture.
+        const helperImageMatches = text => cardUtils.findUnprotectedMatches(text.replace(
+            /```[\s\S]*?(?:```|$)|`[^`\r\n]*`|~~~[\s\S]*?(?:~~~|$)|<(updatevariable|initvar|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+            block => '\n'.repeat(block.length)), getImageTagRegex()).filter(match => match[1].trim());
+
         const handleGeneratedImageReroll = async (event, messageIndex) => {
             const button = event.target.closest('.generated-image-reroll');
             if (!button) return;
@@ -2238,9 +2245,11 @@ const app = createApp({
             const imageIndex = cards.indexOf(card);
             const message = chatHistory.value[messageIndex];
             const sourceText = String(message?.content || '');
-            const imageMatches = cardUtils.findUnprotectedMatches(sourceText, getImageTagRegex());
-            const imageMatch = imageMatches[imageIndex];
+            const imageMatches = helperTextMode.value ? helperImageMatches(sourceText)
+                : cardUtils.findUnprotectedMatches(sourceText, getImageTagRegex());
+            const imageMatch = imageMatches[helperTextMode.value ? Number(card.dataset.imageSourceIndex) : imageIndex];
             if (!message || imageIndex < 0 || !imageMatch) return;
+            if (helperTextMode.value && replaceUserNamePlaceholder(imageMatch[1]) !== card.dataset.imageTag) return;
             if (card.classList.contains('is-rerolling')) return;
 
             const tags = imageMatch[1].split(',').map(tag => tag.trim()).filter(Boolean);
@@ -2263,7 +2272,7 @@ const app = createApp({
             card.classList.add('is-rerolling');
             button.disabled = true;
 
-            const job = await loadGeneratedImageCard(card, newTag);
+            const job = await loadGeneratedImageCard(card, helperTextMode.value ? replaceUserNamePlaceholder(newTag) : newTag);
             if (job.status === 'done') {
                 if (chatHistory.value[messageIndex] !== message || message.content !== originalContent) {
                     finishLoading();
@@ -3408,7 +3417,7 @@ const app = createApp({
             renderMarkdown: renderMessageMarkdown
         } = createMessageRenderer({
             processRegex,
-            createStaticGreeting: cardUtils.createStaticGreeting,
+            cardUtils, imageCardTemplate, filterBlockedStyleText,
             replaceUserPlaceholder: replaceUserNamePlaceholder,
             createExecutableHtmlIframe,
             marked,
@@ -3423,16 +3432,20 @@ const app = createApp({
         const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, message = null) => {
             if (!helperTextMode.value || !allowHtml) return renderMessageMarkdown(text, role, skipRegex, allowHtml);
             if (role !== 'assistant') return renderMessageMarkdown(text, role, true, false);
-            const displayed = tavern.displayText(text, message);
-            const isOpening = message && message === chatHistory.value[0]
-                && (Number.isInteger(message.greetingIndex) || cardUtils.playableGreetings(currentCharacter.value).includes(message.content));
-            const replaced = replaceUserNamePlaceholder(displayed);
-            const filtered = skipRegex ? replaced : filterBlockedStyleText(replaced);
-            const visible = cardUtils.helperText(filtered, isOpening);
-            if (displayed !== text && !visible) return '';
-            if (visible && DOMPurify.isSupported) return renderHelperMarkdown(visible, !!isOpening);
+            const covered = tavern.coveredRanges(text, message);
+            const images = [];
+            if (DOMPurify.isSupported && !skipRegex && message && /image###/i.test(text)) {
+                const enabled = isAutoImageGenEnabled.value && regexScripts.value.find(isImageScript)?.enabled;
+                for (const [index, match] of helperImageMatches(text).entries()) {
+                    if (covered.some(({ start, end }) => match.index < end && match.index + match[0].length > start)) continue;
+                    const tag = replaceUserNamePlaceholder(match[1]);
+                    if (enabled || message.generatedImages?.[index]?.tag === tag) images.push({ index, match, tag });
+                }
+            }
+            const html = renderHelperMarkdown(text, images, covered, skipRegex);
+            if (html || covered.length) return html;
             const emptyText = tavern.ui.active ? '酒馆助手 · 交互界面' : undefined;
-            return cardUtils.renderHelperFallback(visible, emptyText);
+            return cardUtils.renderHelperFallback('', emptyText);
         };
 
         const messageUsesHtmlFrame = (msg) => {
@@ -3462,6 +3475,8 @@ const app = createApp({
                 msg.reasoning
                 || parseMessage(msg).cot
                 || (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0)
+                || (helperTextMode.value && msg.role === 'assistant' && /image###/i.test(msg.content)
+                    && (msg.generatedImages?.length || isAutoImageGenEnabled.value))
                 || messageUsesHtmlFrame(msg)
                 || messageHasUiTemplateBlocks(msg)
                 || messageHasPendingUiTemplate(msg)
@@ -6911,7 +6926,7 @@ const app = createApp({
             const imageGenRegexContent = {
                 name: imageGenRegexName,
                 regex: getImageTagRegex().toString(),
-                replacement: `<div class="generated-image-card is-generating" data-image-tag="$1" style="width:100%;height:auto;max-width:100%;box-sizing:border-box;padding:2px;border:1px solid rgba(255,255,255,.58);background:transparent;position:relative;border-radius:12px;overflow:hidden;display:flex;justify-content:center;align-items:center;box-shadow:0 4px 14px rgba(148,163,184,.06)"><img alt="" style="max-width:100%;height:100%;width:100%;display:block;object-fit:contain;border-radius:9px;transition:transform .3s ease"><div class="generated-image-progress" aria-live="polite"><svg class="generated-image-spinner" viewBox="0 0 50 50" aria-hidden="true"><circle class="generated-image-spinner-path" cx="25" cy="25" r="20" fill="none" stroke-width="2"></circle></svg><span class="generated-image-progress-label">等待生成</span><span class="generated-image-progress-track"><i class="generated-image-progress-bar"></i></span></div><button type="button" class="generated-image-reroll" title="重新生成图片" aria-label="重新生成图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg></button></div>`,
+                replacement: imageCardTemplate,
                 placement: [2],
                 markdownOnly: true,
                 promptOnly: false,

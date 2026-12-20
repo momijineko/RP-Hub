@@ -6,7 +6,7 @@
 
     const createMessageRenderer = ({
         processRegex, replaceUserPlaceholder, createExecutableHtmlIframe, marked, DOMPurify,
-        getMemoryCitationLabel, getMemoryCitationVersion, createStaticGreeting
+        getMemoryCitationLabel, getMemoryCitationVersion, cardUtils, imageCardTemplate, filterBlockedStyleText
     }) => {
         const renderedCache = createTextCache();
         const frameDetectionCache = createTextCache();
@@ -219,14 +219,62 @@
             return fragment;
         };
 
-        // Helper text is already filtered. Never reapply card regexes or create executable frames.
-        const renderHelperMarkdown = (text, isOpening) => {
+        // Only the host may supply a picture card. Never allow img, buttons or data attributes
+        // through the helper sanitizer, even on an authorized card.
+        const imageMarker = `\uE000I${window.RPHubUtils.generateUUID()}:`;
+        const imagePattern = new RegExp(`${imageMarker}(\\d+)\\uE001`, 'g');
+        const insertHelperImages = (container, images) => {
+            const template = document.createElement('template');
+            template.innerHTML = imageCardTemplate;
+            const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+            const nodes = [];
+            while (walker.nextNode()) {
+                const node = walker.currentNode;
+                if (node.data.includes(imageMarker)) nodes.push(node);
+            }
+            for (const node of nodes) {
+                const parent = node.parentElement;
+                if (parent.closest('pre, code, a')) {
+                    node.data = node.data.replace(imagePattern, (_, i) => images[i].match[0]);
+                    continue;
+                }
+                const fragment = document.createDocumentFragment();
+                let offset = 0;
+                for (const match of node.data.matchAll(imagePattern)) {
+                    const image = images[match[1]];
+                    const card = template.content.firstElementChild.cloneNode(true);
+                    card.dataset.imageTag = image.tag;
+                    card.dataset.imageSourceIndex = image.index;
+                    fragment.append(node.data.slice(offset, match.index), card);
+                    offset = match.index + match[0].length;
+                }
+                fragment.append(node.data.slice(offset));
+                if (parent.matches('p') && parent.childNodes.length === 1 && !node.data.replace(imagePattern, '').trim()) {
+                    parent.replaceWith(fragment);
+                } else node.replaceWith(fragment);
+            }
+        };
+
+        const renderHelperMarkdown = (text, images, covered, skipRegex) => {
+            // Both the panels and the image slots refer to the original, unfiltered message.
+            const edits = images.map(({ match }, i) => ({
+                start: match.index, end: match.index + match[0].length, value: imageMarker + i + '\uE001'
+            })).concat(covered).sort((a, b) => a.start - b.start);
+            let cursor = 0, visible = '';
+            for (const { start, end, value = '' } of edits) {
+                if (start >= cursor) visible += text.slice(cursor, start) + value;
+                cursor = Math.max(cursor, end);
+            }
+            text = replaceUserPlaceholder(visible + text.slice(cursor));
+            text = cardUtils.helperText(skipRegex ? text : filterBlockedStyleText(text), true);
+            if (!text) return '';
+            if (!DOMPurify.isSupported) return cardUtils.renderHelperFallback(text);
             const version = text.includes('[M') ? getMemoryCitationVersion() : '';
-            const key = `helper_${isOpening}_${version}_${text}`;
+            const key = `helper_${JSON.stringify(images.map(image => [image.index, image.tag]))}_${version}_${text}`;
             const cached = renderedCache.get(key);
             if (cached !== undefined) return cached;
-            // Keep tag examples inside code literal when a greeting also contains a styled note.
-            const note = isOpening && createStaticGreeting(text.replace(
+            // Keep tag examples inside code literal when a reply also contains a styled note.
+            const note = cardUtils.createStaticGreeting(text.replace(
                 /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\r\n]*`/g, markdownOnlyRenderer.html));
             const container = document.createElement('div');
             if (note) {
@@ -234,7 +282,9 @@
                 const walker = document.createTreeWalker(note, NodeFilter.SHOW_TEXT);
                 const nodes = [];
                 while (walker.nextNode()) {
-                    if (walker.currentNode.data.trim()) nodes.push(walker.currentNode);
+                    if (walker.currentNode.data.trim() && !walker.currentNode.parentElement.closest('pre, code')) {
+                        nodes.push(walker.currentNode);
+                    }
                 }
                 const isBlock = el => !el || BLOCK_TAG_PATTERN.test(el.tagName);
                 for (const node of nodes) {
@@ -246,6 +296,7 @@
             } else {
                 container.append(helperMarkdownFragment(text));
             }
+            if (images.length) insertHelperImages(container, images);
             return renderedCache.remember(key, decorateHtml(container.innerHTML, 'assistant'));
         };
 

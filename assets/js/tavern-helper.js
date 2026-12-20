@@ -877,12 +877,11 @@
             }
         }
 
-        function displayText(text, message) {
-            if (!active.value || !message || message !== history.value.at(-1) || !covered.value.length) return text;
-            for (const panel of selected) {
-                if (covered.value.includes(panel.label)) text = text.replace(panel.matched, '');
-            }
-            return text;
+        function coveredRanges(text, message) {
+            if (!active.value || !message || message !== history.value.at(-1) || !covered.value.length) return [];
+            return selected.filter(panel => covered.value.includes(panel.label)
+                && panel.matched && text.startsWith(panel.matched, panel.index))
+                .map(panel => ({ start: panel.index, end: panel.index + panel.matched.length }));
         }
 
         async function start() {
@@ -1084,6 +1083,6 @@
             removeGrant: uuid => operation(() => revoke(uuid)),
             downloadPanel: url => changePanels([url]), removePanel: url => changePanels([url], true)
         });
-        return { ui, mount, revoke, expand, worldbook, displayText, confirmDraft, invalidate, prepare, finished, inject: bridge.inject };
+        return { ui, mount, revoke, expand, worldbook, coveredRanges, confirmDraft, invalidate, prepare, finished, inject: bridge.inject };
     };
 })();
