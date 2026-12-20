@@ -10,15 +10,12 @@ concurrency:
   group: verify-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
-  codex-review:
+  verify:
+    name: ${{ github.event.pull_request.draft && 'draft-awaiting-review' || 'codex-review' }}
+    if: github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - name: Require review-ready PR
-        if: github.event.pull_request.draft
-        run: |
-          echo 'Draft: mark ready to start review. This check must not count as skipped.'
-          exit 1
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
