@@ -23,6 +23,7 @@
         (function (stamp) {
             document.write('<script src="assets/js/tailwind-theme.js?v=' + stamp + '"><\/script>'
                 + '<link rel="stylesheet" href="assets/css/theme.css?v=' + stamp + '">'
+                + '<link rel="stylesheet" href="assets/css/greetings.css?v=' + stamp + '">'
                 + '<link rel="stylesheet" href="assets/css/styles.css?v=' + stamp + '">');
         })(Date.now());
     </script>
@@ -315,6 +316,8 @@
                                 <!-- Message Bubble -->
                                 <div class="group relative min-w-0 max-w-full"
                                     :class="{'w-full': messageUsesWideLayout(msg) || msg.isEditing_Message, 'message-edit-group': msg.isEditing_Message}">
+                                    <greeting-switcher v-if="index === 0 && greetingChoice && msg.content.length > 400"
+                                        v-bind="greetingChoice" @step="switchGreeting"></greeting-switcher>
                                     <div @click="handleGeneratedImageReroll($event, index)"
                                         :class="['msg-bubble-glass p-0 text-sm md:text-base leading-relaxed overflow-hidden',
                                         msg.shouldAnimate && !(msg.role === 'assistant' && msg.reasoning) ? (msg.role === 'system' ? 'animate-bubble-swap' : 'animate-message-in') : '',
@@ -509,7 +512,7 @@
                                                 <template v-else>
                                                     <div class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role)">
+                                                        v-html="renderMarkdown(processMainContent(parseCot(msg.content).main, false).text, msg.role, false, true, msg)">
                                                     </div>
                                                 </template>
                                             </template>
@@ -530,6 +533,8 @@
                                                 role="alert">{{ msg.responseError }}</div>
                                         </div>
                                     </div>
+                                    <greeting-switcher v-if="index === 0 && greetingChoice"
+                                        v-bind="greetingChoice" @step="switchGreeting"></greeting-switcher>
                                     <div v-if="msg.role === 'assistant' && (replyAssist.hasOptions(msg) || replyAssist.error(msg))
                                         && !msg.isEditing_Message && !msg.responseError
                                         && !(index === chatHistory.length - 1 && isConversationBusy)
@@ -635,6 +640,12 @@
                     </div>
                     </template>
                     </template>
+
+                    <div ref="tavernMount" class="tavern-mount" @click.stop></div>
+                    <div v-if="tavernHelper.awaitingSend" class="flex flex-wrap items-center justify-center gap-2 text-sm" role="status">
+                        <span>面板草稿待确认发送</span>
+                        <button type="button" class="settings-action" @click="tavernHelper.cancelRequest()">取消请求</button>
+                    </div>
 
                     <!-- Typing Indicator -->
                     <div v-if="isGenerating && !isReceiving && !isThinking && !hasActiveToolInlineWork"
@@ -927,7 +938,7 @@
                                     <span>{{ replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复' }}</span>
                                 </button>
                                 <button v-if="!isConversationBusy" @click="sendMessage"
-                                    :disabled="(!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
+                                    :disabled="switchingConversation || (!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
                                     class="island-send" title="发送">
                                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19V5m-6 6 6-6 6 6"></path>
@@ -1090,7 +1101,8 @@
                     :visible="currentView === 'characters' && useCharacterDeck"
                     :items="filteredCharacters" :active-id="currentCharacter?.uuid" :loading-index="switchingCharacterIndex"
                     :world-info-count="getCharacterWICount" :regex-count="getCharacterRegexCount"
-                    @select="selectCharacter" @sessions="openStorySessionManager" @edit="editCharacter" @export-card="openCharacterExportModal"
+                    @select="selectCharacter" @sessions="openStorySessionManager" @new-session="quickNewSession"
+                    @edit="editCharacter" @export-card="openCharacterExportModal"
                     @toggle-favorite="toggleCharacterFavorite" @delete-card="deleteCharacter">
                 </character-deck>
 
@@ -1110,6 +1122,7 @@
                         @select="isBatchDeleteMode ? toggleCharacterSelection(char.originalIndex) : selectCharacter(char.originalIndex)"
                         @edit="editCharacter(char.originalIndex)"
                         @sessions="openStorySessionManager(char.originalIndex)"
+                        @new-session="quickNewSession(char.originalIndex)"
                         @export-card="openCharacterExportModal(char.originalIndex)"
                         @toggle-favorite="toggleCharacterFavorite(char.originalIndex)"
                         @delete-card="deleteCharacter(char.originalIndex)">
@@ -1679,6 +1692,157 @@
                             </div>
                         </div>
                     </div>
+
+                    <section class="settings-card" id="tavern-helper-settings">
+                        <div class="settings-card__header">
+                            <div class="settings-card__title">
+                                <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
+                                酒馆助手
+                                <small class="text-xs text-gray-500">核心版 {{ tavernHelper.version }}</small>
+                            </div>
+                            <button class="settings-action" type="button" :disabled="tavernHelper.busy"
+                                @click="tavernHelper.installed ? tavernHelper.uninstall() : tavernHelper.install()">
+                                {{ tavernHelper.installed ? '卸载' : '安装酒馆助手' }}
+                            </button>
+                        </div>
+                        <div class="settings-card__body space-y-3">
+                            <div class="flex flex-wrap items-center justify-between gap-2 text-sm">
+                                <span role="status">{{ tavernHelper.status }}</span>
+                                <a class="text-xs text-gray-500 underline" href="assets/tavern-helper/NOTICES.txt" target="_blank" rel="noopener">来源与许可</a>
+                            </div>
+                            <div v-if="tavernHelper.installed" class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                <label class="settings-toggle-row">
+                                    <span class="text-sm font-medium">全局启用</span>
+                                    <div class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" aria-label="全局启用酒馆助手" class="settings-toggle-input sr-only"
+                                            :checked="tavernHelper.enabled" :disabled="tavernHelper.busy" @change="tavernHelper.toggle()">
+                                        <div class="settings-toggle"></div>
+                                    </div>
+                                </label>
+                                <label v-if="tavernHelper.available" class="settings-toggle-row min-w-0">
+                                    <span class="text-sm font-medium min-w-0">授权当前角色卡
+                                        <small class="block text-xs text-gray-500 truncate">{{ currentCharacter?.name }}</small>
+                                    </span>
+                                    <div class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" aria-label="授权当前角色卡" class="settings-toggle-input sr-only"
+                                            :checked="tavernHelper.authorized" :disabled="tavernHelper.busy || (!tavernHelper.authorized && (!tavernHelper.enabled || tavernHelper.mode === 'native' || (tavernHelper.mode === 'enhanced' && !tavernHelper.pack.enabled)))"
+                                            @change="$event.target.checked = tavernHelper.authorized; tavernHelper.authorize()">
+                                        <div class="settings-toggle"></div>
+                                    </div>
+                                </label>
+                                <div v-if="tavernHelper.enabled && tavernHelper.available" class="md:col-span-2 min-w-0">
+                                    <div class="flex flex-wrap items-center justify-between gap-1 text-sm mb-2">
+                                        当前卡运行模式
+                                        <small class="text-xs text-gray-500">{{ tavernHelper.recommended }}</small>
+                                    </div>
+                                    <div class="tavern-modes" role="group" aria-label="当前卡运行模式">
+                                        <button v-for="(title, key) in {native:'原生', light:'轻量兼容', enhanced:'增强兼容'}"
+                                            type="button" :key="key" :aria-pressed="tavernHelper.mode === key"
+                                            :disabled="tavernHelper.busy || isGenerating || (key === 'enhanced' && !tavernHelper.pack.enabled)"
+                                            @click="tavernHelper.chooseMode(key)">{{ title }}</button>
+                                    </div>
+                                    <button v-if="tavernHelper.authorized && tavernHelper.mode === 'enhanced' && tavernHelper.pack.enabled && !tavernHelper.enhanced"
+                                        type="button" class="settings-action mt-2" :disabled="tavernHelper.busy || isGenerating"
+                                        @click="tavernHelper.chooseMode('enhanced')">重新授权增强包</button>
+                                </div>
+                                <label v-if="tavernHelper.enabled && tavernHelper.authorized && tavernHelper.mode === 'light'" class="settings-toggle-row min-w-0">
+                                    <span class="text-sm font-medium">SillyTavern 兼容层
+                                        <small class="block text-xs text-gray-500">当前卡 · 预设与身份读取、会话世界书、提示词注入</small>
+                                    </span>
+                                    <div class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" aria-label="SillyTavern 兼容层" class="settings-toggle-input sr-only"
+                                            :checked="tavernHelper.compat" :disabled="tavernHelper.busy || isGenerating"
+                                            @change="$event.target.checked = tavernHelper.compat; tavernHelper.toggleCompat()">
+                                        <div class="settings-toggle"></div>
+                                    </div>
+                                </label>
+                                <button v-if="tavernHelper.compat && tavernHelper.modifiedBook" class="settings-action"
+                                    type="button" :disabled="tavernHelper.busy || isGenerating" @click="tavernHelper.resetBook()">
+                                    当前会话恢复原卡世界书
+                                </button>
+                                <button v-if="tavernHelper.enabled && tavernHelper.authorized && tavernHelper.hasPanels"
+                                    class="settings-action md:col-span-2" type="button" :disabled="tavernHelper.busy || tavernHelper.pending" @click="tavernHelper.toggleRemote()">
+                                    {{ tavernHelper.remote ? '移除外部面板' : '下载并授权外部面板' }}
+                                </button>
+                                <button v-if="tavernHelper.enabled && tavernHelper.authorized && tavernHelper.missing.length"
+                                    class="settings-action md:col-span-2" type="button" :disabled="tavernHelper.busy || tavernHelper.pending" @click="tavernHelper.toggleRemote(true)">
+                                    重试下载缺失面板（{{ tavernHelper.missing.length }}）
+                                </button>
+                            </div>
+                            <div class="tavern-list" id="tavern-package">
+                                <label class="settings-toggle-row min-w-0">
+                                    <span class="tavern-item font-medium">增强兼容环境
+                                        <small v-if="tavernHelper.pack.current">{{ tavernHelper.pack.current.version }} · SillyTavern {{ tavernHelper.pack.current.tavern }} · 助手 {{ tavernHelper.pack.current.helper }}</small>
+                                        <small v-else>未安装 · {{ (tavernHelper.pack.latest.size / 1000000).toFixed(2) }} MB</small>
+                                    </span>
+                                    <div class="relative inline-flex flex-none items-center">
+                                        <input type="checkbox" aria-label="启用增强兼容环境" class="settings-toggle-input sr-only"
+                                            :checked="tavernHelper.pack.enabled" :disabled="!tavernHelper.pack.current || tavernHelper.busy || isGenerating"
+                                            @change="tavernHelper.pack.toggle()">
+                                        <div class="settings-toggle"></div>
+                                    </div>
+                                </label>
+                                <fieldset class="flex flex-wrap gap-2 min-w-0" :disabled="tavernHelper.busy || isGenerating">
+                                    <button v-if="!tavernHelper.pack.current || tavernHelper.pack.update" class="settings-action"
+                                        type="button" @click="tavernHelper.pack.install()">{{ tavernHelper.pack.update ? '更新至 ' + tavernHelper.pack.latest.version : '下载安装增强包' }}</button>
+                                    <button type="button" class="settings-action" @click="$refs.tavernFile.click()">本地导入</button>
+                                    <input ref="tavernFile" type="file" hidden accept=".rptavern,application/gzip,application/octet-stream"
+                                        @change="if ($event.target.files[0]) tavernHelper.pack.install($event.target.files[0]); $event.target.value = ''">
+                                    <button type="button" class="settings-action" @click="tavernHelper.pack.check()">检查更新</button>
+                                    <button v-if="tavernHelper.pack.current" type="button" class="settings-action" @click="tavernHelper.pack.notices()">增强包许可</button>
+                                    <button v-if="tavernHelper.pack.current" type="button" class="settings-action" @click="tavernHelper.pack.uninstall()">卸载增强包</button>
+                                </fieldset>
+                                <small v-if="tavernHelper.pack.progress || tavernHelper.pack.error" role="status" class="block mt-2 break-words">
+                                    {{ tavernHelper.pack.progress || tavernHelper.pack.error }}
+                                </small>
+                            </div>
+                            <details v-if="tavernHelper.installed && tavernHelper.extensions.length" class="tavern-list" id="tavern-extensions">
+                                <summary>当前卡扩展（{{ tavernHelper.extensions.length }}）</summary>
+                                <div v-for="item in tavernHelper.extensions" :key="item.key" class="tavern-row" :data-extension="item.key">
+                                    <div class="tavern-item">
+                                        <span>{{ item.name }}</span>
+                                        <small :title="item.url">{{ item.source }} · {{ item.status }}</small>
+                                    </div>
+                                    <template v-if="item.url && tavernHelper.authorized && tavernHelper.enabled && (!item.module || tavernHelper.enhanced)">
+                                        <button type="button" class="tavern-tool" :disabled="tavernHelper.busy || tavernHelper.pending"
+                                            :title="(item.downloaded ? '重新下载' : '下载并授权') + (item.module ? '脚本' : '面板')"
+                                            :aria-label="(item.downloaded ? '重新下载 ' : '下载并授权 ') + item.name"
+                                            @click="tavernHelper.downloadPanel(item.url)">
+                                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-import"></use></svg>
+                                        </button>
+                                        <button v-if="item.downloaded" type="button" class="tavern-tool" :disabled="tavernHelper.busy || tavernHelper.pending"
+                                            :title="item.module ? '清除脚本缓存' : '清除面板缓存'" :aria-label="'清除缓存 ' + item.name" @click="tavernHelper.removePanel(item.url)">
+                                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-delete"></use></svg>
+                                        </button>
+                                    </template>
+                                    <label class="relative inline-flex items-center cursor-pointer">
+                                        <input type="checkbox" class="settings-toggle-input sr-only" :aria-label="'启用 ' + item.name"
+                                            :checked="item.on" :disabled="tavernHelper.busy || !tavernHelper.enabled || !tavernHelper.available"
+                                            @change="$event.target.checked = item.on; tavernHelper.toggleExtension(item.key)">
+                                        <span class="settings-toggle settings-toggle--compact"></span>
+                                    </label>
+                                </div>
+                            </details>
+                            <details v-if="tavernHelper.authorizedCards.length" class="tavern-list" id="tavern-authorizations">
+                                <summary>本机授权记录（{{ tavernHelper.authorizedCards.length }}）</summary>
+                                <div v-for="entry in tavernHelper.authorizedCards" :key="entry.uuid" class="tavern-row">
+                                    <div class="tavern-item">
+                                        <span>{{ entry.name }}</span>
+                                        <small>{{ entry.current ? (tavernHelper.authorized ? '当前卡' : '当前卡 · 授权已失效') : '角色卡' }}{{ entry.remote ? ' · 外部面板' : '' }}{{ entry.mode === 'enhanced' ? ' · 增强兼容' : entry.mode === 'native' ? ' · 原生' : entry.compat ? ' · 兼容层' : '' }}</small>
+                                    </div>
+                                    <button type="button" class="settings-action" :disabled="tavernHelper.busy"
+                                        :aria-label="'撤销授权 ' + entry.name" @click="tavernHelper.removeGrant(entry.uuid)">撤销授权</button>
+                                </div>
+                            </details>
+                            <details v-if="tavernHelper.diagnostics.length" class="tavern-list">
+                                <summary class="cursor-pointer">兼容性诊断（{{ tavernHelper.diagnostics.length }}）</summary>
+                                <ul class="my-2 space-y-1 break-words">
+                                    <li v-for="item in tavernHelper.diagnostics" :key="item">{{ item }}</li>
+                                </ul>
+                                <button type="button" class="settings-action" :disabled="tavernHelper.busy" @click="tavernHelper.restart()">重新加载助手</button>
+                            </details>
+                        </div>
+                    </section>
 
                     <!-- Advanced Settings -->
                     <div class="settings-card">
@@ -2612,10 +2776,12 @@
 
     </div>
 
+    <script src="assets/tavern-helper/manifest.js"></script>
+    <script src="assets/tavern-helper/enhanced.js"></script>
     <script>
         (function (stamp) {
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'ui-components', 'anko', 'reply-assist', 'app'].forEach(name => {
+                'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist', 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

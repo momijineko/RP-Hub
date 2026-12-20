@@ -458,15 +458,6 @@ window.RPHubUtils = {
         return chunks;
     };
 
-    const findPngCharacterPayload = (chunks) => {
-        if (chunks.chara) return chunks.chara;
-        if (chunks.ccv3) return chunks.ccv3;
-        return Object.values(chunks).find((value) => {
-            const text = String(value || '').trim();
-            return text.length > 50 && (text.startsWith('{') || text.startsWith('ey'));
-        }) || '';
-    };
-
     const parseCharacterPayload = (payload) => {
         try {
             return JSON.parse(decodeBase64Utf8(payload));
@@ -475,17 +466,53 @@ window.RPHubUtils = {
         }
     };
 
+    const hasCharacterFields = (data) => {
+        const card = data?.data ?? data;
+        return card && typeof card === 'object' && ['name', 'char_name', 'first_mes', 'first_message', 'alternate_greetings']
+            .some(key => Object.hasOwn(card, key));
+    };
+
     const parsePngCharacterData = (buffer) => {
         const chunks = readPngChunks(buffer);
-        const payload = findPngCharacterPayload(chunks);
-        if (!payload) {
-            const error = new Error('No character data found in PNG');
-            error.chunks = chunks;
-            throw error;
+        const candidates = [chunks.ccv3, chunks.chara].filter(Boolean);
+        if (!candidates.length) {
+            candidates.push(...Object.values(chunks).filter(value => /^\s*(?:\{|ey)/.test(value) && value.length > 50));
         }
-        return {
-            data: parseCharacterPayload(payload)
-        };
+        for (const payload of candidates) {
+            try {
+                const data = parseCharacterPayload(payload);
+                if (hasCharacterFields(data)) return { data };
+            } catch (_) {
+                // A broken V3 chunk must not hide the legacy copy.
+            }
+        }
+        const error = new Error('PNG 中未找到有效的角色卡数据');
+        error.chunks = chunks;
+        throw error;
+    };
+
+    const readCharacterCardFile = async (file) => {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        // A renamed PNG keeps its card chunks; a re-encoded JPEG does not.
+        if ([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every((byte, i) => bytes[i] === byte)) {
+            const { data } = parsePngCharacterData(bytes);
+            const avatarUrl = await blobToDataUrl(file.slice(0, file.size, 'image/png'));
+            return { data, avatarUrl };
+        }
+        if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+            throw new Error('JPG 无角色数据，请用原 PNG/JSON');
+        }
+
+        const text = decodeUtf8(bytes).trimStart();
+        if (!text.startsWith('{')) throw new Error('请选择 PNG 或 JSON 角色卡原件');
+        let data;
+        try {
+            data = JSON.parse(text);
+        } catch (_) {
+            throw new Error('角色卡 JSON 格式错误');
+        }
+        if (!hasCharacterFields(data)) throw new Error('JSON 中未找到角色卡数据');
+        return { data, avatarUrl: null };
     };
 
     const mapExportItems = (items, mapper) => (
@@ -565,6 +592,19 @@ window.RPHubUtils = {
         return normalizeRegexScript(normalized, options);
     };
 
+    const tavernWorldInfoFields = (entry) => {
+        const uid = entry.uid ?? entry.id;
+        const tavernRole = entry.tavernRole ?? entry.role;
+        const secondaryKeys = entry.secondaryKeys ?? entry.secondary_keys ?? entry.keysecondary;
+        const hasLogic = [0, 1, 2, 3].includes(entry.selectiveLogic);
+        return {
+            ...(Number.isInteger(uid) && uid >= 0 && uid < 1000000 ? { uid } : {}),
+            ...([0, 1, 2].includes(tavernRole) ? { tavernRole } : {}),
+            ...(Array.isArray(secondaryKeys) ? { secondaryKeys: secondaryKeys.map(String) } : {}),
+            ...(hasLogic || secondaryKeys?.length ? { selectiveLogic: hasLogic ? entry.selectiveLogic : 0 } : {})
+        };
+    };
+
     const normalizeWorldInfoEntry = (entry = {}, options) => {
         const mergedEntry = { ...entry };
         Object.entries(entry.extensions || {}).forEach(([key, value]) => {
@@ -617,6 +657,7 @@ window.RPHubUtils = {
 
         const comment = getValue(['comment'], '');
         return {
+            ...tavernWorldInfoFields(mergedEntry),
             comment,
             content: getValue(['content'], ''),
             enabled: normalizeBoolean(getValue(['enabled'], true), true)
@@ -665,6 +706,112 @@ window.RPHubUtils = {
         return parts.map(key => key.trim()).filter(Boolean);
     };
 
+    const greetingFields = (card = {}) => {
+        const first = card.first_mes ?? card.first_message;
+        return {
+            first_mes: typeof first === 'string' ? first : '',
+            alternate_greetings: Array.isArray(card.alternate_greetings)
+                ? card.alternate_greetings.filter(text => typeof text === 'string') : []
+        };
+    };
+
+    const playableGreetings = (card) => {
+        const { first_mes, alternate_greetings } = greetingFields(card);
+        return [first_mes, ...alternate_greetings].filter(text => text.trim());
+    };
+
+    const dialogueFields = card => Object.fromEntries(
+        ['mes_example', 'system_prompt', 'post_history_instructions']
+            .filter(key => typeof card[key] === 'string').map(key => [key, card[key]])
+    );
+
+    const thirdPartyExtensions = (rawData = {}) => {
+        // External settings are inert. RP-Hub writes the edited native fields on export.
+        const extensions = {};
+        for (const source of [rawData.extensions, rawData.data?.extensions]) {
+            if (!source || typeof source !== 'object' || Array.isArray(source)) continue;
+            for (const [key, value] of Object.entries(source)) {
+                if (['__proto__', 'regex_scripts', 'rp_hub_watermark', 'rp_hub_ui_templates', 'ui_templates'].includes(key)) continue;
+                extensions[key] = value;
+            }
+        }
+        return cloneJsonValue(extensions, {});
+    };
+
+    const hasHelperScripts = (card) => {
+        const helper = card?.extensions?.tavern_helper;
+        const scripts = Array.isArray(helper) ? helper : helper?.scripts;
+        if (Array.isArray(scripts) && scripts.some(script => script && script.enabled !== false
+            && (script.content || script.scripts?.length))) return true;
+        if (!card) return false;
+        const usesHelper = source => typeof source === 'string' && /<script\b/i.test(source)
+            && /\b(?:TavernHelper\s*\.|SillyTavern\s*\.\s*getContext\s*\(|(?:getChatMessages|setChatMessage|setChatMessages|createChatMessages|getWorldbook|triggerSlash|injectPrompts)\s*\()/.test(source);
+        return playableGreetings(card).some(usesHelper) || (Array.isArray(card.regexScripts)
+            && card.regexScripts.some(rule => rule && rule.enabled !== false && !rule.disabled && !rule.promptOnly
+                && rule.placement?.includes(2) && usesHelper(rule.replacement ?? rule.replaceString)));
+    };
+
+    const isStaticGreetingBlock = html => !/<(?:script|form|button|input|select|textarea|iframe)\b|\son\w+\s*=/i.test(html);
+    const greetingHtmlFences = () => /(```|~~~)(?:(?:html|xml)\s*(?=<[a-z!])|\s*(?=<(?:!doctype|html|head|body|script|style|div|span|p|b|strong|em|br|font|form|button|input|select|textarea|iframe|section|main|article)\b))([\s\S]*?)(\1|$)/gi;
+    const greetingBody = html => html.replace(/<head\b[^>]*>[\s\S]*?<\/head\s*>|<!doctype[^>]*>|<\/?(?:html|body)\b[^>]*>/gi, '');
+
+    // Display only: do not rewrite the message used by prompts, the editor or exports.
+    const helperText = (text, preserveFormatting = false) => greetingBody(String(text ?? '')
+        .replace(greetingHtmlFences(),
+            (_, fence, html, close) => preserveFormatting && close && isStaticGreetingBlock(html) ? html : ''))
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/<(script|style|updatevariable|initvar)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '')
+        .replace(/<(button|textarea|iframe)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '')
+        .replace(/<\/?(?:form|button|input|textarea|select|output|label|iframe)\b[^>]*>/gi, '')
+        .replace(/<\/?(?:main|article|section)\b[^>]*>/gi, '\n')
+        .replace(/<StatusPlaceHolderImpl\s*\/>|^[ \t]*【【】】[ \t]*$/gim, '')
+        .replace(/<\/?(?:content|(?:\w+_)?story|(?:\w+_)?option(?:_\d+)?)>/gi, '\n')
+        .replace(/^[ \t]*<\/([\w-]+)>[ \t]*$/gm, (match, tag) =>
+            preserveFormatting && /^(?:div|span|p|b|strong|em|font)$/i.test(tag) ? match : '')
+        .replace(/(?:\r?\n[ \t]*){3,}/g, '\n\n')
+        .trim();
+
+    const renderHelperFallback = (text, emptyText = '此交互界面需要酒馆助手') => {
+        const block = document.createElement('div');
+        block.style.whiteSpace = 'pre-wrap';
+        block.style.overflowWrap = 'anywhere';
+        block.textContent = helperText(text) || emptyText;
+        return block.outerHTML;
+    };
+
+    const renderStaticGreeting = (text, emptyText) => {
+        const opening = helperText(text, true);
+        if (!/<(?:div|span|p|b|strong|em|br|font)\b/i.test(opening) || !window.DOMPurify?.isSupported) {
+            return renderHelperFallback(opening, emptyText);
+        }
+        const wrapper = document.createElement('div');
+        wrapper.className = 'helper-static-html';
+        const fragment = window.DOMPurify.sanitize(opening, {
+            ALLOWED_TAGS: ['div', 'span', 'p', 'b', 'strong', 'em', 'br', 'font'],
+            ALLOWED_ATTR: ['style', 'size', 'color'],
+            ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true
+        });
+        // Read shorthands through CSSOM and rebuild only the static formatting properties.
+        for (const element of fragment.querySelectorAll('[style]')) {
+            const source = element.style;
+            const allowed = document.createElement('span').style;
+            for (const property of ['background-color', 'border', 'border-radius', 'box-shadow', 'color',
+                'font-family', 'font-size', 'font-weight', 'line-height', 'margin', 'margin-bottom', 'margin-top',
+                'padding', 'text-align', 'width']) {
+                const value = source.getPropertyValue(property);
+                if (value && !/url\s*\(|var\s*\(|attr\s*\(|(?:^|\s)-\d/i.test(value)) allowed.setProperty(property, value);
+            }
+            element.style.cssText = allowed.cssText;
+        }
+        wrapper.append(fragment);
+        return wrapper.outerHTML;
+    };
+
+    const greetingLabel = (text) => {
+        const preview = helperText(text, true).replace(/<[^>\n]+>/g, '').trim().replace(/\s+/g, ' ');
+        return preview.slice(0, 24) || (text.trim() ? '交互界面' : '');
+    };
+
     const parseImportedCharacterCard = (rawData = {}) => {
         const source = rawData && typeof rawData === 'object' ? rawData : {};
         const character = source.data && typeof source.data === 'object' ? source.data : source;
@@ -694,8 +841,10 @@ window.RPHubUtils = {
             name: character.name || character.char_name || 'Unknown',
             description: character.description || character.char_persona || '',
             personality: character.personality || '',
-            first_mes: character.first_mes || '',
+            ...greetingFields(character),
+            ...dialogueFields(character),
             creator_notes: character.creator_notes || character.creatorcomment || character.creator_comment || '',
+            extensions: thirdPartyExtensions(source),
             regexScripts: Array.isArray(regexScripts) ? regexScripts : [],
             uiTemplates: Array.isArray(uiTemplates) ? uiTemplates : [],
             worldInfoEntries
@@ -703,6 +852,10 @@ window.RPHubUtils = {
     };
 
     const toWorldInfoExportEntry = (entry = {}) => ({
+        ...(Number.isInteger(entry.uid) ? { uid: entry.uid, id: entry.uid } : {}),
+        ...(entry.tavernRole !== undefined ? { role: entry.tavernRole } : {}),
+        ...(Array.isArray(entry.secondaryKeys) ? { secondary_keys: entry.secondaryKeys } : {}),
+        ...(entry.selectiveLogic !== undefined ? { selectiveLogic: entry.selectiveLogic } : {}),
         comment: entry.comment || entry.name || '',
         content: entry.content || '',
         enabled: toBoolean(entry.enabled, true),
@@ -782,10 +935,12 @@ window.RPHubUtils = {
             name: character.name,
             description: character.description,
             personality: character.personality,
-            first_mes: character.first_mes,
+            ...greetingFields(character),
+            ...dialogueFields(character),
             creator_notes: character.creator_notes || 'Exported from RolePlay Hub',
             ...(includeUiTemplates ? { uiTemplates } : {}),
             extensions: {
+                ...thirdPartyExtensions(character),
                 rp_hub_watermark: 'rp-hub',
                 regex_scripts: regexScripts,
                 ...(includeUiTemplates ? { rp_hub_ui_templates: uiTemplates } : {})
@@ -929,6 +1084,18 @@ window.RPHubUtils = {
         findUnprotectedMatches,
         isNativeReasoningPart,
         getImageStyleArtists,
+        dialogueFields,
+        greetingFields,
+        greetingHtmlFences,
+        greetingLabel,
+        hasHelperScripts,
+        helperText,
+        isStaticGreetingBlock,
+        renderHelperFallback,
+        renderStaticGreeting,
+        playableGreetings,
+        tavernWorldInfoFields,
+        thirdPartyExtensions,
         imageUrlToPngBytes,
         injectPngTextChunk,
         normalizeImportedRegexScript,
@@ -938,6 +1105,7 @@ window.RPHubUtils = {
         parseImportedCharacterCard,
         parseWorldInfoKeysText,
         parsePngCharacterData,
+        readCharacterCardFile,
         toBoolean,
         toNumber,
         toRegexExportEntry,

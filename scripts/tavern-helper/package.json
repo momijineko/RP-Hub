@@ -1,0 +1,36 @@
+{
+  "name": "rp-hub-tavern-helper-build",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "build:enhanced": "node enhanced/build.mjs --smoke",
+    "deliver": "node enhanced/deliver.mjs",
+    "verify:delivery": "node enhanced/verify-delivery.mjs",
+    "test:enhanced": "node --input-type=module -e \"process.env.ENHANCED_ONLY='1'; await import('./check.mjs')\"",
+    "test": "node --test templates.test.mjs compat.test.mjs && node check.mjs"
+  },
+  "devDependencies": {
+    "acorn": "8.15.0",
+    "playwright-core": "1.57.0"
+  },
+  "dependencies": {
+    "@popperjs/core": "2.11.8",
+    "compare-versions": "6.1.1",
+    "ejs": "3.1.10",
+    "esbuild": "0.25.12",
+    "eventemitter3": "5.0.1",
+    "fflate": "0.8.2",
+    "is-promise": "4.0.0",
+    "jquery": "3.7.1",
+    "json5": "2.2.3",
+    "jsonrepair": "3.13.1",
+    "klona": "2.0.6",
+    "lodash": "4.17.23",
+    "mathjs": "12.4.3",
+    "pinia": "3.0.4",
+    "vue": "3.5.47",
+    "yaml": "2.8.3",
+    "zod": "4.3.6"
+  }
+}

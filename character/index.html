@@ -19,6 +19,8 @@
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.0.6/dist/purify.min.js"></script>
     <script src="../assets/js/built-in-content.js"></script>
     <script src="../assets/js/core-utils.js"></script>
+    <script src="../assets/js/greetings.js"></script>
+    <link rel="stylesheet" href="../assets/css/greetings.css">
     <script src="../assets/js/api-utils.js"></script>
     <link rel="stylesheet" href="../assets/css/theme.css">
     <style>
@@ -719,24 +721,24 @@
                                 <div
                                     class="absolute top-2 left-1/2 -translate-x-1/2 z-20 badge badge-error badge-outline font-bold shadow-sm bg-base-100">
                                     修改前</div>
-                                <iframe :srcdoc="originalPreviewHTML"
-                                    class="w-full h-full border-0" sandbox="allow-scripts allow-same-origin"></iframe>
+                                <iframe :sandbox="previewSandbox" :srcdoc="originalPreviewHTML"
+                                    class="w-full h-full border-0" title="修改前"></iframe>
                             </div>
                             <div class="flex-1 flex-col h-full relative"
                                 :class="mobilePreviewMode === 'modified' ? 'flex' : 'hidden md:flex'">
                                 <div
                                     class="absolute top-2 left-1/2 -translate-x-1/2 z-20 badge badge-success badge-outline font-bold shadow-sm bg-base-100">
                                     修改后</div>
-                                <iframe v-if="previewHTML" :srcdoc="previewHTML" class="w-full h-full border-0"
-                                    sandbox="allow-scripts allow-same-origin"></iframe>
+                                <iframe v-if="previewHTML" :sandbox="previewSandbox" :srcdoc="previewHTML"
+                                    class="w-full h-full border-0" title="修改后"></iframe>
                             </div>
                         </template>
 
                         <!-- Single View -->
                         <template v-else>
                             <div class="w-full h-full">
-                                <iframe v-if="showPreview" :srcdoc="previewHTML" class="w-full h-full border-0"
-                                    sandbox="allow-scripts allow-same-origin"></iframe>
+                                <iframe v-if="showPreview" :sandbox="previewSandbox" :srcdoc="previewHTML"
+                                    class="w-full h-full border-0" title="开场白预览"></iframe>
                             </div>
                         </template>
                     </div>
@@ -900,25 +902,11 @@
                                                     class="textarea textarea-bordered h-64 bg-base-200/30 focus:bg-base-100 transition-colors leading-relaxed"
                                                     placeholder="角色卡的设定..."></textarea>
                                             </div>
-                                            <div class="form-control">
-                                                <label
-                                                    class="label font-bold text-base-content/70 text-sm uppercase tracking-wide justify-between cursor-default">
-                                                    <span>开场白</span>
-                                                    <button @click="showPreview = true"
-                                                        class="btn btn-xs btn-ghost text-primary gap-1 hover:bg-primary/10">
-                                                        <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14"
-                                                            viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                                            stroke-width="2" stroke-linecap="round"
-                                                            stroke-linejoin="round">
-                                                            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                                                            <circle cx="12" cy="12" r="3" />
-                                                        </svg>
-                                                        预览 UI
-                                                    </button>
-                                                </label>
-                                                <textarea v-model="currentCharacter.first_mes"
-                                                    class="textarea textarea-bordered h-64 font-mono text-sm bg-base-200/30 focus:bg-base-100 transition-colors leading-relaxed"
-                                                    placeholder="角色卡的首次对话开场白..."></textarea>
+                                            <div class="form-control min-w-0">
+                                                <span class="label font-bold text-base-content/70 text-sm">开场白</span>
+                                                <greeting-editor workshop :character="currentCharacter"
+                                                    @change="Object.assign(currentCharacter, $event)"
+                                                    @preview="previewContentOverride = $event; showPreview = true"></greeting-editor>
                                             </div>
                                         </div>
                                     </div>
@@ -1354,7 +1342,7 @@
                                 <polyline points="7 10 12 15 17 10" />
                                 <line x1="12" x2="12" y1="15" y2="3" />
                             </svg>
-                            <input type="file" class="hidden" accept=".png,.json,application/json,image/png"
+                            <input type="file" class="hidden" accept=".png,.json,.jpg,.jpeg,application/json,image/png,image/jpeg"
                                 @change="importCharacterCard" />
                         </label>
                         <button @click="createNewCharacter"
@@ -1485,6 +1473,7 @@
 
         createApp({
             components: {
+                GreetingEditor: window.RPHubGreetings.GreetingEditor,
                 AddItemButton,
                 SettingsIcon,
                 WorkshopSelect
@@ -1950,6 +1939,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                         ? toBoolean(merged.enabled, true)
                         : !toBoolean(getValue(merged, ['disable', 'disabled'], false), false);
                     return {
+                        ...cardUtils.tavernWorldInfoFields(merged),
                         comment: getValue(merged, ['comment', 'name'], ''),
                         name: getValue(merged, ['name', 'comment'], ''),
                         keys,
@@ -2017,6 +2007,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                 };
 
                 const normalizeCharacterShape = (char) => {
+                    Object.assign(char, cardUtils.greetingFields(char));
                     delete char.scenario;
                     delete char.uiTemplates;
                     delete char.ui_templates;
@@ -2037,6 +2028,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                     description: '',
                     personality: '',
                     first_mes: '',
+                    alternate_greetings: [],
                     mes_example: '',
                     creator_notes: '',
                     system_prompt: '',
@@ -2076,7 +2068,8 @@ You are carrying out a fictional character card creation and editing task. Act a
                         name: data.name || data.char_name || '未命名角色',
                         description: data.description || data.char_persona || '',
                         personality: data.personality || '',
-                        first_mes: data.first_mes || data.first_message || '',
+                        ...cardUtils.greetingFields(data),
+                        extensions: cardUtils.thirdPartyExtensions(root),
                         mes_example: data.mes_example || '',
                         creator_notes: data.creator_notes || data.creatorcomment || data.creator_comment || '',
                         system_prompt: data.system_prompt || '',
@@ -2098,44 +2091,17 @@ You are carrying out a fictional character card creation and editing task. Act a
                     showToast(`已导入角色卡：${importedCharacter.name}`, 'success');
                 };
 
-                const importCharacterCard = (event) => {
+                const importCharacterCard = async (event) => {
                     const file = event.target.files[0];
                     if (!file) return;
                     event.target.value = '';
 
-                    if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
-                        const reader = new FileReader();
-                        reader.onload = (e) => {
-                            try {
-                                applyImportedCharacter(JSON.parse(e.target.result));
-                            } catch (err) {
-                                showToast('JSON 角色卡解析失败', 'error');
-                                console.error('JSON import error:', err);
-                            }
-                        };
-                        reader.readAsText(file);
-                        return;
+                    try {
+                        const { data, avatarUrl } = await cardUtils.readCharacterCardFile(file);
+                        applyImportedCharacter(data, avatarUrl);
+                    } catch (err) {
+                        showToast(err.message || '角色卡导入失败', 'error');
                     }
-
-                    if (file.type === 'image/png' || file.name.toLowerCase().endsWith('.png')) {
-                        const reader = new FileReader();
-                        reader.onload = async (e) => {
-                            try {
-                                const buffer = e.target.result;
-                                const { data } = cardUtils.parsePngCharacterData(buffer);
-                                const blob = new Blob([buffer], { type: 'image/png' });
-                                const avatarUrl = await cardUtils.blobToDataUrl(blob);
-                                applyImportedCharacter(data, avatarUrl);
-                            } catch (err) {
-                                showToast('PNG 角色卡解析失败', 'error');
-                                console.error('PNG import error:', err);
-                            }
-                        };
-                        reader.readAsArrayBuffer(file);
-                        return;
-                    }
-
-                    showToast('只支持导入 .json 或 .png 角色卡', 'error');
                 };
 
 
@@ -2311,8 +2277,20 @@ You are carrying out a fictional character card creation and editing task. Act a
                     return processed;
                 };
 
+                const staticPreview = computed(() => cardUtils.hasHelperScripts(currentCharacter.value));
+                const previewSandbox = computed(() => staticPreview.value ? '' : 'allow-scripts allow-same-origin');
                 const renderPreview = (text) => {
                     if (!text) return null;
+                    if (staticPreview.value) {
+                        return `<!DOCTYPE html><meta charset="UTF-8">
+                            <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+                            <style>
+                                body { margin: 16px; font: 1rem/1.75 system-ui, sans-serif; }
+                                .helper-static-html { white-space: pre-wrap; overflow-wrap: anywhere; overflow: clip; }
+                                .helper-static-html * { max-width: 100%; box-sizing: border-box; }
+                                .helper-static-html :is(div, p) { white-space: normal; }
+                            </style>${cardUtils.renderStaticGreeting(text, '暂无静态内容')}`;
+                    }
                     const fullText = text;
 
                     // 1. 提取 HTML 部分
@@ -2826,10 +2804,6 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                         ];
                     });
 
-                    // 清除开场白中的 ** 符号
-                    if (currentCharacter.value.first_mes) {
-                        currentCharacter.value.first_mes = currentCharacter.value.first_mes.replace(/\*\*/g, '');
-                    }
                     showToast(`成功应用 ${selectedDiffs.length} 处修改`, 'success');
                     showDiffConfirmation.value = false;
                     pendingDiffs.value = [];
@@ -2974,7 +2948,7 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                     // Check if current character is blank
                     const char = currentCharacter.value;
                     // 更严格的空检查，确保所有主要字段都为空才视为“空白卡”
-                    const isBlank = !char.name && !char.description && !char.personality && !char.avatar && !char.first_mes;
+                    const isBlank = !char.name && !char.description && !char.personality && !char.avatar && !cardUtils.playableGreetings(char).length;
 
                     // Only create new if current is not blank
                     if (!isBlank) {
@@ -3457,6 +3431,8 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     isSidebarOpen,
                     showCardExport,
                     showPreview,
+                    previewSandbox,
+                    previewContentOverride,
                     previewHTML,
                     originalPreviewHTML,
                     mobilePreviewMode,
