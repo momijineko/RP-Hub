@@ -97,7 +97,8 @@ const replacement = [
 if (!updatePattern.test(source)) throw new Error('Missing fork announcement in PR');
 const updated = source.replace(updatePattern, () => replacement);
 if (process.argv.includes('--check')) {
-    const withoutDate = text => text.replace(/#### 更新时间：\d{4}\/\d{2}\/\d{2}/, '#### 更新时间');
+    const withoutDate = text => text.replaceAll('\r\n', '\n')
+        .replace(/#### 更新时间：\d{4}\/\d{2}\/\d{2}/, '#### 更新时间');
     if (packageJson.version !== version || withoutDate(source) !== withoutDate(updated)) {
         throw new Error('Stale PR version or announcement. Update from develop and convert back to draft to regenerate.');
     }

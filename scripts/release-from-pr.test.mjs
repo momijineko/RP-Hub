@@ -100,6 +100,7 @@ test('fork releases advance independently of upstream tags', t => {
     assert.throws(() => prepare('--check'));
     prepare();
     prepare();
+    writeFileSync(source, readFileSync(source, 'utf8').replace(/\r?\n/g, '\r\n'));
     prepare('--check');
     assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).version, '2.0.1');
     assert.match(readFileSync(source, 'utf8'), /id: 10234,/);
