@@ -92,6 +92,20 @@ test('fork releases advance independently of upstream tags', t => {
         '## 更新公告\n请先备份数据。\n## 开发说明\nBREAKING CHANGE: format');
     assert.match(breaking, /请先备份数据/);
     assert.doesNotMatch(breaking, /BREAKING CHANGE/);
+    git('add', 'package.json', 'assets/js/fork-update.js');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        'commit', '--quiet', '--no-gpg-sign', '-m', 'base');
+    const env = { ...process.env, RELEASE_BASE: 'HEAD', PR_TITLE: 'fix: 修复打包', PR_NUMBER: '3', PR_BODY: '' };
+    const prepare = (...args) => execFileSync(process.execPath, [script, ...args], { cwd, env, stdio: 'pipe' });
+    assert.throws(() => prepare('--check'));
+    prepare();
+    prepare();
+    writeFileSync(source, readFileSync(source, 'utf8').replace(/\r?\n/g, '\r\n'));
+    prepare('--check');
+    assert.equal(JSON.parse(readFileSync(pkg, 'utf8')).version, '2.0.1');
+    assert.match(readFileSync(source, 'utf8'), /id: 10234,/);
+    env.PR_TITLE = 'feat: 新功能';
+    assert.throws(() => prepare('--check'));
     writeFileSync(pkg, JSON.stringify({ version: '2.0.0' }));
     assert.throws(() => execFileSync(process.execPath, [script], {
         cwd, stdio: 'pipe', env: { ...process.env, PR_TITLE: 'fix: missing baseline', PR_NUMBER: '2' }

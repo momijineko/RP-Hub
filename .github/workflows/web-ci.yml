@@ -2,6 +2,7 @@ name: Build web app
 
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
     branches:
       - develop
       - main
@@ -34,6 +35,9 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
@@ -45,7 +49,15 @@ jobs:
             node --check "$file"
           done < <(find assets/js presence-server scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print)
       - name: Check fork release versions
-        run: node --test scripts/release-from-pr.test.mjs
+        run: node --test scripts/release-from-pr.test.mjs scripts/check-review.test.mjs
+      - name: Verify reviewed release metadata
+        if: github.base_ref == 'develop' && !github.event.pull_request.draft
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/release-from-pr.mjs --check
       - name: Build mobile web assets
         run: |
           npm ci --prefix mobile
