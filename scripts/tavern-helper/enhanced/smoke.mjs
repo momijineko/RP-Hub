@@ -17,7 +17,7 @@ try {
     page.on('console', e => { if (['error', 'warning'].includes(e.type())) console.log(e.text().slice(0, 440)); });
     page.on('pageerror', e => console.error(e.stack?.slice(0, 540)));
     for (const panel of [null, { html: '<body><output></output><script>document.querySelector("output").textContent=getTavernVersion()</script></body>' }]) {
-        const state = await page.evaluate(async ({ code, helper, panel }) => {
+        const state = await page.evaluate(async ({ code, entry, helper, panel }) => {
             const frame = document.createElement('iframe');
             frame.setAttribute('sandbox', 'allow-scripts');
             const { port1, port2 } = new MessageChannel();
@@ -30,17 +30,17 @@ try {
                 setTimeout(() => resolve(messages), 8000);
             });
             frame.onload = () => frame.contentWindow.postMessage({
-                type: 'boot', version: helper, enhanced: true, revision: 1, stateToken: '', name: 'Card', user: 'Tester',
+                type: 'boot', entry, version: helper, enhanced: true, revision: 1, stateToken: '', name: 'Card', user: 'Tester',
                 scripts: [], panel, mvu: false, openings: ['Hello'], opening: 0, canSwipe: true,
                 variables: {}, state: {}, book: [], bookVersion: 1, messages: [{ text: 'Hello', role: 'assistant' }],
                 compat: { character: {}, prompts: [], description: '', settings: {}, regex: [] }
             }, '*', [port2]);
             frame.srcdoc = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy"
-                content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'">
+                content="default-src 'none'; script-src 'unsafe-inline' blob:; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'">
                 <body><script type="module">${code.replace(/<\/script/gi, '<\\/script')}<\/script>`;
             document.body.replaceChildren(frame);
             return ready;
-        }, { code: pkg.code, helper: pkg.helper, panel });
+        }, { code: pkg.code, entry: pkg.entry, helper: pkg.helper, panel });
         console.log(panel ? 'panel' : 'core', state);
         assert.equal(state.at(-1), 'ready');
         const frame = page.frames()[1];

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { gzipSync, gunzipSync } from 'node:zlib';
+import { checkUpdates } from './check-updates.mjs';
 
 const dist = fileURLToPath(new URL('../dist/', import.meta.url));
 const dependency = 'https://cdn.jsdelivr.net/gh/example/test@1.0.0/dist/index.js';
@@ -47,7 +48,10 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
     const status = () => vm(() => v.tavernHelper.pack.current?.sha256);
     const noFrames = () => wait(() => !document.querySelector('.tavern-frame') && !v.tavernHelper.active);
     const idle = () => wait(() => !v.tavernHelper.busy);
-    let damage = false, fetched = 0, available = meta, candidate = body;
+    const archive = JSON.parse(gunzipSync(body));
+    const nextVersion = increment => meta.version.replace(/\d+$/, patch => String(Number(patch) + increment));
+    let damage = false, fetched = 0, available = meta, candidate = body, bundled = 0;
+    page.on('request', request => { if (request.url().includes('/enhanced-payload.js')) bundled++; });
     function publish(version, pkg) {
         const raw = Buffer.from(JSON.stringify(pkg));
         candidate = gzipSync(raw);
@@ -66,19 +70,40 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
         return route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' },
             body: route.request().url().endsWith('catalog.json') ? JSON.stringify(available) : damage ? body.subarray(20) : candidate });
     });
+    const updates = await vm(() => v.tavernHelper.pack.separateUpdates);
+    if (page.url().startsWith('http://localhost:43131/')) assert.equal(updates, true);
     await load(card, 0);
+    await wait(async () => !!(await RPHubStorage.getScopedStoredValue('chat', v.currentCharacter.uuid))?.length);
+    const previousCard = await vm(() => v.currentCharacter.uuid);
+    await vm(async () => {
+        const sha256 = 'a'.repeat(64);
+        const meta = { ...window.RPHubEnhancedPackage, sha256, format: 1, version: '1.0.2',
+            file: `rp-tavern-${sha256.slice(0, 12)}.rptavern` };
+        await RPHubStorage.setStoredValue('tavern_runtime_' + sha256, new Blob(['obsolete']));
+        localStorage.setItem('rphub_tavern_runtime', JSON.stringify({ meta, enabled: true, id: 'old' }));
+    });
+    await boot();
+    assert.deepEqual(await vm(() => [v.tavernHelper.pack.obsolete, v.tavernHelper.pack.enabled,
+        v.tavernHelper.pack.current, v.tavernHelper.pack.id]), [true, false, null, undefined]);
+    assert.equal(await vm(() => v.currentCharacter.uuid), previousCard);
+    assert.equal(await vm(() => v.chatHistory[0].content), card.first_mes);
+    await noFrames();
     await vm(() => v.currentView = 'settings');
     assert.deepEqual(downloads, []);
     assert.equal(fetched, 0);
     await vm(async () => { await v.tavernHelper.install(); await v.tavernHelper.toggle(); });
     assert.equal(await mode('增强兼容').isDisabled(), true);
     reject(true);
-    await button('下载安装增强包').click();
+    await button('安装内置增强包').click();
     await idle();
     reject(false);
     assert.equal(fetched, 0);
-    await button('下载安装增强包').click();
+    assert.equal(bundled, 0);
+    await button('安装内置增强包').click();
     await idle();
+    assert.equal(bundled, 1);
+    assert.equal(fetched, 0);
+    assert.equal(await vm(async () => !!await RPHubStorage.getStoredValue('tavern_runtime_' + 'a'.repeat(64))), false);
     assert.equal(await status(), meta.sha256);
     assert.equal(await vm(() => v.tavernHelper.pack.enabled), false);
     await noFrames();
@@ -121,6 +146,17 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
         await triggerSlash('/trigger').then(() => false, () => true)
     ]), [meta.tavern, meta.helper, 1, true, 200, 403, '20', 'beta', 'Welcome <GO>', 'undefined', true]);
     assert.equal(await vm(() => v.chatHistory[0].tavernState.chat.x), 5);
+    assert.deepEqual(await inside(async () => {
+        const received = [];
+        eventOn('local:change', (...values) => received.push(values));
+        return [
+            await triggerSlash('/event-emit event=local:change data="one two" data=3'), received,
+            await triggerSlash('/setvar key=count 0 | /while left=count rule=lt right=3 {: /incvar count :} | /getvar count'),
+            await triggerSlash('/let key=f {: n=2 /pow {{var::n}} 2 :} | /:f n=5'),
+            await triggerSlash('/messages names=off 0'),
+            (await fetch('/version').then(r => r.json())).host
+        ];
+    }), ['local:change', [['one two', '3']], '3', '25', 'Welcome <GO>', 'RP-Hub']);
     assert.deepEqual(await inside(async () => {
         const created = await createWorldbook('Extra', [{ name:'Intro', content:'EXTRA_BOOK', strategy:{ type:'constant' } }]);
         await rebindCharWorldbooks('current', { primary:'card', additional:['Extra'] });
@@ -190,30 +226,26 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
     await vm(() => v.quickNewSession(0));
     await readyFrames(1);
     assert.equal(await book(), 'Original');
-    await vm(() => v.tavernHelper.pack.current.version = '1.0.0');
-    try {
-        assert.equal(await inside(() => setLorebookEntries('card', [{ uid:5, content:'Old version' }])
-            .then(() => true, () => false)), false);
-        assert.ok(await vm(() => v.tavernHelper.diagnostics.some(text => text.includes('1.0.1'))));
-        assert.equal(await vm(() => v.chatHistory[0].tavernBook), undefined);
-        assert.equal(await book(), 'Original');
-    } finally {
-        await page.evaluate(version => v.tavernHelper.pack.current.version = version, meta.version);
-    }
+    assert.equal(await vm(() => v.chatHistory[0].tavernBook), undefined);
     assert.deepEqual(await inside(() => getWorldbookNames()), ['card']);
     assert.equal(await inside(() => getVariables().x), undefined);
     await vm(() => v.switchStorySession(v.storySessions[0].id));
     await ready();
     assert.equal(await book(), 'Session');
     await vm(() => v.currentView = 'settings');
-    await button('检查更新').click();
-    await idle();
-    damage = true;
-    await vm(() => v.tavernHelper.pack.install());
-    await idle();
-    damage = false;
-    assert.match(await vm(() => v.tavernHelper.pack.error), /保留原包/);
-    assert.equal(await status(), meta.sha256);
+    await checkUpdates({ page, vm, wait, boot, inside, ready, noFrames, idle, toggle, mode, pkg, meta, archive, reject });
+    assert.equal(await book(), 'Session');
+    if (updates) {
+        publish(nextVersion(1), { ...archive, code:archive.code + '\n// Corrupt transmission\n' });
+        await button('检查更新').click();
+        await idle();
+        damage = true;
+        await vm(() => v.tavernHelper.pack.install());
+        await idle();
+        damage = false;
+        assert.match(await vm(() => v.tavernHelper.pack.error), /保留原包/);
+        assert.equal(await status(), meta.sha256);
+    } else assert.equal(await button('检查更新').count(), 0);
     await vm(() => v.tavernHelper.restart());
     await ready();
     assert.equal(await book(), 'Session');
@@ -233,26 +265,26 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
     await mode('增强兼容').click();
     await ready();
     assert.equal(await book(), 'Session');
-    const archive = JSON.parse(gunzipSync(body));
-    const nextVersion = increment => meta.version.replace(/\d+$/, patch => String(Number(patch) + increment));
-    publish(nextVersion(1), { ...archive, code:`addEventListener('message',event=>event.ports[0].postMessage({type:'failure'}));` });
-    await button('检查更新').click();
-    await button(`更新至 ${available.version}`).click();
-    await idle();
-    assert.match(await vm(() => v.tavernHelper.pack.error), /自检失败/);
-    assert.equal(await status(), meta.sha256);
-    assert.equal(await book(), 'Session');
-    publish(nextVersion(2), { ...archive, code:archive.code + '\n// Updated fixture\n' });
-    await button('检查更新').click();
-    await button(`更新至 ${available.version}`).click();
-    await idle();
-    await noFrames();
-    assert.equal(await status(), available.sha256);
-    assert.equal(await vm(() => v.tavernHelper.pack.enabled), false);
-    await toggle.click();
-    await noFrames();
-    await mode('增强兼容').click();
-    await ready();
+    if (updates) {
+        publish(nextVersion(2), { ...archive, code:`addEventListener('message',event=>event.ports[0].postMessage({type:'failure'}));` });
+        await button('检查更新').click();
+        await button(`更新至 ${available.version}`).click();
+        await idle();
+        assert.match(await vm(() => v.tavernHelper.pack.error), /自检失败/);
+        assert.equal(await status(), meta.sha256);
+        assert.equal(await book(), 'Session');
+        publish(nextVersion(3), { ...archive, code:archive.code + '\n// Updated fixture\n' });
+        await button('检查更新').click();
+        await button(`更新至 ${available.version}`).click();
+        await idle();
+        await noFrames();
+        assert.equal(await status(), available.sha256);
+        assert.equal(await vm(() => v.tavernHelper.pack.enabled), false);
+        await toggle.click();
+        await noFrames();
+        await mode('增强兼容').click();
+        await ready();
+    }
     assert.equal(await inside(() => getChatWorldbookName()), 'Extra');
     assert.equal(await book(), 'Session');
     await vm(() => v.currentCharacter.worldInfo.find(e => e.uid === 6).content += '<%= 1 %>');

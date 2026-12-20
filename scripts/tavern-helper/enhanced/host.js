@@ -1,24 +1,37 @@
 // Imports used by the upstream browser bundles. All values here belong to one opaque iframe.
 import { chat, chat_metadata, name1, name2, extension_settings, unavailable, saveChatConditional } from '../adapter.js';
-import { characters, oai_settings, power_user, preset_manager, loadWorldInfo, world_names } from '../surface.js';
-import { SlashCommandParser } from 'st:scripts/slash-commands/SlashCommandParser.js';
-import { SlashCommandAbortController } from 'st:scripts/slash-commands/SlashCommandAbortController.js';
-import { SlashCommand } from 'st:scripts/slash-commands/SlashCommand.js';
-import { SlashCommandScope } from 'st:scripts/slash-commands/SlashCommandScope.js';
-import { SlashCommandClosure } from 'st:scripts/slash-commands/SlashCommandClosure.js';
-import { SlashCommandNamedArgument, SlashCommandArgument, ARGUMENT_TYPE } from 'st:scripts/slash-commands/SlashCommandArgument.js';
-import { getMessagesCallback, runCallback, abortCallback, delayCallback } from 'st-actions';
-import { registerVariableCommands } from 'st:scripts/variables.js';
-import { getRegexedString, regex_placement } from 'st:scripts/extensions/regex/engine.js';
-import lodash from 'lodash';
+import { characters, oai_settings, power_user, preset_manager, loadWorldInfo, world_names, regex_placement } from '../surface.js';
+import { SlashCommand, SlashCommandScope, SlashCommandAbortController, SlashCommandNamedArgument,
+    SlashCommandArgument, ARGUMENT_TYPE } from './pipeline.js';
+import { configureScript, SlashCommandParser, SlashCommandClosure, executeSlashCommandsWithOptions } from './script.js';
+import { applyRegex } from './regex.js';
 
-export * from 'st-utils';
+export * from './pipeline.js';
+export { SlashCommandParser, executeSlashCommandsWithOptions, regex_placement };
+export { uuidv4 } from '../surface.js';
 export { chat, chat_metadata, extension_settings, name1, name2, saveChatConditional, eventSource, event_types,
     saveSettingsDebounced, saveMetadataDebounced, system_message_types } from '../adapter.js';
 export { characters, this_chid, user_avatar, unshallowCharacter, world_names, selected_world_info,
     getWorldInfoSettings, loadWorldInfo, saveWorldInfo, parseRegexFromString, extension_prompts, setExtensionPrompt,
     getCurrentChatId, persona_description_positions, power_user, oai_settings } from '../surface.js';
-export { getRegexedString, regex_placement, lodash };
+export const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+export const isDataURL = text => /^data:[^,]*,/i.test(text);
+export const getStringHash = text => {
+    let id = 0;
+    for (const char of String(text)) id = (Math.imul(id, 31) + char.codePointAt(0)) >>> 0;
+    return id;
+};
+export class Stopwatch {
+    constructor(interval) { this.next = 0; this.interval = interval; }
+    async tick(action) {
+        if (performance.now() < this.next) return;
+        this.next = performance.now() + this.interval;
+        return action();
+    }
+}
+export function getRegexedString(text, placement, options) {
+    return applyRegex(text, characters[0]?.data.extensions.regex_scripts, placement, options, substituteParams);
+}
 
 export const getContext = () => window.SillyTavern;
 export const getCurrentLocale = () => 'zh-CN';
@@ -63,9 +76,13 @@ export const MacrosParser = {
     unregisterMacro: name => macros.delete(name.toLowerCase())
 };
 export const MacroRegistry = MacrosParser;
-export function substituteParams(text) {
+export function substituteParams(text, user = name1, character = name2) {
     return window.TavernHelper.substituteMacros(String(text).replace(/\{\{(\w+)\}\}/g,
-        (raw, name) => macros.get(name.toLowerCase())?.() ?? raw));
+        (raw, name) => {
+            if (name.toLowerCase() === 'char') return character;
+            if (name.toLowerCase() === 'user') return user;
+            return macros.get(name.toLowerCase())?.() ?? raw;
+        }));
 }
 export { substituteParams as substituteParamsExtended };
 export function messageFormatting(text) {
@@ -96,12 +113,13 @@ export const reloadMarkdownProcessor = () => {};
 export const setWorldInfoButtonClass = () => {};
 
 // Never let helper internals reach a real server, including the extension update check.
+let helperVersion;
 export async function localFetch(input, options = {}) {
     const path = typeof input === 'string' ? input : input.url;
     if (path === 'https://gitlab.com/api/v4/projects/novi028%2FJS-Slash-Runner/repository/files/manifest.json/raw?ref=main') {
-        return Response.json({ version: __HELPER_VERSION__ });
+        return Response.json({ version: helperVersion });
     }
-    if (path === '/version') return Response.json({ pkgVersion: __ST_VERSION__ });
+    if (path === '/version') return Response.json({ pkgVersion: __COMPAT_VERSION__, host: 'RP-Hub' });
     if (path === '/api/settings/get') return Response.json({ world_names, settings: JSON.stringify({ extension_settings }) });
     if (path === '/api/worldinfo/get' && JSON.parse(options.body || '{}').name === 'card') {
         return Response.json(await loadWorldInfo('card'));
@@ -112,47 +130,14 @@ export async function localFetch(input, options = {}) {
     return Response.json({ error: 'Unavailable offline' }, { status: 403 });
 }
 
-export async function executeSlashCommandsWithOptions(text, options = {}) {
-    if (typeof text !== 'string' || text.length > 16000) throw Error('无效的命令');
-    const abort = options.abortController ?? new SlashCommandAbortController();
-    const closure = new SlashCommandParser().parse(text, true, options.parserFlags, abort, options.debugController);
-    closure.scope.parent = options.scope ?? null;
-    closure.onProgress = options.onProgress;
-    if (options.source) closure.source = options.source;
-    if (closure.commandCount > 128) throw Error('命令过长');
-    const timer = setTimeout(() => abort.abort('命令超时'), 3000);
-    try {
-        const result = await closure.execute();
-        if (result.isAborted) throw Error('命令已中止');
-        return result;
-    } finally { clearTimeout(timer); }
-}
-export function registerCommands(send) {
+export function registerCommands(send, data) {
+    helperVersion = data.version;
     power_user.stscript = { parser: { flags: {} } };
-    registerVariableCommands();
-    for (const command of new Set(Object.values(SlashCommandParser.commands))) {
-        if (!command.name.includes('var')) continue;
-        const original = command.callback;
-        command.callback = (args, value) => {
-            if ([args.key ?? value, args.index].some(k => ['constructor', '__proto__', 'prototype'].includes(k))) {
-                throw Error('无效的变量名');
-            }
-            return original(args, value);
-        };
-    }
-    for (const [name, callback] of Object.entries({
-        messages: getMessagesCallback, setinput: (_, value) => {
-            send({ type: 'draft', text: value || '' });
-            return value;
-        }, run: runCallback, abort: abortCallback,
-        delay: (args, value) => delayCallback(args, Math.min(3000, Number(value))), pass: (_, value) => value
-    })) SlashCommandParser.addCommandObject(SlashCommand.fromProps({ name, callback }));
-    SlashCommandParser.addCommandObject(SlashCommand.fromProps({
-        name: 'send', callback: (_, value) => {
-            send({ type: 'draft', text: value });
-            return value;
-        }
-    }));
+    configureScript({
+        chat, user: () => name1, character: () => name2, save: saveChatConditional, substitute: substituteParams,
+        revision: () => data.revision, draft: text => send({ type: 'draft', text }),
+        variables: type => type === 'global' ? extension_settings.variables.global : chat_metadata.variables
+    });
     Object.assign(getContext(), { SlashCommandParser, SlashCommand, SlashCommandScope, SlashCommandClosure,
         SlashCommandNamedArgument, SlashCommandArgument, ARGUMENT_TYPE, SlashCommandAbortController,
         executeSlashCommands: executeSlashCommandsWithOptions,

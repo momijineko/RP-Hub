@@ -25,6 +25,7 @@ for (const name of ['index.html', 'LICENSE']) files[name] = await readFile(join(
 for (const name of ['README.md', 'README.en.md']) files[name] = await readFile(join(root, name));
 for (const file of ['assets/js/app.js', 'assets/js/runtime-services.js', 'assets/js/core-utils.js',
     'assets/css/greetings.css', 'assets/js/greetings.js', 'assets/tavern-helper/enhanced.js', 'assets/tavern-helper/runtime.js',
+    'assets/tavern-helper/enhanced-payload.js', 'assets/tavern-helper/NOTICES.txt', 'assets/tavern-helper/ENHANCED-NOTICES.txt',
     'assets/js/tavern-helper.js', 'assets/js/tavern-packages.js', 'assets/js/tavern-compat.js']) {
     if (sha(files[file]) !== sha(await readFile(join(root, file)))) {
         throw Error(`Rebuild web assets: ${file}`);

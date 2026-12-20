@@ -18,9 +18,12 @@
                 should_stream: !!settings.stream },
             regex: (card.regexScripts || []).filter(rule => rule.scope !== 'global').map((rule, i) => {
                 const entry = window.RPHubCardUtils.toRegexExportEntry(rule);
+                const placements = Array.isArray(rule.placement)
+                    ? rule.placement.map(Number).filter(n => [1, 2, 3, 5, 6].includes(n)) : [];
                 return { id: text(rule.id) || `regex-${i}`, scriptName: text(entry.name),
                     findRegex: `/${entry.regex}/${entry.flags}`, replaceString: text(entry.replacement),
-                    placement: entry.placement, disabled: entry.disabled, markdownOnly: entry.markdownOnly,
+                    trimStrings: Array.isArray(rule.trimStrings) ? rule.trimStrings.filter(t => typeof t === 'string') : [],
+                    placement: placements.length ? placements : entry.placement, disabled: entry.disabled, markdownOnly: entry.markdownOnly,
                     promptOnly: entry.promptOnly, runOnEdit: entry.runOnEdit,
                     minDepth: entry.minDepth, maxDepth: entry.maxDepth };
             })

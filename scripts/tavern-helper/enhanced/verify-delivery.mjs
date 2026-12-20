@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
+import { gunzipSync } from 'node:zlib';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { join, extname } from 'node:path';
 import { unzipSync } from 'fflate';
@@ -19,11 +20,34 @@ for (const path of Object.keys(files)) {
     assert.doesNotMatch(path, /(?:^|\/)(?:\.upstream|node_modules)\/|\.(?:rptavern|png|jpe?g|jsonl?)$/i);
 }
 const meta = JSON.parse(await load('tavern-runtime/catalog.json'));
+assert.equal(meta.format, 2);
+const inputs = JSON.parse(await readFile(new URL('../dist/inputs.json', import.meta.url)));
+for (const file of ['entry.js', 'pipeline.js', 'commands.js', 'script.js', 'regex.js', 'host.js']) {
+    assert.ok(inputs.includes(file), `Missing runtime input: ${file}`);
+}
+assert.equal(inputs.some(file => /(?:\.upstream\/|^st:|sillytavern\/)/i.test(file)), false);
 assert.deepEqual((await readdir(join(directory, 'tavern-runtime'))).filter(n => n.endsWith('.rptavern')), [meta.file]);
 const file = 'tavern-runtime/' + meta.file;
 files[file] = await load(file);
 files['tavern-runtime/catalog.json'] = await load('tavern-runtime/catalog.json');
 files['tavern-runtime/NOTICES.txt'] = await load('tavern-runtime/NOTICES.txt');
+const wrapper = Buffer.from(files['assets/tavern-helper/enhanced-payload.js']).toString();
+const encoded = wrapper.match(/document\.currentScript\.packageBytes="([A-Za-z0-9+/=]+)";\s*$/);
+assert.ok(encoded);
+assert.ok(Buffer.from(encoded[1], 'base64').equals(files[file]));
+assert.equal(createHash('sha256').update(files[file]).digest('hex'), meta.sha256);
+const pkg = JSON.parse(gunzipSync(files[file]));
+assert.equal(pkg.format, meta.format);
+assert.equal(pkg.revision, meta.revision);
+assert.equal(createHash('sha256').update(pkg.entry).digest('hex'), meta.entryHash);
+assert.equal(pkg.notices, files['tavern-runtime/NOTICES.txt'].toString());
+assert.equal(pkg.notices, Buffer.from(files['assets/tavern-helper/ENHANCED-NOTICES.txt']).toString().replace(/\r\n/g, '\n'));
+for (const marker of ['STA1N156', 'CC BY-NC 4.0', 'N0VI028/JS-Slash-Runner', 'PolyForm Noncommercial',
+    'MagicalAstrogy/MagVarUpdate', 'StageDog/tavern_resource', 'Ole Michelsen', 'compare-versions@6.1.1', 'es-module-lexer 1.7.0']) {
+    assert.ok(pkg.notices.includes(marker), `Missing notice: ${marker}`);
+}
+assert.doesNotMatch(pkg.notices, /GNU AFFERO GENERAL PUBLIC LICENSE|SillyTavern\/SillyTavern/);
+console.log('OK bundled and standalone bytes, host build inputs, notices, metadata and checksum');
 const kit = unzipSync(await load('RP-Hub-offline-kit.zip'));
 assert.deepEqual(Object.keys(kit).sort(), Object.keys(files).sort());
 for (const [path, bytes] of Object.entries(files)) {
@@ -134,15 +158,15 @@ try {
         await page.addInitScript(() => { if (self === top) localStorage.setItem('roleplay_hub_update_id:momijineko', '99999'); });
         await page.goto(offline ? pathToFileURL(join(directory, 'web/index.html')).href : origin + '/index.html');
         await ready();
-        assert.equal(downloads, offline ? 1 : 0);
+        assert.equal(downloads, 0);
         await page.getByRole('button', { name:'安装酒馆助手', exact:true }).click();
         await page.waitForFunction(() => v.tavernHelper.installed);
         const pkg = page.locator('#tavern-package');
-        if (offline) await pkg.locator('input[type=file]').setInputFiles(join(directory, file));
-        else await pkg.getByRole('button', { name:'下载安装增强包' }).click();
+        assert.equal(await pkg.getByRole('button', { name:'检查更新' }).count(), 0);
+        await pkg.getByRole('button', { name:'安装内置增强包' }).click();
         await page.waitForFunction(() => !v.tavernHelper.busy && !!v.tavernHelper.pack.current);
         assert.equal(await page.evaluate(() => v.tavernHelper.pack.current.sha256), meta.sha256);
-        assert.equal(downloads, 1);
+        assert.equal(downloads, 0);
         await page.reload();
         await ready();
         assert.deepEqual(await page.evaluate(() => [v.tavernHelper.installed, v.tavernHelper.pack.enabled,
@@ -200,7 +224,7 @@ try {
             await checkEditors(page, sample, true);
         } else await checkEditors(page, neutral, false);
         assert.deepEqual(errors, []);
-        console.log(`OK ${offline ? 'offline file import' : 'HTTP download from ZIP assets'}, reload and card startup`);
+        console.log(`OK ${offline ? 'offline file' : 'HTTP'} bundled install, reload and card startup`);
         await context.close();
     }
 } finally {

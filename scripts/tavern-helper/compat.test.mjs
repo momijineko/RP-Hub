@@ -15,6 +15,14 @@ const row = { id: 17, comment: 'marker', content: 'text', keys: ['blue'], second
     extensions: { selectiveLogic: 3, role: 2, position: 4 } };
 const normalize = entry => cards.normalizeWorldInfoEntry(entry, { systemNames: [] });
 
+test('character regex projection retains slash, worldbook, reasoning and capture trims', () => {
+    const rule = { regex: '(a)', placement: [3, 5, 6, 9], trimStrings: ['prefix', 2] };
+    const projected = compat.surface({ regexScripts: [rule, { ...rule, scope: 'global' }] }, {}, [], {});
+    assert.equal(projected.regex.length, 1);
+    assert.deepEqual(projected.regex[0].placement, [3, 5, 6]);
+    assert.deepEqual(projected.regex[0].trimStrings, ['prefix']);
+});
+
 test('UID, secondary keywords and role survive native worldbook import and export', () => {
     const native = normalize(row);
     assert.deepEqual(normalize(cards.toWorldInfoExportEntry(native)), native);

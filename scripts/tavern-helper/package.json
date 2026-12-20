@@ -8,16 +8,16 @@
     "deliver": "node enhanced/deliver.mjs",
     "verify:delivery": "node enhanced/verify-delivery.mjs",
     "test:enhanced": "node --input-type=module -e \"process.env.ENHANCED_ONLY='1'; await import('./check.mjs')\"",
-    "test": "node --test templates.test.mjs compat.test.mjs && node check.mjs"
+    "test": "node --test templates.test.mjs compat.test.mjs enhanced/script.test.mjs && node check.mjs"
   },
   "devDependencies": {
-    "acorn": "8.15.0",
     "playwright-core": "1.57.0"
   },
   "dependencies": {
     "@popperjs/core": "2.11.8",
     "compare-versions": "6.1.1",
     "ejs": "3.1.10",
+    "es-module-lexer": "1.7.0",
     "esbuild": "0.25.12",
     "eventemitter3": "5.0.1",
     "fflate": "0.8.2",

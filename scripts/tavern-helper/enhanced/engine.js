@@ -4,6 +4,7 @@ import { chat, extension_settings } from '../adapter.js';
 import { oai_settings, preset_manager, bindBooks, getCharLorebooks, getChatLorebook, guardedEdit } from '../surface.js';
 import { createWorldbook, createOrReplaceWorldbook, deleteWorldbook } from 'helper/src/function/worldbook';
 import { executeSlashCommandsWithOptions, localFetch, registerCommands, renderChat, hljs, t } from './host.js';
+import { loadEntry } from './entry.js';
 
 let surface, root;
 function libraryApi(scoped) {
@@ -72,7 +73,7 @@ async function initialize(data, send, storage) {
             }
         } } }
     });
-    registerCommands(send);
+    registerCommands(send, data);
     if (data.modules && Object.keys(data.modules).length) {
         const imports = {};
         for (const [url, source] of Object.entries(data.modules)) {
@@ -84,15 +85,19 @@ async function initialize(data, send, storage) {
         document.head.append(map);
     }
     const scoped = window.TavernHelper;
-    const { activateTauriTavernChatSurface } = await import('tavern-dist');
+    const { activateTauriTavernChatSurface } = await loadEntry(data.entry);
+    delete data.entry;
     await new Promise(resolve => $(() => resolve()));
     const original = window.TavernHelper;
     if (original === scoped || original.getTavernHelperVersion() !== data.version
-        || original.getTavernVersion() !== __ST_VERSION__ || !document.querySelector('#tavern_helper[data-v-app]')) {
+        || original.getTavernVersion() !== __COMPAT_VERSION__ || !document.querySelector('#tavern_helper[data-v-app]')) {
         throw Error('Original Tavern Helper failed to mount');
     }
     activateTauriTavernChatSurface();
-    if (!surface) throw Error('Missing managed renderer');
+    if (typeof surface?.prepareContent !== 'function' || typeof surface?.didCommitContent !== 'function'
+        || typeof original.triggerSlash !== 'function' || typeof original.formatAsTavernRegexedString !== 'function') {
+        throw Error('Missing helper interfaces');
+    }
     // The full entry registers its stores and commands, but only scoped APIs go to card scripts.
     for (const key of ['getFrontendVersion', 'getTavernHelperVersion', 'getTavernVersion', 'triggerSlash',
         'triggerSlashWithResult', 'registerMacroLike', 'unregisterMacroLike', 'formatAsTavernRegexedString',

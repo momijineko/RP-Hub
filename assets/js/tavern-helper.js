@@ -260,20 +260,45 @@
         };
     }
 
-    function probe(pkg) {
-        return new Promise((resolve, reject) => {
+    async function probe(pkg) {
+        const sample = `if (getChatMessages('0')[0]?.message === 'Test'
+            && await triggerSlash('/setvar key=x 3 | /incvar x | /getvar x') === '4'
+            && Number(getVariables().x) === 4
+            && formatAsTavernRegexedString('alpha','ai_output','display') === 'beta') {
+                eventOn(tavern_events.MESSAGE_RECEIVED, id => {
+                    if (id === 1 && getChatMessages('1')[0].message === 'Reply') {
+                        createChatMessages([{role:'user',message:'core-ok'}]);
+                    }
+                });
+            }`;
+        const panel = { label: '自检', html: `<body><output></output><script>
+            if (retrieveDisplayedMessage(0).text() === 'Test') {
+                createChatMessages([{role:'user',message:'panel-ok'}]);
+            }</script></body>` };
+        for (const view of [null, panel]) await new Promise((resolve, reject) => {
             const example = {
-                type: 'boot', enhanced: true, revision: 1, stateToken: '', version: pkg.helper,
+                type: 'boot', enhanced: true, revision: 1, stateToken: '', version: pkg.helper, entry: pkg.entry, panel: view,
                 name: 'RP-Hub', user: 'Test', openings: ['Test'], opening: 0, canSwipe: false,
-                scripts: [], mvu: false, state: {}, book: [], bookVersion: 1, messages: [{ role: 'assistant', text: 'Test' }],
-                compat: { character: {}, prompts: [], description: '', settings: {}, regex: [] }
+                scripts: view ? [] : [{ source: sample, index: 0 }], mvu: false, state: {}, book: [], bookVersion: 1,
+                messages: [{ role: 'assistant', text: 'Test' }],
+                compat: { character: {}, prompts: [], description: '', settings: {},
+                    regex: [{ placement: [2], findRegex: 'alpha', replaceString: 'beta', markdownOnly: true }] }
             };
+            let passed = false, updated = false;
             const frame = frameFor(pkg.code, document.body, example, message => {
-                if (!['ready', 'failure'].includes(message?.type)) return;
+                if (message?.type === 'draft' && message.text === (view ? 'panel-ok' : 'core-ok')) passed = true;
+                if (!['ready', 'failure', 'warning'].includes(message?.type)) return;
+                const ok = message.type === 'ready' && !message.degraded;
+                if (!view && ok && !updated && message.revision === 1) {
+                    updated = true;
+                    return frame.post({ type: 'update', revision: 2, from: 1, stateToken: '', state: {},
+                        messages: [{ role: 'assistant', text: 'Reply' }] });
+                }
                 frame.close();
-                if (message.type === 'ready' && !message.degraded) resolve();
-                else reject(Error('增强包自检失败'));
+                if (ok && passed && message.revision === (view ? 1 : 2)) resolve();
+                else reject(Error(`增强包自检失败（${view ? '交互面板' : '助手核心'}）`));
             });
+            frame.hide();
         });
     }
 
@@ -345,7 +370,7 @@
                 .map(s => `脚本 ${s.index}：${enhanced.value ? '缺少已授权的脚本依赖' : '需要增强兼容环境'}`),
             ...issues.value, ...missing.value.map(url =>
                 `外部面板 ${profile.value.urls.indexOf(url) + 1}：未下载成功`)]);
-        let code = '', epoch = 0, revision = 0, core, panelFrames = [], selected = [];
+        let code = '', entry, epoch = 0, revision = 0, core, panelFrames = [], selected = [];
         let expectedHistory, sentBook, sentLibrary, bookVersion = 0, stateToken = '', request = null;
         const collecting = ref(false), readers = new Map();
         let deferredPanels = [], outcome;
@@ -385,11 +410,6 @@
         }
         async function writeBook({ id, json, base, collection }, sender) {
             if (typeof id !== 'string' || id.length > 64) return;
-            // The original enhanced runtime reports failure after 2s even if the write is still pending.
-            if (enhanced.value && pack.current?.version === '1.0.0') {
-                diagnose('请更新增强包至 1.0.1 或更高版本后再写入会话世界书');
-                return sender.post({ type: 'book', id, ok: false });
-            }
             const generation = epoch, story = scope();
             let ok = false;
             try {
@@ -457,6 +477,7 @@
             missing.value = [];
             stateToken = '';
             code = '';
+            entry = undefined;
         }
         onBeforeUnmount(stop);
         const onPermissions = event => {
@@ -635,7 +656,7 @@
             const opening = first.role !== 'assistant' ? -1 :
                 openings[first.greetingIndex] === first.content ? first.greetingIndex : openings.indexOf(first.content);
             return {
-                type: 'boot', revision, stateToken, enhanced: enhanced.value,
+                type: 'boot', revision, stateToken, enhanced: enhanced.value, entry,
                 version: enhanced.value ? pack.current.helper : manifest.version, user: user.name, name: card.value.name,
                 scripts: forPanel ? [] : scripts.filter(item => isOn(item.key) && readyScript(item)), mvu: useMvu.value,
                 modules: modules.value,
@@ -760,6 +781,7 @@
                         const reason = message.stage === 'timeout' ? (active.value ? '消息同步超时' : '启动超时') : '运行失败';
                         stop();
                         trouble.value = `${reason}，已回退到文本模式`;
+                        if (enhanced.value && pack.previous) void runtime.recover(pack.id);
                     } else {
                         if (request?.frame === instance) cancelRequest();
                         instance.close();
@@ -874,6 +896,7 @@
                     const pkg = await runtime.load();
                     if (generation !== epoch || !enhanced.value) return;
                     code = pkg.code;
+                    entry = pkg.entry;
                 } else {
                     const value = await getStoredValue(packageKey);
                     if (!value || await digest(value) !== manifest.digest) throw Error('Invalid runtime');
@@ -898,6 +921,7 @@
                 if (generation !== epoch) return;
                 stop();
                 trouble.value = '运行包不可用，请重新安装';
+                if (enhanced.value && pack.previous) void runtime.recover(pack.id);
             }
         }
         watch([mount, enabled, grant, runnable, scope, switching, () => history.value[0],

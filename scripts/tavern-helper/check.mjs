@@ -150,6 +150,10 @@ await page.route('**/*', async route => {
     if (url.origin === origin) {
         if (url.pathname.endsWith('/runtime.js')) downloads.push('runtime');
         const file = resolve(webRoot, '.' + url.pathname);
+        if (process.env.ENHANCED_ONLY && url.pathname === '/index.html' && !bundled) {
+            const html = readFileSync(file, 'utf8').replace('<head>', '<head><meta name="rphub-tavern-updates" content="site">');
+            return route.fulfill({ contentType: 'text/html', body: html });
+        }
         if (file.startsWith(webRoot) && existsSync(file) && !file.endsWith(sep)) return route.fulfill({ path: file });
     }
     return route.abort();
@@ -207,9 +211,8 @@ const readyFrames = count => wait(count => document.querySelectorAll('.tavern-fr
 async function authorizeFixture() {
     if (enhancedCards) {
         if (!await vm(() => v.tavernHelper.pack.enabled)) {
-            const meta = JSON.parse(readFileSync(join(root, 'scripts/tavern-helper/dist/catalog.json')));
             await vm(() => v.currentView = 'settings');
-            await page.locator('#tavern-package input[type=file]').setInputFiles(join(root, 'scripts/tavern-helper/dist', meta.file));
+            await page.locator('#tavern-package').getByRole('button', { name: '安装内置增强包' }).click();
             await wait(() => !!v.tavernHelper.pack.current && !v.tavernHelper.busy);
             await vm(() => v.tavernHelper.pack.toggle());
             await vm(() => v.currentView = 'chat');

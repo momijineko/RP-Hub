@@ -65,8 +65,15 @@ async function buildLight() {
     const code = result.outputFiles[0].text;
     const version = JSON.parse(sources['helper/manifest.json']).version;
     const digest = createHash('sha256').update(code).digest('hex');
-    const notices = Object.entries(projects).map(([id, { repo, revision }]) =>
-        `${repo} https://github.com/${repo}/tree/${revision}\n${sources[id + '/LICENSE']}`);
+    const notices = [
+        'RP-Hub by STA1N156 (https://github.com/STA1N156/RP-Hub). Modified by momijineko/RP-Hub contributors.',
+        'CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/ (see LICENSE).',
+        'Changes: independent sessions, alternate greetings, sandbox and optional Tavern Helper compatibility.',
+        'Third-party components retain their own licenses. Selected modules use local bindings, additional exports',
+        'and a JSON5 data parser in place of dynamic code evaluation.',
+        ...Object.entries(projects).map(([id, { repo, revision }]) =>
+            `${repo} https://github.com/${repo}/tree/${revision}\n${sources[id + '/LICENSE']}`)
+    ];
     const packages = new Set();
     for (const key of Object.keys(result.metafile.outputs[Object.keys(result.metafile.outputs)[0]].inputs)) {
         const name = key.match(/^node_modules\/((?:@[^/]+\/)?[^/]+)\//)?.[1];

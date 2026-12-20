@@ -1,3 +1,13 @@
+RP-Hub by STA1N156 (https://github.com/STA1N156/RP-Hub). Modified by momijineko/RP-Hub contributors.
+
+CC BY-NC 4.0 https://creativecommons.org/licenses/by-nc/4.0/ (see LICENSE).
+
+Changes: independent sessions, alternate greetings, sandbox and optional Tavern Helper compatibility.
+
+Third-party components retain their own licenses. Selected modules use local bindings, additional exports
+
+and a JSON5 data parser in place of dynamic code evaluation.
+
 N0VI028/JS-Slash-Runner https://github.com/N0VI028/JS-Slash-Runner/tree/e9deb3fb1731556a4cf4a8807396e69c9b30437a
 # PolyForm Noncommercial License 1.0.0
 
