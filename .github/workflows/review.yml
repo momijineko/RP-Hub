@@ -1,0 +1,27 @@
+name: Verify review
+on:
+  pull_request:
+    branches: [develop, main]
+    types: [opened, reopened, ready_for_review, synchronize, edited]
+permissions:
+  contents: read
+  pull-requests: read
+concurrency:
+  group: verify-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    name: ${{ github.event.pull_request.draft && 'draft-awaiting-review' || 'codex-review' }}
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Wait for Codex on this exact revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/check-review.mjs
