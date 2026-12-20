@@ -521,7 +521,7 @@
                                                     <div v-if="streamingContent.text"
                                                         class="markdown-body"
                                                         :style="settings.fontSize ? { fontSize: settings.fontSize + 'px' } : {}"
-                                                        v-html="renderMarkdown(streamingContent.text, msg.role)">
+                                                        v-html="renderMarkdown(streamingContent.text, msg.role, false, true, msg)">
                                                     </div>
                                                     <div v-if="streamingContent.showSpinner"
                                                         class="flex flex-col items-center justify-center p-8 w-full mt-2 gap-4 opacity-90">

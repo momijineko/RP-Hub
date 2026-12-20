@@ -802,7 +802,15 @@ window.RPHubUtils = {
     };
 
     const isStaticGreetingBlock = html => !/<(?:script|form|button|input|select|textarea|iframe)\b|\son\w+\s*=/i.test(html);
-    const greetingHtmlFences = () => /(```|~~~)(?:(?:html|xml)\s*(?=<[a-z!])|\s*(?=<(?:!doctype|html|head|body|script|style|div|span|p|b|strong|em|br|font|form|button|input|select|textarea|iframe|section|main|article)\b))([\s\S]*?)(\1|$)/gi;
+    const staticHtmlTags = [
+        'div', 'span', 'p', 'b', 'strong', 'i', 'em', 'br', 'font', 'u', 's', 'del', 'small', 'sub', 'sup',
+        'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'pre', 'code',
+        'details', 'summary', 'table', 'caption', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'
+    ];
+    const staticHtmlPattern = new RegExp(`<(?:${staticHtmlTags.join('|')})\\b`, 'i');
+    const greetingHtmlFences = () => new RegExp(
+        '(```|~~~)(?:(?:html|xml)\\s*(?=<[a-z!])|\\s*(?=<(?:!doctype|html|head|body|script|style|'
+        + staticHtmlTags.join('|') + '|form|button|input|select|textarea|iframe|section|main|article)\\b))([\\s\\S]*?)(\\1|$)', 'gi');
     const greetingBody = html => html.replace(/<head\b[^>]*>[\s\S]*?<\/head\s*>|<!doctype[^>]*>|<\/?(?:html|body)\b[^>]*>/gi, '');
 
     // Display only: do not rewrite the message used by prompts, the editor or exports.
@@ -817,7 +825,7 @@ window.RPHubUtils = {
         .replace(/<StatusPlaceHolderImpl\s*\/>|^[ \t]*【【】】[ \t]*$/gim, '')
         .replace(/<\/?(?:content|(?:\w+_)?story|(?:\w+_)?option(?:_\d+)?)>/gi, '\n')
         .replace(/^[ \t]*<\/([\w-]+)>[ \t]*$/gm, (match, tag) =>
-            preserveFormatting && /^(?:div|span|p|b|strong|em|font)$/i.test(tag) ? match : '')
+            preserveFormatting && staticHtmlTags.includes(tag.toLowerCase()) ? match : '')
         .replace(/(?:\r?\n[ \t]*){3,}/g, '\n\n')
         .trim();
 
@@ -830,14 +838,14 @@ window.RPHubUtils = {
     };
 
     const createStaticGreeting = (opening) => {
-        if (!/<(?:div|span|p|b|strong|em|br|font)\b/i.test(opening) || !window.DOMPurify?.isSupported) {
+        if (!staticHtmlPattern.test(opening) || !window.DOMPurify?.isSupported) {
             return null;
         }
         const wrapper = document.createElement('div');
         wrapper.className = 'helper-static-html';
         const fragment = window.DOMPurify.sanitize(opening, {
-            ALLOWED_TAGS: ['div', 'span', 'p', 'b', 'strong', 'em', 'br', 'font'],
-            ALLOWED_ATTR: ['style', 'size', 'color'],
+            ALLOWED_TAGS: staticHtmlTags,
+            ALLOWED_ATTR: ['style', 'size', 'color', 'open', 'colspan', 'rowspan'],
             ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false, RETURN_DOM_FRAGMENT: true
         });
         // Read shorthands through CSSOM and rebuild only the static formatting properties.
