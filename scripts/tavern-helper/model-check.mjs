@@ -9,7 +9,9 @@ import { gunzipSync } from 'node:zlib';
 // The gateway is contacted by Node, never configured in the user's installation.
 async function checkLive({ page, vm, wait }, model) {
     const base = 'https://fixture.invalid/v1';
-    const gateway = 'http://127.0.0.1:57321/v1';
+    const port = Number(process.env.RPHUB_LIVE_PORT);
+    assert.ok(Number.isInteger(port) && port > 0 && port <= 65535, 'Set RPHUB_LIVE_PORT to the local Responses gateway port');
+    const gateway = `http://127.0.0.1:${port}/v1`;
     const calls = [];
     const catalog = await fetch(`${gateway}/models`, { redirect: 'error', signal: AbortSignal.timeout(5000) });
     assert.ok(catalog.ok && (await catalog.json()).data.some(item => item.id === model));
@@ -184,6 +186,18 @@ async function checkRoutes({ page, vm, wait, attachApp, width }) {
     await button('base-only').click();
     await workshop.filter({ hasText: 'base-only' }).waitFor();
     assert.equal(await vm(() => v.settings.model), 'shared');
+    await vm(() => { v.settings.apiProviderKeys.custom = ''; });
+    await workshop.click();
+    await provider.selectOption('custom');
+    await button('custom-only').click();
+    await workshop.filter({ hasText: 'custom-only' }).waitFor();
+    assert.deepEqual(lists.at(-1), [custom, undefined]);
+    const input = page.frameLocator('iframe[src*="character/index.html"]').locator('.workshop-input-panel textarea');
+    await input.fill('列车长');
+    const [request] = await Promise.all([page.waitForRequest(`${custom}/chat/completions`), input.press('Enter')]);
+    assert.equal(request.headers().authorization, undefined);
+    assert.equal(request.postDataJSON().model, 'custom-only');
+    await vm(() => { v.settings.apiProviderKeys.custom = 'custom-test'; });
     await workshop.click();
     await button('跟随聊天主模型').click();
     await workshop.filter({ hasText: 'shared' }).waitFor();
@@ -193,7 +207,47 @@ async function checkRoutes({ page, vm, wait, attachApp, width }) {
     await button('跟随聊天主模型').click();
     await vm(() => v.requestLatestSuggestions());
     assert.deepEqual(calls.at(-1), [custom, 'Bearer custom-test', 'shared', 'low']);
+    await checkToolContinuation({ page, vm, wait, custom, main });
     await checkBackups({ page, vm, wait, attachApp, backup, width });
+}
+
+async function checkToolContinuation({ page, vm, wait, custom, main }) {
+    const requests = [];
+    const answer = async route => {
+        const req = route.request();
+        const { model, reasoning_effort, messages } = req.postDataJSON();
+        requests.push([req.url(), req.headers().authorization, model, reasoning_effort,
+            messages.some(m => m.content?.includes('ORIGINAL_PRESET'))]);
+        const useTool = requests.length === 1;
+        if (useTool) await vm(() => {
+            Object.assign(v.settings, { chatProviderId: 'sta1n', model: 'gemini-next', reasoningEffort: 'low', preventTruncation: true });
+            v.presets.find(p => p.name === 'RouteTest').content = 'NEXT_PRESET';
+        });
+        const message = useTool ? { role: 'assistant', content: '', tool_calls: [{
+            id: 'roll', type: 'function', function: { name: 'tool_random', arguments: '{"min":1,"max":6}' }
+        }] } : { role: 'assistant', content: '已抵达。' };
+        await route.fulfill({ headers: { 'access-control-allow-origin': '*' },
+            json: { choices: [{ message, finish_reason: useTool ? 'tool_calls' : 'stop' }] } });
+    };
+    await page.route('**/v1/chat/completions', answer);
+    await vm(() => {
+        v.currentView = 'chat';
+        v.settings.replyAssistEnabled = false;
+        v.activeTools.find(tool => tool.type === 'random_number').enabled = true;
+        v.presets.push({ name: 'RouteTest', enabled: true, role: 'system', content: 'ORIGINAL_PRESET' });
+        v.userInput = '出发';
+        return v.sendMessage();
+    });
+    await wait(() => !v.isConversationBusy);
+    assert.deepEqual(requests, Array(2).fill([`${custom}/chat/completions`, 'Bearer custom-test', 'shared', 'high', true]));
+    await vm(() => {
+        v.settings.preventTruncation = false;
+        v.userInput = '下一站';
+        return v.sendMessage();
+    });
+    assert.deepEqual(requests.at(-1), [`${main}/chat/completions`, 'Bearer main-test', 'gemini-next', 'low', false]);
+    await page.unroute('**/v1/chat/completions', answer);
+    console.log('OK tool continuation keeps provider, model, effort and presets; next turn switches');
 }
 
 async function checkBackups({ page, vm, wait, attachApp, backup, width }) {

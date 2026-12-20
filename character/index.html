@@ -1644,6 +1644,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                         const { type, settings: mainSettings } = event.data;
                         if (type === 'SYNC_SETTINGS' && mainSettings) {
                             // Sync API
+                            api.providerId = mainSettings.providerId;
                             api.url = mainSettings.apiUrl || '';
                             api.key = mainSettings.apiKey || '';
 
@@ -1679,6 +1680,7 @@ You are carrying out a fictional character card creation and editing task. Act a
 
                 localStorage.removeItem('ai_chargen_api');
                 const api = reactive({
+                    providerId: '',
                     url: '',
                     key: '',
                     model: '',
@@ -1686,7 +1688,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                 });
                 const requestWorkshopCompletion = async (messages, { stream, temperature, onContent, replyInTool = false, tools, requireTool = false, onToolCalls }) => {
                     if (!String(api.url || '').trim()) throw new Error('请先填写当前 API 预设的地址');
-                    if (!String(api.key || '').trim()) throw new Error('请先填写当前 API 预设的 Key');
+                    if (api.providerId !== 'custom' && !String(api.key || '').trim()) throw new Error('请先填写当前 API 预设的 Key');
                     if (!String(api.model || '').trim()) throw new Error('请先在主界面选择模型');
                     let rawContent = '';
                     let reasoningText = '';

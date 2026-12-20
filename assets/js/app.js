@@ -769,7 +769,7 @@ const app = createApp({
                     const syncData = {
                         type: 'SYNC_SETTINGS',
                         settings: {
-                            ...workshopConnection.value, model: workshopModel.value.model,
+                            ...workshopConnection.value, ...workshopModel.value,
                             imageGenKey: settings.imageGenKey, imageModel: settings.imageModel,
                             imageStyle: settings.imageStyle, customImageArtists: settings.customImageArtists
                         }
@@ -3580,7 +3580,7 @@ const app = createApp({
         };
 
         const checkApiStatus = async () => {
-            if (!settings.apiUrl || !settings.apiKey) {
+            if (!providerChoices.value.find(provider => provider.id === settings.apiProviderId)?.ready) {
                 apiStatus.value = 'error';
                 return;
             }
@@ -4488,12 +4488,15 @@ const app = createApp({
             const activeToolDepth = Number(options.activeToolDepth) || 0;
             const continueAssistantMessageId = options.continueAssistantMessageId || null;
             const continuationToolCallId = options.continuationToolCallId || null;
-            // Keep tool continuations on the same connection even if the next turn's model changes.
+            // A model switch also rewrites built-in presets. Keep both stable through tool continuations.
             const chatRequest = options.chatRequest || {
-                ...resolveModel('model'), replyInTool: isTruncationEnabled.value,
-                temperature: settings.temperature, stream: settings.stream
+                api: {
+                    ...resolveModel('model'), replyInTool: isTruncationEnabled.value,
+                    temperature: settings.temperature, stream: settings.stream
+                },
+                presets: presets.value.map(normalizePreset).filter(p => isPresetEnabled(p) && p.content.trim())
             };
-            const requestModel = chatRequest.model;
+            const requestModel = chatRequest.api.model;
             const obfuscateInput = /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
@@ -4559,9 +4562,7 @@ const app = createApp({
                 tavernPrompts.filter(prompt => prompt.scan).map(prompt => prompt.content).join('\n'));
 
             // Construct Prompt Parts
-            const enabledPresets = presets.value
-                .map(normalizePreset)
-                .filter(p => isPresetEnabled(p) && p.content.trim())
+            const enabledPresets = chatRequest.presets
                 .map(p => ({ ...p, content: tavern.expand(p.content) }));
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
@@ -4804,7 +4805,7 @@ const app = createApp({
             const createAssistantMessage = (content = '', reasoning = '') => reactive({
                 role: 'assistant',
                 name: currentCharacter.value.name,
-                generatedBy: { providerId: chatRequest.providerId, model: requestModel },
+                generatedBy: { providerId: chatRequest.api.providerId, model: requestModel },
                 content: content || '',
                 reasoning: reasoning || '',
                 id: generateUUID(),
@@ -4879,7 +4880,7 @@ const app = createApp({
                 });
                 appendPendingUiTemplateCorrection(messages);
                 appendNextResponsePrompt(messages, {
-                    replyInTool: chatRequest.replyInTool,
+                    replyInTool: chatRequest.api.replyInTool,
                     cotEnabled: cotPresets.length > 0,
                     useThinkingTag,
                     writingStylePrompt: writingStylePresets
@@ -4923,7 +4924,7 @@ const app = createApp({
                     const inputMessage = messages[inputIndex];
                     const [inputCall, inputResult] = buildUserInputToolMessages(inputMessage.content, `call_${generateUUID()}`);
                     inputMessage.content = '读取 read_user_input 的返回内容，作为本轮用户输入继续回复。'
-                        + (chatRequest.replyInTool ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
+                        + (chatRequest.api.replyInTool ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
                     for (const key of ['_worldInfoEntries', '_enhancedMemoryRecallCount']) {
                         inputResult[key] = inputMessage[key];
                         delete inputMessage[key];
@@ -4964,7 +4965,7 @@ const app = createApp({
                     }, 0);
                 };
                 const responseResult = await requestTrackedChatCompletion({
-                    ...chatRequest,
+                    ...chatRequest.api,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
                     logResponse: true,
