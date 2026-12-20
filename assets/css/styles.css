@@ -1808,12 +1808,6 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 }
 .chat-quick-panel .settings-toggle--compact { position: relative; }
 .chat-quick-panel .compact-range { height: 20px; margin: 0; background: linear-gradient(rgb(var(--gray-300)), rgb(var(--gray-300))) center / 100% 3px no-repeat; }
-.chat-model-slots > .segmented-switch__indicator {
-    inset-block-end: auto;
-    width: calc(100% - 0.5rem);
-    height: calc((100% - 1.25rem) / 3);
-    transform: translateY(calc(var(--slot-index, 0) * (100% + 0.375rem)));
-}
 
 /* ==========================================================================
    Markdown

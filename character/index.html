@@ -372,47 +372,17 @@
                                 d="M4 6h16M4 12h16M4 18h16"></path>
                         </svg>
                     </button>
-                    <!-- 模型切换下拉栏 -->
-                    <details class="dropdown dropdown-end md:dropdown-start flex-1 min-w-0" @keydown.esc="$event.currentTarget.open = false">
-                        <summary
-                            class="relative bg-base-200/50 hover:bg-base-200 py-1 px-4 rounded-xl flex items-center justify-between w-full h-[2.35rem] border border-base-200/60 backdrop-blur-md shadow-inner transition-colors list-none cursor-pointer focus:outline-none">
+                    <button type="button" @click="chooseWorkshopModel" :disabled="!isEmbedded || isGenerating" aria-label="选择角色工坊模型"
+                            class="relative min-w-0 bg-base-200/50 hover:bg-base-200 py-1 px-4 rounded-xl flex items-center justify-between w-full h-[2.35rem] border border-base-200/60 backdrop-blur-md shadow-inner transition-colors">
                             <span
                                 class="text-xs md:text-sm font-mono font-semibold truncate text-base-content w-full text-left">{{
-                                options.customModels[activeModelType] || '未设置模型' }}</span>
+                                api.model || '未设置模型' }}</span>
                             <svg class="w-4 h-4 ml-2 opacity-50 shrink-0" fill="none" stroke="currentColor"
                                 viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
                                     d="M19 9l-7 7-7-7"></path>
                             </svg>
-                        </summary>
-
-                        <ul
-                            class="dropdown-content z-[100] menu p-2 shadow-xl bg-base-100 rounded-2xl w-full md:w-96 mt-2 border border-base-200/50">
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('quality')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'quality'}"
-                                    class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.quality || '未设置' }}</span>
-                                </a>
-                            </li>
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('balanced')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'balanced'}"
-                                    class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.balanced || '未设置' }}</span>
-                                </a>
-                            </li>
-                            <li>
-                                <a onclick="this.closest('details').removeAttribute('open')"
-                                    @click="setActiveModel('fast')"
-                                    :class="{'bg-base-200/80 font-bold': activeModelType === 'fast'}" class="py-3 px-4">
-                                    <span class="font-mono text-xs w-full truncate">{{ options.customModels.fast || '未设置' }}</span>
-                                </a>
-                            </li>
-                        </ul>
-                    </details>
+                    </button>
 
 
                 </div>
@@ -1656,23 +1626,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                     nextTick(() => { body.scrollTop = body.scrollHeight; });
                 });
 
-                // Active Model Type
-                const activeModelType = ref('balanced'); // 'quality', 'balanced', 'fast'
-
-                const setActiveModel = (type) => {
-                    activeModelType.value = type;
-                    api.model = options.customModels[type];
-                    api.stream = true;
-                };
-
-                const getActiveModelTypeFromMainSettings = (mainSettings) => {
-                    const selectedModel = String(mainSettings.model || '');
-                    if (!selectedModel) return null;
-                    if (selectedModel === mainSettings.fastModel) return 'fast';
-                    if (selectedModel === mainSettings.balancedModel) return 'balanced';
-                    if (selectedModel === mainSettings.qualityModel) return 'quality';
-                    return null;
-                };
+                const chooseWorkshopModel = () => window.parent.postMessage({ type: 'WORKSHOP_SELECT_MODEL' }, '*');
 
                 // Previews render in an isolated frame, so hand them the shared UI font stack.
                 const getWorkshopFontCss = () => getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim();
@@ -1703,15 +1657,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                                 mainSettings.customImageArtists
                             );
 
-                            // Sync Models
-                            options.customModels.quality = mainSettings.qualityModel || '';
-                            options.customModels.balanced = mainSettings.balancedModel || '';
-                            options.customModels.fast = mainSettings.fastModel || '';
-                            const syncedModelType = getActiveModelTypeFromMainSettings(mainSettings);
-                            if (syncedModelType) activeModelType.value = syncedModelType;
-
-                            // Update current active api.model
-                            api.model = options.customModels[activeModelType.value] || mainSettings.model || '';
+                            api.model = mainSettings.model || '';
                         }
                     });
 
@@ -1728,12 +1674,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                 const options = reactive({
                     imageGenKey: '',
                     imageModel: 'nai-diffusion-4-5-full',
-                    imageArtists: cardUtils.getImageStyleArtists('vertical'),
-                    customModels: {
-                        quality: '',
-                        balanced: '',
-                        fast: ''
-                    }
+                    imageArtists: cardUtils.getImageStyleArtists('vertical')
                 });
 
                 localStorage.removeItem('ai_chargen_api');
@@ -2847,10 +2788,6 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                         showToast(`触发：发送消息 "${text}"`, 'info');
                     };
                     nextTick(autoResize);
-                    document.addEventListener('pointerdown', event => {
-                        const menu = document.querySelector('header details.dropdown[open]');
-                        if (menu && !menu.contains(event.target)) menu.open = false;
-                    });
                 });
 
                 // Avatar Caching Logic
@@ -3441,8 +3378,7 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     prompt,
                     api,
                     options,
-                    activeModelType,
-                    setActiveModel,
+                    chooseWorkshopModel,
                     currentCharacterIndex,
                     currentCharacter,
                     worldInfo,

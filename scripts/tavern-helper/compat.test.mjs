@@ -5,6 +5,7 @@ globalThis.window = {
     RPHubBuiltinContent: {},
     RPHubUtils: { generateUUID: () => 'test' }
 };
+globalThis.document = { currentScript: { src: new URL('../../assets/js/core-utils.js', import.meta.url).href } };
 await import('../../assets/js/core-utils.js');
 await import('../../assets/js/data-services.js');
 await import('../../assets/js/tavern-compat.js');

@@ -106,6 +106,12 @@ export async function checkEnhanced({ page, vm, load, boot, wait, readyFrames, r
     assert.equal(await vm(async () => !!await RPHubStorage.getStoredValue('tavern_runtime_' + 'a'.repeat(64))), false);
     assert.equal(await status(), meta.sha256);
     assert.equal(await vm(() => v.tavernHelper.pack.enabled), false);
+    await button('增强包许可').click();
+    const notices = page.getByRole('dialog', { name: '增强包许可' });
+    await notices.locator('pre').filter({ hasText: 'JS-Slash-Runner' }).waitFor();
+    assert.ok(await notices.locator('pre').textContent() === archive.notices);
+    await notices.getByRole('button', { name: '关闭' }).click();
+    await notices.waitFor({ state: 'hidden' });
     await noFrames();
     const session = await page.context().newCDPSession(page);
     const heap = async () => {

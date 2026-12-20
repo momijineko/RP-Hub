@@ -978,44 +978,23 @@
             tags: { type: Array, default: () => [] },
             models: { type: Array, default: () => [] },
             currentModel: { type: String, default: '' },
-            slotModels: { type: Array, default: () => [] }
+            label: String,
+            providers: { type: Array, default: () => [] },
+            providerId: String,
+            canFollow: Boolean,
+            following: Boolean,
+            loading: Boolean,
+            error: String
         },
-        emits: ['close', 'select', 'select-slots', 'update:search-query', 'update:active-tag'],
-        data() {
-            return {
-                activeSlot: 0,
-                draftSlotModels: ['', '', '']
-            };
-        },
-        computed: {
-            selectedModel() {
-                return this.target === 'quickModels' ? this.draftSlotModels[this.activeSlot] : this.currentModel;
-            }
-        },
-        watch: {
-            show(visible) {
-                if (visible && this.target === 'quickModels') {
-                    this.activeSlot = 0;
-                    this.draftSlotModels = [0, 1, 2].map(index => this.slotModels[index] || '');
-                }
-            }
-        },
+        emits: ['close', 'select', 'browse', 'refresh', 'update:search-query', 'update:active-tag'],
         methods: {
             selectionClass(active) {
                 return active ? 'border-primary-400 bg-primary-50 text-primary-700'
                     : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50';
-            },
-            chooseModel(modelId) {
-                if (this.target !== 'quickModels') {
-                    this.$emit('select', modelId);
-                    return;
-                }
-                this.draftSlotModels[this.activeSlot] = this.draftSlotModels[this.activeSlot] === modelId ? '' : modelId;
-                this.$emit('select-slots', [...this.draftSlotModels]);
             }
         },
         template: `
-            <modal-shell :show="show" overlay-class="z-50 p-3 sm:p-4"
+            <modal-shell :show="show" close-on-backdrop @close="$emit('close')" overlay-class="z-[110] p-3 sm:p-4"
                     panel-class="model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden">
                     <section class="flex min-h-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
                         @keydown.esc.stop="$emit('close')">
@@ -1026,21 +1005,32 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zM9 9h6v6H9z"></path>
                                     </svg>
                                 </div>
-                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '聊天主模型' : '选择模型' }}</h3>
+                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ label || '选择模型' }}</h3>
                             </div>
+                            <button type="button" @click="$emit('refresh')" :disabled="loading"
+                                class="ml-auto flex h-10 w-10 shrink-0 items-center justify-center text-primary-600"
+                                title="刷新模型列表" aria-label="刷新模型列表">
+                                <svg class="h-5 w-5" :class="{ 'animate-spin': loading }" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                </svg>
+                            </button>
                             <button type="button" @click="$emit('close')" aria-label="关闭模型选择" class="modal-close-button flex h-10 w-10 shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
                                 </svg>
                             </button>
                         </div>
-                        <div v-if="target === 'quickModels'" class="grid shrink-0 grid-cols-3 gap-2 px-4 pt-3 sm:px-5" role="group" aria-label="聊天主模型槽位">
-                            <button v-for="(_, index) in draftSlotModels" :key="index" type="button"
-                                @click="activeSlot = index" :aria-pressed="activeSlot === index"
-                                class="min-w-0 rounded-xl border p-2.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
-                                :class="selectionClass(activeSlot === index)">
-                                <span class="mb-1 flex items-center justify-between text-xs font-semibold">槽位 {{ index + 1 }}<span v-if="activeSlot === index" class="h-1.5 w-1.5 rounded-full bg-primary-600" aria-hidden="true"></span></span>
-                                <span class="block truncate text-[11px] font-mono" :title="draftSlotModels[index]">{{ draftSlotModels[index] || '未选择' }}</span>
+                        <div v-if="providers.length" class="flex shrink-0 items-center gap-2 px-4 pt-3 sm:px-5">
+                            <select :value="providerId" @change="$emit('browse', $event.target.value)" aria-label="模型服务商"
+                                class="h-11 min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 text-sm font-semibold text-gray-800 focus:border-primary-400">
+                                <option v-for="provider in providers" :key="provider.id" :value="provider.id">
+                                    {{ provider.name }}{{ provider.ready ? '' : '（未配置）' }}
+                                </option>
+                            </select>
+                            <button v-if="canFollow" type="button" @click="$emit('select', '')" :aria-pressed="following"
+                                class="h-11 shrink-0 rounded-lg border px-2 text-xs font-semibold" :class="selectionClass(following)">
+                                跟随聊天主模型
                             </button>
                         </div>
                         <div class="flex shrink-0 flex-col gap-3 px-4 py-3 sm:px-5">
@@ -1067,20 +1057,23 @@
                                 </button>
                             </div>
                         </div>
-                        <div class="model-selector-list min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gray-50/40 p-3 custom-scrollbar sm:p-4">
-                            <div v-if="models.length === 0" class="flex min-h-full flex-col items-center justify-center gap-3 py-8 text-sm text-gray-500">
+                        <div :key="providerId" class="model-selector-list min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gray-50/40 p-3 custom-scrollbar sm:p-4">
+                            <div v-if="loading || error" role="status" class="py-8 text-center text-sm text-gray-500 [overflow-wrap:anywhere]">
+                                {{ loading ? '正在获取模型…' : error }}
+                            </div>
+                            <div v-else-if="models.length === 0" class="flex min-h-full flex-col items-center justify-center gap-3 py-8 text-sm text-gray-500">
                                 <svg class="h-9 w-9 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="m21 21-5-5m2-6a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                                 </svg>
                                 未找到可选模型
                             </div>
                             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="可选模型">
-                                <button v-for="model in models" :key="model.id" type="button" @click="chooseModel(model.id)"
-                                    :aria-label="model.id" :aria-pressed="selectedModel === model.id" :title="model.id"
+                                <button v-for="model in models" :key="model.id" type="button" @click="$emit('select', model.id)"
+                                    :aria-label="model.id" :aria-pressed="currentModel === model.id" :title="model.id"
                                     class="flex min-h-[56px] min-w-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 focus-visible:outline-offset-2"
-                                    :class="selectedModel === model.id ? 'border-primary-400 bg-primary-50 text-primary-800' : 'border-gray-200 bg-white text-gray-800 hover:border-primary-200 hover:bg-primary-50/40'">
+                                    :class="currentModel === model.id ? 'border-primary-400 bg-primary-50 text-primary-800' : 'border-gray-200 bg-white text-gray-800 hover:border-primary-200 hover:bg-primary-50/40'">
                                     <span class="min-w-0 flex-1 text-sm font-semibold leading-5 [overflow-wrap:anywhere]">{{ model.id }}</span>
-                                    <svg class="h-5 w-5 shrink-0 text-primary-600" :class="{ invisible: selectedModel !== model.id }"
+                                    <svg class="h-5 w-5 shrink-0 text-primary-600" :class="{ invisible: currentModel !== model.id }"
                                         fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="m6 12 4 4 8-8"></path>
                                     </svg>
@@ -2301,7 +2294,7 @@
                             <div class="usage-row__main">
                                 <div class="usage-row__model" :title="record.model">{{ record.model || '未知模型' }}</div>
                                 <div class="usage-row__meta">
-                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ typeLabels[getCategory(record.type)] }}</span>
+                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ record.type === 'anko' ? '安科' : record.type === 'reply_assist' ? '回复建议' : typeLabels[getCategory(record.type)] }}</span>
                                     <time>{{ formatTime(record.timestamp) }}</time>
                                     <span v-if="formatDuration(record.durationMs)">{{ formatDuration(record.durationMs) }}</span>
                                     <span v-if="formatOutputSpeed(record)">{{ formatOutputSpeed(record) }}</span>

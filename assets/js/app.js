@@ -353,7 +353,8 @@ const app = createApp({
         const modelSearchQuery = ref('');
         const activeModelTag = ref('all');
         const characterSearchQuery = ref('');
-        const availableModels = ref([]);
+        const selectorProviderId = ref('');
+        const modelCatalogs = reactive(new Map());
         const toasts = ref([]);
         let toastIdSeed = 0;
         const chatContainer = ref(null);
@@ -594,7 +595,11 @@ const app = createApp({
             apiProviderId: DEFAULT_API_PROVIDER_ID,
             apiProviderKeys: {},
             customApiUrl: '',
-            model: DEFAULT_API_CONFIG.qualityModel,
+            model: DEFAULT_API_CONFIG.model,
+            chatProviderId: '',
+            assistModel: '',
+            assistProviderId: '',
+            assistReasoningEffort: 'none',
             contextSize: MAX_CONTEXT_SIZE,
             temperature: 1.0,
             reasoningEffort: '',
@@ -604,6 +609,7 @@ const app = createApp({
             useCharacterBackground: true,
             immersiveMode: false,
             showLatestUsageBar: false,
+            showAnkoButton: false,
             preventTruncation: false,
             styleFilterEnabled: true,
             replyAssistEnabled: true,
@@ -619,6 +625,7 @@ const app = createApp({
             imageModel: 'nai-diffusion-4-5-full',
             imageSize: '竖图',
             imageGenCount: 2,
+            // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
             fastModel: DEFAULT_API_CONFIG.fastModel
@@ -642,6 +649,7 @@ const app = createApp({
             icon: ''
         };
         const customApiProviderOptions = [customApiProviderOption];
+        const modelProviders = [...apiProviderOptions, ...customApiProviderOptions];
         const isCustomApiProviderId = (id) => id === 'custom';
         const normalizeApiProviderUrl = (url) => String(url || '').replace(/\/+$/, '').toLowerCase();
         const getApiProviderById = (id) => apiProviderOptions.find(provider => provider.id === id);
@@ -667,7 +675,7 @@ const app = createApp({
                 settings.apiProviderKeys.custom = settings.apiKey || settings.apiProviderKeys.custom2 || '';
             }
             delete settings.apiProviderKeys.custom2;
-            [...apiProviderOptions, ...customApiProviderOptions].forEach(provider => {
+            modelProviders.forEach(provider => {
                 if (typeof settings.apiProviderKeys[provider.id] !== 'string') {
                     settings.apiProviderKeys[provider.id] = '';
                 }
@@ -723,13 +731,48 @@ const app = createApp({
             }
         });
 
+        const providerConnection = id => {
+            const provider = modelProviders.find(item => item.id === id);
+            if (!provider) return { apiUrl: '', apiKey: '' };
+            if (id === settings.apiProviderId) return { apiUrl: settings.apiUrl, apiKey: settings.apiKey };
+            return {
+                apiUrl: isCustomApiProviderId(id) ? settings.customApiUrl : provider.apiUrl,
+                apiKey: settings.apiProviderKeys[id] || ''
+            };
+        };
+        const chatProviderId = computed(() => settings.chatProviderId || settings.apiProviderId);
+        const workshopSelection = ref(null);
+        const workshopModel = computed(() => workshopSelection.value || {
+            providerId: chatProviderId.value, model: settings.model
+        });
+        const workshopConnection = computed(() => providerConnection(workshopModel.value.providerId));
+        const modelRoutes = {
+            model: { label: '聊天主模型', provider: 'chatProviderId', effort: 'reasoningEffort' },
+            assistModel: { label: '安科与回复建议模型', provider: 'assistProviderId', effort: 'assistReasoningEffort' }
+        };
+        const modelProviderId = target => target !== 'model' && settings[target]
+            ? settings[modelRoutes[target].provider] : chatProviderId.value;
+        const resolveModel = target => {
+            const route = modelRoutes[target];
+            const providerId = modelProviderId(target);
+            return {
+                ...providerConnection(providerId), providerId,
+                model: settings[target] || settings.model,
+                reasoningEffort: settings[route.effort]
+            };
+        };
+
         const syncSettingsToGenerator = () => {
-            const iframe = document.querySelector('iframe[src*="character"]');
+            const iframe = document.querySelector('iframe[src*="character/index.html"]');
             if (iframe && iframe.contentWindow) {
                 try {
                     const syncData = {
                         type: 'SYNC_SETTINGS',
-                        settings: JSON.parse(JSON.stringify(settings))
+                        settings: {
+                            ...workshopConnection.value, model: workshopModel.value.model,
+                            imageGenKey: settings.imageGenKey, imageModel: settings.imageModel,
+                            imageStyle: settings.imageStyle, customImageArtists: settings.customImageArtists
+                        }
                     };
                     iframe.contentWindow.postMessage(syncData, '*');
                 } catch (e) {
@@ -793,9 +836,14 @@ const app = createApp({
                 return;
             }
 
-            if (event.data && event.data.type === 'WORKSHOP_READY') {
+            if (event.data?.type === 'WORKSHOP_READY' || event.data?.type === 'WORKSHOP_SELECT_MODEL') {
                 if (event.source !== document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return;
-                syncSettingsToGenerator();
+                if (event.data.type === 'WORKSHOP_SELECT_MODEL') openModelSelector('workshopModel');
+                else {
+                    workshopSelection.value = null;
+                    syncSettingsToGenerator();
+                }
+                return;
             }
 
             if (event.data?.type === 'WORKSHOP_IMPORT_AND_PLAY') {
@@ -847,50 +895,11 @@ const app = createApp({
             }
         });
 
-        watch(() => [settings.apiUrl, settings.apiKey, settings.model], ([, , newModel]) => {
-            if (newModel !== settings.fastModel && newModel !== settings.balancedModel) {
-                settings.qualityModel = newModel; // 确保 qualityModel 也同步更新
-            }
+        watch(() => [workshopConnection.value, workshopModel.value.model, settings.imageGenKey, settings.imageModel,
+            settings.imageStyle, settings.customImageArtists], syncSettingsToGenerator);
 
-
-
-            // Update currentModelMode based on the actual selected model
-            if (newModel === settings.fastModel) {
-                currentModelMode.value = 'fast';
-            } else if (newModel === settings.balancedModel) {
-                currentModelMode.value = 'balanced';
-            } else {
-                currentModelMode.value = 'quality';
-            }
-
-            syncSettingsToGenerator();
-        });
-
-        // Watch image gen and model settings for sync
-        watch(() => [settings.imageGenKey, settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageGenCount, settings.qualityModel, settings.balancedModel, settings.fastModel, settings.uiTemplateModel], () => {
-            syncSettingsToGenerator();
-        });
-
-        const currentModelMode = ref('quality');
         const isGeminiModel = computed(() => /gemini/i.test(String(settings.model || '')));
         const isTruncationEnabled = computed(() => isGeminiModel.value && settings.preventTruncation);
-        const modelMode = computed({
-            get: () => {
-                return currentModelMode.value;
-            },
-            set: (val) => {
-                currentModelMode.value = val;
-                if (val === 'fast') {
-                    settings.model = settings.fastModel;
-                } else if (val === 'balanced') {
-                    settings.model = settings.balancedModel;
-                } else {
-                    settings.model = settings.qualityModel;
-                }
-                showModelSelector.value = false;
-                showChatModelSelector.value = false;
-            }
-        });
         const reasoningEffortOptions = [
             { value: 'none', label: '关闭' },
             { value: 'low', label: '低（Low）' },
@@ -904,15 +913,20 @@ const app = createApp({
             set: index => { settings.reasoningEffort = reasoningEffortOptions[index]?.value || ''; }
         });
         const reasoningEffortLabel = computed(() => reasoningEffortOptions[reasoningEffortSlider.value].label);
-        const chatModelSlots = computed(() => [
-            { mode: 'quality', model: settings.qualityModel },
-            { mode: 'balanced', model: settings.balancedModel },
-            { mode: 'fast', model: settings.fastModel }
-        ]);
-        const selectChatModelSlot = (slot) => {
-            if (!slot?.model) return;
-            currentModelMode.value = slot.mode;
-            settings.model = slot.model;
+        const normalizeModelSettings = () => {
+            const modelId = value => typeof value === 'string' ? value.trim() : '';
+            settings.model = [settings.model, settings.qualityModel, settings.balancedModel, settings.fastModel]
+                .map(modelId).find(Boolean) || '';
+            for (const [target, { provider, effort }] of Object.entries(modelRoutes)) {
+                settings[target] = modelId(settings[target]);
+                if (settings[provider] === 'custom2') settings[provider] = 'custom';
+                if (!settings[target]) settings[provider] = '';
+                else if (!settings[provider]) settings[provider] = settings.apiProviderId;
+                if (settings[effort] === 'xhigh') settings[effort] = 'max';
+                if (!reasoningEffortOptions.some(option => option.value === settings[effort])) {
+                    settings[effort] = target === 'model' ? '' : 'none';
+                }
+            }
         };
 
 
@@ -1423,8 +1437,11 @@ const app = createApp({
             toast: (...args) => showToast(...args)
         });
         const requestTrackedChatCompletion = (options, type) => {
-            const apiUrl = settings.apiUrl;
-            const request = { url: buildApiEndpoint(apiUrl, 'chat/completions'), apiKey: settings.apiKey, ...options };
+            const { apiUrl = settings.apiUrl, apiKey = settings.apiKey, providerId, ...params } = options;
+            if (!apiUrl || !params.model || (providerId && !isCustomApiProviderId(providerId) && !apiKey?.trim())) {
+                throw new Error('请先在设置中配置所选服务商的 API 地址、Key 和模型');
+            }
+            const request = { url: buildApiEndpoint(apiUrl, 'chat/completions'), apiKey, ...params };
             return requestChatCompletion({ ...request, onUsage: (usage, metrics) => recordApiUsage(usage, {
                 type, model: request.model, apiUrl, apiKey: request.apiKey, ...metrics
             }) });
@@ -1435,7 +1452,7 @@ const app = createApp({
                     throw new Error('请等待当前操作完成后再试');
                 }
                 if (currentCharacter.value) saveGlobalUiTemplateRuntimeForCharacter();
-                await saveData({ forBackup: true });
+                if (!await saveData({ forBackup: true })) throw new Error('当前设置未能保存，请稍后重试');
             },
             toast: (...args) => showToast(...args)
         });
@@ -1725,6 +1742,8 @@ const app = createApp({
                     global_ui_templates: globalUiTemplates.value, active_tools: normalizeActiveTools()
                 };
                 if (saveCharacters) values.characters = characters.value;
+                // The snapshot also needs default worldbook settings before the first slider change.
+                if (options.forBackup) values.worldinfo_settings = worldInfoSettings;
                 if (_initComplete) {
                     values.user = user;
                     values.user_profiles = userProfiles.value;
@@ -1842,7 +1861,7 @@ const app = createApp({
                     normalizeApiProviderSettings();
                 }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
-                if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
+                normalizeModelSettings();
                 if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
                     settings.imageModel = imageModelOptions[0].value;
                 }
@@ -3113,9 +3132,46 @@ const app = createApp({
         // Chat, summary and analysis models must write text, so embedding models are left out of their lists, and one
         // already saved as the summary or analysis model (picked earlier, or brought in with old settings) is cleared.
         const isEmbeddingModelId = id => /embedding/i.test(String(id || ''));
-        const selectableModels = computed(() => ['quickModels', 'memoryClassicModel', 'uiTemplateModel'].includes(modelSelectionTarget.value)
-            ? availableModels.value.filter(model => !isEmbeddingModelId(model.id))
-            : availableModels.value);
+        const modelLabel = (providerId, model) => {
+            const provider = modelProviders.find(item => item.id === providerId);
+            return model ? `${provider?.name || '服务商不可用'} · ${model}` : '';
+        };
+        const routedField = target => {
+            const route = modelRoutes[target];
+            const providerId = modelProviderId(target);
+            const canFollow = target !== 'model';
+            const following = canFollow && !settings[target];
+            return {
+                label: route.label, providerId, model: settings[target], canFollow, following,
+                effort: route.effort,
+                value: following ? '跟随聊天主模型' : modelLabel(providerId, settings[target])
+            };
+        };
+        const modelFields = computed(() => ({
+            model: routedField('model'),
+            assistModel: routedField('assistModel'),
+            memoryClassicModel: { label: '记忆总结模型', value: memorySettings.classicModel },
+            memoryEmbeddingModel: { label: '记忆向量模型', value: memorySettings.embeddingModel },
+            uiTemplateModel: { label: '变量分析模型', value: settings.uiTemplateModel }
+        }));
+        const selectorField = computed(() => modelSelectionTarget.value === 'workshopModel'
+            ? { ...workshopModel.value, label: '角色工坊模型', canFollow: true, following: !workshopSelection.value }
+            : modelFields.value[modelSelectionTarget.value]);
+        const selectorModel = computed(() => {
+            const field = selectorField.value;
+            if (!field.providerId) return field.value;
+            return !field.following && selectorProviderId.value === field.providerId ? field.model : '';
+        });
+        const providerChoices = computed(() => modelProviders.map(({ id, name }) => {
+            const { apiUrl, apiKey } = providerConnection(id);
+            return { id, name, ready: !!apiUrl?.trim() && (isCustomApiProviderId(id) || !!apiKey?.trim()) };
+        }));
+        const selectorCatalog = computed(() => modelCatalogs.get(selectorProviderId.value));
+        const selectableModels = computed(() => {
+            const models = selectorCatalog.value?.models || [];
+            return modelSelectionTarget.value === 'memoryEmbeddingModel'
+                ? models : models.filter(model => !isEmbeddingModelId(model.id));
+        });
         watch(() => [memorySettings.classicModel, settings.uiTemplateModel], ([classicModel, analysisModel]) => {
             if (isEmbeddingModelId(classicModel)) memorySettings.classicModel = '';
             if (isEmbeddingModelId(analysisModel)) settings.uiTemplateModel = '';
@@ -3348,9 +3404,11 @@ const app = createApp({
             clearCaches: clearMessageRenderCaches,
             contentUsesHtmlFrame,
             decorateMemoryCitations,
+            renderHelperMarkdown,
             renderMarkdown: renderMessageMarkdown
         } = createMessageRenderer({
             processRegex,
+            createStaticGreeting: cardUtils.createStaticGreeting,
             replaceUserPlaceholder: replaceUserNamePlaceholder,
             createExecutableHtmlIframe,
             marked,
@@ -3368,12 +3426,13 @@ const app = createApp({
             const displayed = tavern.displayText(text, message);
             const isOpening = message && message === chatHistory.value[0]
                 && (Number.isInteger(message.greetingIndex) || cardUtils.playableGreetings(currentCharacter.value).includes(message.content));
-            if (displayed !== text && !cardUtils.helperText(displayed, isOpening)) return '';
             const replaced = replaceUserNamePlaceholder(displayed);
             const filtered = skipRegex ? replaced : filterBlockedStyleText(replaced);
+            const visible = cardUtils.helperText(filtered, isOpening);
+            if (displayed !== text && !visible) return '';
+            if (visible && DOMPurify.isSupported) return renderHelperMarkdown(visible, !!isOpening);
             const emptyText = tavern.ui.active ? '酒馆助手 · 交互界面' : undefined;
-            if (isOpening) return cardUtils.renderStaticGreeting(filtered, emptyText);
-            return cardUtils.renderHelperFallback(filtered, emptyText);
+            return cardUtils.renderHelperFallback(visible, emptyText);
         };
 
         const messageUsesHtmlFrame = (msg) => {
@@ -3431,73 +3490,75 @@ const app = createApp({
         };
 
         // API & Models
-        const fetchModels = async (isManual = false) => {
-            const apiKey = String(settings.apiKey || '').trim();
-            if (!apiKey) {
-                if (isManual) showToast('请先填写当前 API 预设的 Key', 'info');
+        // Each request owns its own entry. A late response cannot replace another provider's list.
+        watch(() => modelProviders.map(({ id }) => providerConnection(id)), (connections, previous) => {
+            connections.forEach(({ apiUrl, apiKey }, index) => {
+                if (apiUrl !== previous[index].apiUrl || apiKey !== previous[index].apiKey) {
+                    modelCatalogs.delete(modelProviders[index].id);
+                }
+            });
+        });
+        const fetchModels = async (isManual = false, providerId = settings.apiProviderId) => {
+            const provider = providerChoices.value.find(item => item.id === providerId);
+            const cached = modelCatalogs.get(providerId);
+            if (cached?.loading || (!isManual && cached && !cached.error)) return;
+            const entry = reactive({ loading: false, models: [], error: '' });
+            modelCatalogs.set(providerId, entry);
+            if (!provider?.ready) {
+                entry.error = `请先在设置中配置${provider?.name || '该服务商'}的连接`;
+                if (isManual) showToast(entry.error, 'info');
                 return;
             }
+            const { apiUrl, apiKey } = providerConnection(providerId);
+            entry.loading = true;
             try {
-                if (isManual) showToast('正在获取模型列表...', 'info');
-                const url = buildApiEndpoint(settings.apiUrl, 'models');
-                const data = await requestJson({ url, apiKey });
-                availableModels.value = data.data || [];
-                if (isManual) showToast(`成功获取 ${availableModels.value.length} 个模型`, 'success');
+                const data = await requestJson({ url: buildApiEndpoint(apiUrl, 'models'), apiKey: apiKey.trim() });
+                if (!Array.isArray(data?.data)) throw new Error('模型列表格式不正确');
+                const ids = data.data.map(model => model?.id).filter(id => typeof id === 'string' && id.trim());
+                entry.models = [...new Set(ids)].map(id => ({ id }));
+                if (isManual && modelCatalogs.get(providerId) === entry && !showModelSelector.value) {
+                    showToast(`已获取 ${provider.name} 的 ${entry.models.length} 个模型`, 'success');
+                }
             } catch (error) {
-                console.error(error);
-                showToast('获取模型失败: ' + error.message, 'error');
+                entry.error = '获取模型失败: ' + error.message;
+                if (isManual && modelCatalogs.get(providerId) === entry && !showModelSelector.value) {
+                    showToast(entry.error, 'error');
+                }
+            } finally {
+                entry.loading = false;
             }
         };
 
+        const browseProvider = providerId => {
+            selectorProviderId.value = providerId;
+            modelSearchQuery.value = modelSelectionTarget.value === 'memoryEmbeddingModel' ? 'embedding' : '';
+            activeModelTag.value = 'all';
+            void fetchModels(false, providerId);
+        };
         const openModelSelector = (target) => {
             modelSelectionTarget.value = target;
-            if (target === 'memoryEmbeddingModel') {
-                modelSearchQuery.value = 'embedding';
-                activeModelTag.value = 'all';
-            } else if (modelSearchQuery.value === 'embedding') {
-                modelSearchQuery.value = '';
-            }
+            showChatModelSelector.value = false;
+            const providerId = selectorField.value.providerId;
+            browseProvider(modelProviders.some(item => item.id === providerId) ? providerId : settings.apiProviderId);
             showModelSelector.value = true;
         };
 
-        const selectQuickModels = (models) => {
-            const previousModel = settings.model;
-            const [qualityModel, balancedModel, fastModel] = models;
-            settings.qualityModel = qualityModel || '';
-            settings.balancedModel = balancedModel || '';
-            settings.fastModel = fastModel || '';
-            const activeSlot = chatModelSlots.value.find(slot => slot.mode === currentModelMode.value && slot.model)
-                || chatModelSlots.value.find(slot => slot.model);
-            if (activeSlot) {
-                currentModelMode.value = activeSlot.mode;
-                settings.model = activeSlot.model;
-            } else {
-                settings.model = previousModel;
-            }
-        };
-
         const selectModel = (modelId) => {
-            if (modelSelectionTarget.value === 'memoryEmbeddingModel') {
+            const target = modelSelectionTarget.value;
+            const route = modelRoutes[target];
+            if (route) {
+                if (!modelId && target === 'model') return;
+                settings[route.provider] = modelId ? selectorProviderId.value : '';
+                settings[target] = modelId;
+            } else if (target === 'workshopModel') {
+                workshopSelection.value = modelId ? { model: modelId, providerId: selectorProviderId.value } : null;
+            } else if (target === 'memoryEmbeddingModel') {
                 memorySettings.embeddingModel = modelId;
-                showModelSelector.value = false;
-                return;
-            }
-            if (modelSelectionTarget.value === 'memoryClassicModel') {
+            } else if (target === 'memoryClassicModel') {
                 memorySettings.classicModel = modelId;
-                showModelSelector.value = false;
-                return;
+            } else if (target === 'uiTemplateModel') {
+                settings.uiTemplateModel = modelId;
             }
-
-            settings[modelSelectionTarget.value] = modelId;
-
-            if (
-                (modelSelectionTarget.value === 'qualityModel' && currentModelMode.value === 'quality') ||
-                (modelSelectionTarget.value === 'balancedModel' && currentModelMode.value === 'balanced') ||
-                (modelSelectionTarget.value === 'fastModel' && currentModelMode.value === 'fast')
-            ) {
-                settings.model = modelId;
-            }
-
             showModelSelector.value = false;
         };
 
@@ -3724,22 +3785,21 @@ const app = createApp({
         const anko = window.useAnko({
             busy: isConversationBusy,
             scope: () => JSON.stringify([currentView.value, currentCharacter.value?.uuid,
-                activeStorySessionId.value, activeStoryBranchId.value, isConversationBusy.value]),
+                activeStorySessionId.value, activeStoryBranchId.value, isConversationBusy.value, settings.showAnkoButton]),
             scopeHistory: () => JSON.stringify([currentCharacter.value?.uuid,
                 activeStorySessionId.value, activeStoryBranchId.value,
                 chatHistory.value.map(m => [m.id, m.content])]),
             submit: (content, record) => submitChatTurn(content, [], Date.now(), record),
             requestTable: async (question, signal) => {
-                if (!settings.apiUrl || !settings.model) throw new Error('请先配置 API 地址并选择对话模型');
                 const recent = postprocessChatHistory(chatHistory.value.slice(-12))
                     .map(m => `${m.name || m.role}：${parseCot(m.content).main}`).join('\n').slice(-12000);
                 const result = await requestTrackedChatCompletion({
-                    model: settings.model, temperature: settings.temperature, stream: false, signal,
+                    ...resolveModel('assistModel'), temperature: settings.temperature, stream: false, signal,
                     messages: [{ role: 'system', content: `你是安科骰表编辑。根据角色和最近剧情，围绕玩家问题或一个尚未揭晓的悬念出题。
 给出四个彼此互斥、具体、下一段就能演绎的结果，按顺势、合理变化、意外、罕见转折排列。尊重已知事实，不替玩家决定行动或感情。
 只返回 JSON：{"question":"问题","outcomes":["结果一","结果二","结果三","结果四"]}。问题和各项尽量在30字以内。不要标序号、掷骰或续写。` },
                     { role: 'user', content: `${getCurrentCharacterPrompt()}\n${buildUserInfoPrompt()}\n最近剧情：\n${recent}\n${question ? `指定问题：${question}` : '请自由出题。'}` }]
-                }, 'chat');
+                }, 'anko');
                 return parseCot(result.content).main;
             }
         });
@@ -3751,9 +3811,6 @@ const app = createApp({
             scope: () => JSON.stringify([currentCharacter.value?.uuid,
                 activeStorySessionId.value, activeStoryBranchId.value]),
             requestSuggestions: async (index, signal) => {
-                if (!settings.apiUrl || !settings.model) {
-                    throw new Error('请先配置对话主模型和 API 地址。');
-                }
                 const previous = chatHistory.value[index].replySuggestions;
                 const refresh = Array.isArray(previous) ? `\n请换一组行动，避免重复这些选项：${JSON.stringify(previous)}` : '';
                 const history = postprocessChatHistory(chatHistory.value.slice(Math.max(0, index - 7), index + 1))
@@ -3761,7 +3818,7 @@ const app = createApp({
                     .join('\n')
                     .slice(-8000);
                 const response = await requestTrackedChatCompletion({
-                    model: settings.model,
+                    ...resolveModel('assistModel'),
                     temperature: Math.min(settings.temperature, 0.8),
                     stream: false,
                     signal,
@@ -3771,7 +3828,7 @@ const app = createApp({
 只返回 JSON：{"suggestions":["选项一","选项二","选项三"]}。` },
                         { role: 'user', content: `${getCurrentCharacterPrompt()}\n用户设定：${buildUserInfoPrompt()}\n对话：\n${history}${refresh}` }
                     ]
-                }, 'chat');
+                }, 'reply_assist');
                 const text = parseCot(response.content).main.trim()
                     .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
                 return JSON.parse(text)?.suggestions;
@@ -4403,7 +4460,7 @@ const app = createApp({
         const wrapAnalysis = (tag, text) => text
             ? `<${tag}>\n${text.replace(/<\s*\/?\s*(?:thinking|think|cot)\s*>/gi, '')}\n</${tag}>\n`
             : '';
-        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = false } = {}) => {
             const target = messageList.findLast(message => (
                 message?.role === 'user'
                 && Array.isArray(message._sourceIndexes)
@@ -4421,7 +4478,7 @@ const app = createApp({
                 storyPanelsEnabled: isStoryPanelsEnabled.value,
                 uiTemplateEnabled: isUiTemplateAnalysisEnabled()
             });
-            const replyToolReminder = isTruncationEnabled.value
+            const replyToolReminder = replyInTool
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
@@ -4431,7 +4488,12 @@ const app = createApp({
             const activeToolDepth = Number(options.activeToolDepth) || 0;
             const continueAssistantMessageId = options.continueAssistantMessageId || null;
             const continuationToolCallId = options.continuationToolCallId || null;
-            const requestModel = settings.model;
+            // Keep tool continuations on the same connection even if the next turn's model changes.
+            const chatRequest = options.chatRequest || {
+                ...resolveModel('model'), replyInTool: isTruncationEnabled.value,
+                temperature: settings.temperature, stream: settings.stream
+            };
+            const requestModel = chatRequest.model;
             const obfuscateInput = /gemini/i.test(String(requestModel || ''));
             const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
             const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
@@ -4742,6 +4804,7 @@ const app = createApp({
             const createAssistantMessage = (content = '', reasoning = '') => reactive({
                 role: 'assistant',
                 name: currentCharacter.value.name,
+                generatedBy: { providerId: chatRequest.providerId, model: requestModel },
                 content: content || '',
                 reasoning: reasoning || '',
                 id: generateUUID(),
@@ -4816,6 +4879,7 @@ const app = createApp({
                 });
                 appendPendingUiTemplateCorrection(messages);
                 appendNextResponsePrompt(messages, {
+                    replyInTool: chatRequest.replyInTool,
                     cotEnabled: cotPresets.length > 0,
                     useThinkingTag,
                     writingStylePrompt: writingStylePresets
@@ -4859,7 +4923,7 @@ const app = createApp({
                     const inputMessage = messages[inputIndex];
                     const [inputCall, inputResult] = buildUserInputToolMessages(inputMessage.content, `call_${generateUUID()}`);
                     inputMessage.content = '读取 read_user_input 的返回内容，作为本轮用户输入继续回复。'
-                        + (isTruncationEnabled.value ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
+                        + (chatRequest.replyInTool ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
                     for (const key of ['_worldInfoEntries', '_enhancedMemoryRecallCount']) {
                         inputResult[key] = inputMessage[key];
                         delete inputMessage[key];
@@ -4900,16 +4964,12 @@ const app = createApp({
                     }, 0);
                 };
                 const responseResult = await requestTrackedChatCompletion({
-                    model: requestModel,
+                    ...chatRequest,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
                     logResponse: true,
-                    replyInTool: isTruncationEnabled.value,
                     tools: buildActiveToolDefinitions(requestTools),
                     requireTool: shouldPromptForTools && getActiveToolAggressiveness() === 'force',
-                    temperature: settings.temperature,
-                    reasoningEffort: settings.reasoningEffort,
-                    stream: settings.stream,
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
                         const content = (!assistantMessage && !String(rawContent).trim()) ? '' : rawContent;
@@ -5039,7 +5099,7 @@ const app = createApp({
 
                 wasCancelled ||= requestSignal.aborted;
                 const activeToolContinued = !wasCancelled && !generationFailed && toolResponse
-                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth)
+                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth, chatRequest)
                     : false;
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
@@ -6168,7 +6228,7 @@ const app = createApp({
             return steps;
         };
 
-        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth) => {
+        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth, chatRequest) => {
             const toolAbort = new AbortController();
             activeToolQueueAbortController = toolAbort;
             activeToolQueueRunning.value = true;
@@ -6224,6 +6284,7 @@ const app = createApp({
                 await saveChatHistoryNow();
                 if (toolAbort.signal.aborted) throw createAbortReason();
                 await generateResponse(Date.now(), {
+                    chatRequest,
                     activeToolDepth: activeToolDepth + 1,
                     continueAssistantMessageId: assistantMessage.id,
                     continuationToolCallId: continuationToolUi.id
@@ -6967,6 +7028,36 @@ const app = createApp({
             selectOpening: index => switchGreeting(index - greetingChoice.value.current),
             save: saveChatHistoryNow, saveBook: saveTavernBook, toast: showToast,
             mainText: msg => msg.role === 'assistant' ? parseCot(msg.content || '').main : msg.content || ''
+        });
+
+        const tavernHintDismissed = ref(false);
+        const tavernSettingsFromChat = ref(false);
+        watch([currentView, () => currentCharacter.value?.uuid], ([view]) => {
+            tavernHintDismissed.value = false;
+            if (view !== 'settings') tavernSettingsFromChat.value = false;
+        });
+        const openTavernSettings = async () => {
+            if (getNativeFullscreenElement()) await toggleChatFullscreen();
+            if (isChatFullscreen.value || currentView.value !== 'chat') return;
+            tavernSettingsFromChat.value = true;
+            currentView.value = 'settings';
+            await nextTick();
+            const section = document.getElementById('tavern-helper-settings');
+            section?.scrollIntoView({ block: 'start' });
+            section?.focus({ preventScroll: true });
+        };
+        const tavernHint = computed(() => {
+            const helper = tavern.ui;
+            if (currentView.value !== 'chat' || switchingConversation.value || !helper.available
+                || tavernHintDismissed.value || showAutoImageGenModal.value || showUserSetupModal.value) return null;
+            if (!helper.installed) return { label: '安装助手', run: helper.install };
+            if (!helper.enabled) return { label: '全局启用', run: helper.toggle };
+            const needsPack = helper.mode === 'enhanced' && (!helper.pack.enabled || (helper.authorized && !helper.enhanced));
+            if (helper.mode === 'native' || needsPack) {
+                return { label: '前往设置', run: openTavernSettings, settingsOnly: true };
+            }
+            if (!helper.authorized) return { label: '授权此卡', run: helper.authorize };
+            return null;
         });
 
         const getStoredChatHistoryWithRetry = async (id) => {
@@ -8100,7 +8191,9 @@ const app = createApp({
                     sessionId: activeStorySessionId.value,
                     branchId: activeStoryBranchId.value,
                     branches: cloneForStorage(storyBranches.value),
-                    history: chatHistory.value
+                    // Rebinding portable books must never mutate the live session.
+                    history: chatHistory.value.map(msg => msg?.tavernBook
+                        ? { ...msg, tavernBook: { ...msg.tavernBook } } : msg)
                 } : null;
                 if (active) await flushPendingChatHistorySave();
                 const sessionId = active?.sessionId ?? (await readStorySessionsForCharacter(char)).activeSessionId;
@@ -8392,8 +8485,6 @@ const app = createApp({
                 if (await selectCharacter(index, false, { silent: true })) await scrollChatToBottom();
             }
 
-            fetchModels();
-
             // Initial Status Check
             checkAllStatuses();
 
@@ -8662,6 +8753,7 @@ const app = createApp({
             storySessionSwitching, switchingConversation, selectedStorySessionCanDelete,
             openStorySessionManager, createStorySession, switchStorySession, quickNewSession,
             greetingChoice, switchGreeting, tavernHelper: tavern.ui, tavernMount: tavern.mount,
+            tavernHint, tavernHintDismissed, openTavernSettings, tavernSettingsFromChat,
             openStorySessionNameEditor, saveStorySessionName, deleteSelectedStorySession,
             showStoryBranchModal, showStoryBranchNameEditor, storyBranchNameDraft,
             storyBranches, storyRouteMap, currentStoryBranch, selectedStoryRouteNode,
@@ -8679,7 +8771,8 @@ const app = createApp({
             ...backupActions,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
-            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, // Export for template
+            showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
+            modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
@@ -8719,7 +8812,7 @@ const app = createApp({
             toggleNavigation, closeNavigation,
             anko, rollAnko: () => anko.toss(generateRandomResultForTool),
             replyAssist, useReplySuggestion, latestReply, requestLatestSuggestions,
-            fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
+            fetchModels, selectModel, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
             editMessage, saveEditMessage, cancelEditMessage,

@@ -6,7 +6,7 @@
 
     const createMessageRenderer = ({
         processRegex, replaceUserPlaceholder, createExecutableHtmlIframe, marked, DOMPurify,
-        getMemoryCitationLabel, getMemoryCitationVersion
+        getMemoryCitationLabel, getMemoryCitationVersion, createStaticGreeting
     }) => {
         const renderedCache = createTextCache();
         const frameDetectionCache = createTextCache();
@@ -65,6 +65,9 @@
         const markdownOnlyRenderer = new marked.Renderer();
         markdownOnlyRenderer.html = token => String(typeof token === 'string' ? token : token.text)
             .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        // Card text must not load external images or turn raw HTML into a live panel.
+        const helperRenderer = new marked.Renderer();
+        helperRenderer.html = helperRenderer.image = markdownOnlyRenderer.html;
         const createIframe = (html) => createExecutableHtmlIframe(html, 'border-t border-gray-200 shadow-sm');
 
         const replaceHtmlCodeBlocks = (documentNode) => {
@@ -201,6 +204,51 @@
         const protectCitations = text => text.replace(/\[M(\d{1,6})\]/g, '\uE000M$1\uE001');
         const restoreCitations = text => text.replace(/\uE000M(\d{1,6})\uE001/g, '[M$1]');
 
+        const helperMarkdownFragment = (text, { inline = false, breaks = true } = {}) => {
+            const parse = inline ? marked.parseInline : marked.parse;
+            const fragment = DOMPurify.sanitize(parse(text, { renderer: helperRenderer, breaks }), {
+                RETURN_DOM_FRAGMENT: true, FORBID_TAGS: ['img']
+            });
+            for (const link of fragment.querySelectorAll('a')) {
+                if (!/^https?:\/\//i.test(link.getAttribute('href'))) link.removeAttribute('href');
+                else {
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                }
+            }
+            return fragment;
+        };
+
+        // Helper text is already filtered. Never reapply card regexes or create executable frames.
+        const renderHelperMarkdown = (text, isOpening) => {
+            const version = text.includes('[M') ? getMemoryCitationVersion() : '';
+            const key = `helper_${isOpening}_${version}_${text}`;
+            const cached = renderedCache.get(key);
+            if (cached !== undefined) return cached;
+            // Keep tag examples inside code literal when a greeting also contains a styled note.
+            const note = isOpening && createStaticGreeting(text.replace(
+                /```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\r\n]*`/g, markdownOnlyRenderer.html));
+            const container = document.createElement('div');
+            if (note) {
+                // Keep the sanitized note intact. Only its text can introduce Markdown formatting.
+                const walker = document.createTreeWalker(note, NodeFilter.SHOW_TEXT);
+                const nodes = [];
+                while (walker.nextNode()) {
+                    if (walker.currentNode.data.trim()) nodes.push(walker.currentNode);
+                }
+                const isBlock = el => !el || BLOCK_TAG_PATTERN.test(el.tagName);
+                for (const node of nodes) {
+                    const topLevel = node.parentElement === note;
+                    const inline = !topLevel || !isBlock(node.previousSibling) || !isBlock(node.nextSibling);
+                    node.replaceWith(helperMarkdownFragment(node.data, { inline, breaks: topLevel }));
+                }
+                container.append(note);
+            } else {
+                container.append(helperMarkdownFragment(text));
+            }
+            return renderedCache.remember(key, decorateHtml(container.innerHTML, 'assistant'));
+        };
+
         const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true) => {
             if (!text) return '';
             // 记忆的轮次会随删改楼层变化，带引用的回复按当前对照表缓存，轮次变了角标跟着更新。
@@ -274,7 +322,7 @@
             return renderedCache.remember(cacheKey, html);
         };
 
-        return { clearCaches, contentUsesHtmlFrame, decorateMemoryCitations, renderMarkdown };
+        return { clearCaches, contentUsesHtmlFrame, decorateMemoryCitations, renderMarkdown, renderHelperMarkdown };
     };
 
     window.RPHubMessageRenderer = Object.freeze({ createMessageRenderer });
