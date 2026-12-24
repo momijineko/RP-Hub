@@ -130,6 +130,9 @@ const {
     setStoredValues
 } = window.RPHubStorage;
 const { prompts: BUILTIN_PROMPTS } = window.RPHubBuiltinContent;
+const RPHubImageProviders = window.RPHubImageProviders;
+const RPHubImageAssets = window.RPHubImageAssets;
+const RPHubImageGeneration = window.RPHubImageGeneration;
 const {
     activeTools: activeToolConfig,
     apiProviderOptions,
@@ -303,24 +306,23 @@ const app = createApp({
             quotaLoading.value = true;
             quotaError.value = false;
             try {
-                const imageGenToken = settings.imageGenKey.trim();
+                // Only sta1n-nai has quota balance; never send another provider's key to STA1N.
+                if (settings.imageProviderId !== 'sta1n-nai') {
+                    quotaValue.value = 0;
+                    return;
+                }
+                const imageGenToken = String(imageProviderKeys['sta1n-nai'] || '').trim();
                 if (!imageGenToken) {
                     quotaValue.value = 0;
                     return;
                 }
-                const baseUrl = IMAGE_GEN_BASE_URL;
-                const response = await fetch(`${baseUrl}/api/api/getUser`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ toUserId: imageGenToken })
+                const result = await imageGenerationService.fetchBalance('sta1n-nai', {
+                    snapshot: { ...getImageProviderSlot('sta1n-nai'), key: imageGenToken }
                 });
-                const data = await response.json();
-                if (data.status === 'ok' && data.type === 'sta1n') {
-                    const val = Number.parseInt(data.data?.value, 10);
-                    if (!Number.isFinite(val)) throw new Error('Invalid quota value');
-                    quotaValue.value = val;
-                } else {
+                if (result?.supported === false || !Number.isFinite(Number(result?.balance))) {
                     quotaError.value = true;
+                } else {
+                    quotaValue.value = Number(result.balance);
                 }
             } catch (e) {
                 console.error('Quota fetch error:', e);
@@ -619,7 +621,7 @@ const app = createApp({
             uiTemplateInjectContext: false,
             uiTemplateMainModelAnalysis: true,
             fontSize: window.innerWidth > 768 ? 16 : 14,
-            imageGenKey: '',
+            ...RPHubImageProviders.createDefaultSettingsFragment(),
             imageStyle: 'vertical',
             customImageArtists: '',
             imageModel: 'nai-diffusion-4-5-full',
@@ -636,6 +638,365 @@ const app = createApp({
             : imageStyleOptions);
         const getImageModelName = (value) => (imageModelOptions.find(option => option.value === value)?.label
             || imageModelOptions[0].label).replace(/（[^）]*）$/, '');
+
+        // --- Multi-provider image generation state ---
+        const imageProviderKeys = reactive({ 'sta1n-nai': '' });
+        const imageAssetStore = RPHubImageAssets?.createAssetStore?.({ dbName: 'RPHubDB', storeName: 'store' }) || null;
+        const imageObjectUrlRegistry = RPHubImageAssets?.createObjectUrlRegistry?.() || {
+            acquire: () => null, release: () => false, revokeAll: () => { }
+        };
+        const imageProviderKeyResolver = (providerId) => imageProviderKeys[providerId] || '';
+        const imageGenerationService = RPHubImageGeneration.createImageGenerationService({
+            providers: {
+                PRESETS: RPHubImageProviders.PRESETS,
+                get imageProviders() { return settings.imageProviders; }
+            },
+            keys: imageProviderKeyResolver,
+            assets: imageAssetStore
+        });
+        window.RPHubImageService = { service: imageGenerationService, providers: RPHubImageProviders, keys: imageProviderKeys };
+
+        const getImageProviderSlot = (id) => settings.imageProviders[id] || {};
+        const activeImageProviderConfig = computed({
+            get: () => {
+                if (!settings.imageProviders[settings.imageProviderId]) {
+                    settings.imageProviders[settings.imageProviderId] = RPHubImageProviders.createDefaultProviderConfig(settings.imageProviderId);
+                }
+                return settings.imageProviders[settings.imageProviderId];
+            },
+            set: value => { settings.imageProviders[settings.imageProviderId] = value; }
+        });
+        const activeImageProvider = computed(() => activeImageProviderConfig.value);
+        const isCustomImageProvider = computed(() => String(settings.imageProviderId || '').startsWith('custom-'));
+        const showImageAuthFields = computed(() => {
+            const driver = isCustomImageProvider.value ? activeImageProviderConfig.value.driver : settings.imageProviderId;
+            return driver === 'openai-images' || driver === 'aihubmix';
+        });
+        const imageProviderSelectOptions = computed(() => {
+            const opts = [
+                { value: 'sta1n-nai', label: 'STA1N NAI' },
+                { value: 'sta1n-ai', label: 'STA1N.AI' },
+                { value: 'aihubmix', label: 'AIHubMix' }
+            ];
+            for (const [id, cfg] of Object.entries(settings.imageProviders)) {
+                if (String(id).startsWith('custom-')) opts.push({ value: id, label: cfg.name ? `${cfg.name}（自定义）` : '自定义' });
+            }
+            return opts;
+        });
+        const imageDriverOptions = [
+            { value: 'openai-images', label: 'OpenAI Images 兼容（openai-images）' },
+            { value: 'aihubmix', label: 'AIHubMix（aihubmix）' },
+            { value: 'sta1n-nai', label: 'STA1N NAI（sta1n-nai）' }
+        ];
+        const imageAuthTypeOptions = [
+            { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
+            { value: 'api-key', label: 'API Key（X-API-Key）' },
+            { value: 'none', label: '无鉴权（none）' }
+        ];
+        const aihubmixEndpointModeOptions = [
+            { value: 'unified', label: '统一接口 /ai/v1（默认）' },
+            { value: 'openai-legacy', label: '兼容接口 /v1' }
+        ];
+        const fetchedImageModels = ref([]);
+        const fetchedImageModelOptions = computed(() => fetchedImageModels.value.map(id => ({ value: id, label: id })));
+        const imageModelsLoading = ref(false);
+        const imageTestLoading = ref(false);
+        const imageTestPreviewUrl = ref('');
+        const imageTestError = ref('');
+        const customDomainKeyWarning = ref(false);
+        // Monotonic tokens guard async provider probes/model lists/test runs against stale provider switches.
+        // Epoch invalidates all operations on provider switch; per-kind seqs keep same-provider runs independent.
+        let providerEpoch = 0;
+        let imageProbeSeq = 0;
+        let imageModelsSeq = 0;
+        let imageTestSeq = 0;
+        let activeProbeAbortController = null;
+        let activeModelsAbortController = null;
+        let activeTestAbortController = null;
+        const customKeyBindingOrigins = new Map();
+        const cancelImageProviderOperations = () => {
+            providerEpoch += 1;
+            imageProbeSeq += 1;
+            imageModelsSeq += 1;
+            imageTestSeq += 1;
+            activeProbeAbortController?.abort();
+            activeModelsAbortController?.abort();
+            activeTestAbortController?.abort();
+            activeProbeAbortController = null;
+            activeModelsAbortController = null;
+            activeTestAbortController = null;
+            imageModelsLoading.value = false;
+            imageTestLoading.value = false;
+        };
+        const getImageProviderRequestOrigins = (slot) => {
+            const origins = new Set();
+            try {
+                const base = new URL(String(slot?.baseUrl || ''), window.location.href);
+                if (base.protocol === 'http:' || base.protocol === 'https:') origins.add(base.origin);
+            } catch (_) { /* invalid baseUrl */ }
+            const override = String(slot?.params?.endpointOverride || '').trim();
+            if (override) {
+                try {
+                    const resolved = new URL(override, origins.values().next().value || window.location.href);
+                    if (resolved.protocol === 'http:' || resolved.protocol === 'https:') origins.add(resolved.origin);
+                } catch (_) { /* invalid override */ }
+            }
+            return origins;
+        };
+        const isSameOriginSet = (a, b) => a.size === b.size && [...a].every(value => b.has(value));
+        const rememberCustomKeyBindingOrigin = (providerId, slot) => {
+            if (!String(providerId || '').startsWith('custom-')) return;
+            const key = String(imageProviderKeys[providerId] || '').trim();
+            if (key) customKeyBindingOrigins.set(providerId, { key, origins: getImageProviderRequestOrigins(slot) });
+            else customKeyBindingOrigins.delete(providerId);
+        };
+        const revokeCustomKeyIfDomainChanged = (providerId) => {
+            if (!String(providerId || '').startsWith('custom-')) return false;
+            const bound = customKeyBindingOrigins.get(providerId);
+            const currentKey = String(imageProviderKeys[providerId] || '').trim();
+            if (!bound || !currentKey || bound.key !== currentKey) {
+                if (currentKey) rememberCustomKeyBindingOrigin(providerId, settings.imageProviders[providerId]);
+                return false;
+            }
+            if (isSameOriginSet(bound.origins, getImageProviderRequestOrigins(settings.imageProviders[providerId]))) return false;
+            imageProviderKeys[providerId] = '';
+            customKeyBindingOrigins.delete(providerId);
+            customDomainKeyWarning.value = providerId === settings.imageProviderId;
+            clearTimeout(imageKeysSaveTimer);
+            imageKeysSaveTimer = null;
+            saveImageProviderKeysNow().catch(error => console.error('Clear changed-domain key failed:', error));
+            return true;
+        };
+
+        const activeImageProviderKey = computed({
+            get: () => imageProviderKeys[settings.imageProviderId] || '',
+            set: value => {
+                const id = settings.imageProviderId;
+                imageProviderKeys[id] = String(value || '');
+                rememberCustomKeyBindingOrigin(id, settings.imageProviders[id]);
+                if (id === 'sta1n-nai') fetchQuota();
+            }
+        });
+
+        const ensureActiveImageProviderSlot = () => {
+            const id = settings.imageProviderId || 'sta1n-nai';
+            if (!settings.imageProviders[id]) {
+                settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            }
+            const slot = settings.imageProviders[id];
+            if (!slot.params || typeof slot.params !== 'object' || Array.isArray(slot.params)) slot.params = {};
+            if (!(id in imageProviderKeys)) imageProviderKeys[id] = '';
+            return slot;
+        };
+
+        watch(() => settings.imageProviderId, id => {
+            if (!id) return;
+            ensureActiveImageProviderSlot();
+        }, { flush: 'sync' });
+
+        const revokeImageTestPreviewUrl = () => {
+            if (imageTestPreviewUrl.value && String(imageTestPreviewUrl.value).startsWith('blob:')) {
+                try { URL.revokeObjectURL(imageTestPreviewUrl.value); } catch (_) { }
+            }
+            imageTestPreviewUrl.value = '';
+        };
+
+        const onImageProviderSelectChange = (id) => {
+            if (!id) return;
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            if (id === 'custom') {
+                addCustomImageProvider();
+                return;
+            }
+            if (!settings.imageProviders[id]) settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            settings.imageProviderId = id;
+            ensureActiveImageProviderSlot();
+            rememberCustomKeyBindingOrigin(id, settings.imageProviders[id]);
+            fetchedImageModels.value = [];
+            customDomainKeyWarning.value = false;
+            imageTestError.value = '';
+            imageGenStatus.value = 'unknown';
+            checkImageGenStatus();
+            if (id === 'sta1n-nai') fetchQuota();
+        };
+
+        const addCustomImageProvider = () => {
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            const id = RPHubImageProviders.createCustomProviderId();
+            settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id, {
+                name: `自定义站点 ${Object.keys(settings.imageProviders).filter(k => k.startsWith('custom-')).length + 1}`
+            });
+            imageProviderKeys[id] = '';
+            settings.imageProviderId = id;
+            ensureActiveImageProviderSlot();
+            fetchedImageModels.value = [];
+            customDomainKeyWarning.value = false;
+            imageGenStatus.value = 'unknown';
+        };
+
+        const deleteActiveCustomImageProvider = () => {
+            if (!isCustomImageProvider.value) return;
+            cancelImageProviderOperations();
+            const id = settings.imageProviderId;
+            delete settings.imageProviders[id];
+            delete imageProviderKeys[id];
+            customKeyBindingOrigins.delete(id);
+            saveImageProviderKeysNow().catch(() => { });
+            settings.imageProviderId = 'sta1n-nai';
+            ensureActiveImageProviderSlot();
+            onImageProviderSelectChange('sta1n-nai');
+        };
+
+        const onCustomBaseUrlChange = (event) => {
+            const id = settings.imageProviderId;
+            if (revokeCustomKeyIfDomainChanged(id)) {
+                showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
+            } else if (String(imageProviderKeys[id] || '').trim()) {
+                customDomainKeyWarning.value = true;
+            }
+            if (event?.target) event.target.dataset.domainChanged = '1';
+        };
+
+        const onAihubmixEndpointModeChange = (mode) => {
+            const slot = ensureActiveImageProviderSlot();
+            slot.params.endpointMode = mode;
+            slot.baseUrl = mode === 'openai-legacy' ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1';
+        };
+
+        const updateImageProviderParam = (key, value) => {
+            const providerId = settings.imageProviderId;
+            const slot = ensureActiveImageProviderSlot();
+            if ((key === 'endpointOverride' || key === 'negativePrompt') && !String(value || '').trim()) {
+                delete slot.params[key];
+            } else {
+                slot.params[key] = value;
+            }
+            if (key === 'endpointOverride' && revokeCustomKeyIfDomainChanged(providerId)) {
+                showToast('端点覆盖域名已变更，旧 API 密钥已停用，请重新输入密钥', 'warning');
+            }
+        };
+
+        const buildImageSnapshot = (providerId = settings.imageProviderId) => {
+            const slot = { ...(settings.imageProviders[providerId] || {}) };
+            slot.params = { ...(slot.params || {}) };
+            return {
+                ...slot,
+                key: imageProviderKeys[providerId] || ''
+            };
+        };
+
+        const probeActiveImageProvider = async (notifyToast = false) => {
+            activeProbeAbortController?.abort();
+            const controller = new AbortController();
+            activeProbeAbortController = controller;
+            const requestId = ++imageProbeSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId;
+            ensureActiveImageProviderSlot();
+            const snapshot = buildImageSnapshot(providerId);
+            const isCurrent = () => requestId === imageProbeSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageGenStatus.value = 'checking';
+            const startTime = performance.now();
+            try {
+                const result = await imageGenerationService.probe(providerId, { snapshot, signal: controller.signal });
+                if (!isCurrent()) return;
+                if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
+                imageGenStatus.value = 'connected';
+                imageGenLatency.value = Math.round(performance.now() - startTime);
+            } catch (error) {
+                if (!isCurrent()) return;
+                imageGenStatus.value = 'error';
+            }
+            if (isCurrent() && notifyToast) {
+                showToast(imageGenStatus.value === 'connected' ? '生图服务连接正常' : '生图服务连接失败', imageGenStatus.value === 'connected' ? 'success' : 'error');
+            }
+        };
+
+        const fetchActiveImageModels = async () => {
+            if (imageModelsLoading.value) return;
+            activeModelsAbortController?.abort();
+            const controller = new AbortController();
+            activeModelsAbortController = controller;
+            const requestId = ++imageModelsSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId;
+            ensureActiveImageProviderSlot();
+            const snapshot = buildImageSnapshot(providerId);
+            const isCurrent = () => requestId === imageModelsSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageModelsLoading.value = true;
+            try {
+                const result = await imageGenerationService.listModels(providerId, { snapshot, signal: controller.signal });
+                if (!isCurrent()) return;
+                if (result?.supported === false) {
+                    showToast('当前协议不支持获取模型列表，请手动输入模型 ID', 'warning');
+                } else {
+                    fetchedImageModels.value = result?.models || [];
+                    showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                }
+            } catch (error) {
+                if (!isCurrent() || error?.name === 'AbortError') return;
+                showToast('获取模型失败：' + RPHubImageGeneration.sanitizeError(error, [snapshot.key]), 'error', 5000);
+            } finally {
+                if (activeModelsAbortController === controller) {
+                    activeModelsAbortController = null;
+                    imageModelsLoading.value = false;
+                }
+            }
+        };
+
+        const testActiveImageProvider = async () => {
+            if (imageTestLoading.value) return;
+            const providerId = settings.imageProviderId;
+            const confirmed = await showVueConfirmModal('测试生图', '测试生图会向当前生图服务商提交一次真实请求，可能产生费用。确定继续吗？');
+            if (!confirmed || settings.imageProviderId !== providerId) return;
+            activeTestAbortController?.abort();
+            const controller = new AbortController();
+            activeTestAbortController = controller;
+            const requestId = ++imageTestSeq;
+            const epoch = providerEpoch;
+            const isCurrent = () => requestId === imageTestSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageTestLoading.value = true;
+            imageTestError.value = '';
+            revokeImageTestPreviewUrl();
+            const slot = ensureActiveImageProviderSlot();
+            try {
+                const record = await imageGenerationService.generate({
+                    purpose: 'test',
+                    providerId,
+                    persistAsset: false,
+                    snapshot: buildImageSnapshot(providerId),
+                    prompt: '1girl, solo, looking at viewer, simple background',
+                    tag: '1girl, solo, looking at viewer, simple background',
+                    model: slot.model,
+                    size: slot.size || slot.defaultSize,
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                    seed: slot.params?.seed,
+                    customArtists: slot.customImageArtists || settings.customImageArtists || '',
+                    signal: controller.signal,
+                    fresh: true,
+                    pollIntervalMs: 150
+                });
+                if (!isCurrent()) return;
+                if (record.status !== 'done') {
+                    imageTestError.value = record.error || '生成失败';
+                    showToast('测试生图失败：' + imageTestError.value, 'error', 5000);
+                    return;
+                }
+                if (record.blob) imageTestPreviewUrl.value = URL.createObjectURL(record.blob);
+                else imageTestPreviewUrl.value = record.imageUrl || record.displayUrl || '';
+                showToast('测试生图成功' + (record.warning ? '（本地缓存提示：' + record.warning + '）' : ''), 'success');
+            } finally {
+                if (activeTestAbortController === controller) {
+                    activeTestAbortController = null;
+                    imageTestLoading.value = false;
+                }
+            }
+        };
         const normalizeFontSize = (value) => {
             const size = Number(value);
             return Number.isFinite(size) ? Math.max(fontSizeRange.min, Math.min(fontSizeRange.max, Math.round(size))) : 16;
@@ -762,22 +1123,159 @@ const app = createApp({
             };
         };
 
+        const getGeneratorIframe = () => document.querySelector('iframe[src*="character/index.html"]');
+        const isTrustedGeneratorEvent = (event) => {
+            const iframe = getGeneratorIframe();
+            if (!iframe || !event.source || event.source !== iframe.contentWindow) return false;
+            const expectedOrigin = new URL(iframe.src, window.location.href).origin;
+            if (expectedOrigin === 'null') return event.origin === 'null' || event.origin === 'file://' || event.origin === '';
+            return event.origin === expectedOrigin;
+        };
+        const getGeneratorPostTargetOrigin = () => {
+            const iframe = getGeneratorIframe();
+            if (!iframe) return null;
+            const expectedOrigin = new URL(iframe.src, window.location.href).origin;
+            return expectedOrigin === 'null' ? 'file://' : expectedOrigin;
+        };
+
+        // Only non-sensitive image provider state is ever sent to the workshop iframe (never image API keys).
+        const buildWorkshopImageProviderState = () => {
+            const id = settings.imageProviderId || 'sta1n-nai';
+            const slot = settings.imageProviders[id] || {};
+            const styleLabel = imageStyleOptions.find(option => option.value === (slot.style || settings.imageStyle))?.label;
+            return {
+                type: 'IMAGE_PROVIDER_STATE',
+                state: {
+                    providerId: id,
+                    providerName: slot.name || RPHubImageProviders.PRESETS[id]?.name || '自定义',
+                    configured: slot.authType === 'none' || Boolean(String(imageProviderKeys[id] || '').trim()),
+                    supportsBalance: id === 'sta1n-nai',
+                    supportsStyles: id === 'sta1n-nai',
+                    driver: slot.driver || 'sta1n-nai',
+                    model: slot.model || settings.imageModel,
+                    modelLabel: getImageModelName(slot.model || settings.imageModel),
+                    styleLabel: styleLabel || ''
+                }
+            };
+        };
+
         const syncSettingsToGenerator = () => {
-            const iframe = document.querySelector('iframe[src*="character/index.html"]');
+            const iframe = getGeneratorIframe();
             if (iframe && iframe.contentWindow) {
                 try {
                     const syncData = {
                         type: 'SYNC_SETTINGS',
                         settings: {
-                            ...workshopConnection.value, ...workshopModel.value,
-                            imageGenKey: settings.imageGenKey, imageModel: settings.imageModel,
-                            imageStyle: settings.imageStyle, customImageArtists: settings.customImageArtists
+                            ...workshopConnection.value, ...workshopModel.value
                         }
                     };
                     iframe.contentWindow.postMessage(syncData, '*');
+                    iframe.contentWindow.postMessage(buildWorkshopImageProviderState(), '*');
                 } catch (e) {
                     console.error('Settings sync failed:', e);
                 }
+            }
+        };
+
+        const workshopImageControllers = new Map();
+        const workshopObjectUrls = new Map();
+        const SIGNED_OR_QUERY_RE = /[?#]/;
+        const resolveWorkshopPublicImageUrl = (value) => {
+            if (typeof value !== 'string' || !value.trim()) return '';
+            try {
+                const url = new URL(value.trim());
+                if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+                if (url.username || url.password) return '';
+                for (const key of url.searchParams.keys()) {
+                    if (/token|key|auth|secret|password|sign|credential|session|ticket/i.test(key)) return '';
+                }
+                // Protected task endpoints still require auth even after query params were stripped.
+                if (/\/api\/jobs(?:\/[^/]+(?:\/content)?)?\/?$/i.test(url.pathname) || /\/generate\/?$/i.test(url.pathname)) return '';
+                url.hash = '';
+                return url.href;
+            } catch (_) {
+                return '';
+            }
+        };
+        const handleWorkshopImageRequest = async (event) => {
+            if (!isTrustedGeneratorEvent(event)) return;
+            const { requestId } = event.data || {};
+            if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId)) return;
+            const targetOrigin = event.origin === 'null' ? '*' : event.origin;
+            const reply = payload => {
+                try { event.source.postMessage({ type: 'IMAGE_GENERATE_RESULT', requestId, ...payload }, targetOrigin); }
+                catch (error) { console.warn('Workshop image result reply failed:', error); }
+            };
+            // Cancel any previous request with the same ID, then start a fresh generation.
+            workshopImageControllers.get(requestId)?.abort();
+            const controller = new AbortController();
+            workshopImageControllers.set(requestId, controller);
+            try {
+                const slot = settings.imageProviders[settings.imageProviderId] || {};
+                const isSta1nNai = slot.driver === 'sta1n-nai';
+                const record = await imageGenerationService.generate({
+                    purpose: 'avatar',
+                    providerId: settings.imageProviderId,
+                    // Workshop avatars are saved as data URLs on the character card; do not leave orphan IDB blobs.
+                    persistAsset: false,
+                    prompt: String(event.data.tag || ''),
+                    tag: String(event.data.tag || ''),
+                    model: slot.model,
+                    // Workshop avatar keeps fixed portrait dimensions instead of following chat image size.
+                    size: isSta1nNai ? '竖图' : (slot.size || slot.defaultSize || '竖图'),
+                    style: slot.style || settings.imageStyle,
+                    customArtists: isSta1nNai ? (slot.customImageArtists || settings.customImageArtists || '') : '',
+                    customImageArtists: slot.customImageArtists || settings.customImageArtists || '',
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                    seed: slot.params?.seed,
+                    snapshot: buildImageSnapshot(settings.imageProviderId),
+                    fresh: Boolean(event.data.fresh),
+                    signal: controller.signal
+                });
+                if (controller.signal.aborted) {
+                    reply({ status: 'cancelled', error: '已取消' });
+                    return;
+                }
+                if (record.status !== 'done') {
+                    reply({ status: 'failed', error: RPHubImageGeneration.sanitizeError(record.error || '生图失败', [imageProviderKeys[settings.imageProviderId]]) });
+                    return;
+                }
+                const payload = { status: 'done', providerId: record.providerId };
+                if (record.blob) {
+                    // Never send token-bearing displayUrl over postMessage; send blob/dataUrl or credential-free URL only.
+                    payload.blob = record.blob;
+                    try {
+                        payload.dataUrl = await cardUtils.blobToDataUrl(record.blob);
+                    } catch (_) { /* blob transfer still available */ }
+                    reply(payload);
+                } else {
+                    // Only public, credential-free http(s) image URLs may cross postMessage; never send displayUrl
+                    // or protected task endpoints (even with token stripped, they are still authenticated job URLs).
+                    if (typeof record.dataUrl === 'string' && /^data:image\//i.test(record.dataUrl)) {
+                        payload.dataUrl = record.dataUrl;
+                        reply(payload);
+                        return;
+                    }
+                    // When CORS blocked downloading a signed/query-authenticated URL, record.imageUrl may be the
+                    // stripped fallback URL (and record.displayUrl carries the stripped query or original signed URL).
+                    // Never return that de-signed URL as a public image link; fail so the workshop keeps its old avatar.
+                    const fallbackUrl = typeof record.displayUrl === 'string' ? record.displayUrl : '';
+                    const strippedSignedFallback = !record.blob
+                        && (record.imageUrlStripped === true
+                            || SIGNED_OR_QUERY_RE.test(record.imageUrl || '')
+                            || SIGNED_OR_QUERY_RE.test(fallbackUrl));
+                    const safeUrl = strippedSignedFallback ? '' : resolveWorkshopPublicImageUrl(record.imageUrl);
+                    if (safeUrl) {
+                        payload.imageUrl = safeUrl;
+                        reply(payload);
+                    } else {
+                        reply({ status: 'failed', error: '图片数据不可读取（跨域受限且无可用图像数据），已保留原头像' });
+                    }
+                }
+            } catch (error) {
+                reply({ status: 'failed', error: RPHubImageGeneration.sanitizeError(error, [imageProviderKeys[settings.imageProviderId]]) });
+            } finally {
+                if (workshopImageControllers.get(requestId) === controller) workshopImageControllers.delete(requestId);
             }
         };
 
@@ -836,8 +1334,20 @@ const app = createApp({
                 return;
             }
 
+            if (event.data?.type === 'IMAGE_GENERATE_REQUEST') {
+                if (!isTrustedGeneratorEvent(event)) return;
+                handleWorkshopImageRequest(event);
+                return;
+            }
+            if (event.data?.type === 'IMAGE_GENERATE_CANCEL') {
+                if (!isTrustedGeneratorEvent(event)) return;
+                const requestId = event.data.requestId;
+                if (typeof requestId === 'string') workshopImageControllers.get(requestId)?.abort();
+                return;
+            }
+
             if (event.data?.type === 'WORKSHOP_READY' || event.data?.type === 'WORKSHOP_SELECT_MODEL') {
-                if (event.source !== document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return;
+                if (event.source !== getGeneratorIframe()?.contentWindow) return;
                 if (event.data.type === 'WORKSHOP_SELECT_MODEL') openModelSelector('workshopModel');
                 else {
                     workshopSelection.value = null;
@@ -895,8 +1405,17 @@ const app = createApp({
             }
         });
 
-        watch(() => [workshopConnection.value, workshopModel.value.model, settings.imageGenKey, settings.imageModel,
-            settings.imageStyle, settings.customImageArtists], syncSettingsToGenerator);
+        watch(() => [workshopConnection.value, workshopModel.value.model], syncSettingsToGenerator);
+        watch(() => [settings.imageProviderId, settings.imageProviders, imageProviderKeys[settings.imageProviderId]],
+            () => {
+                // If a custom provider's baseUrl or endpointOverride origin changes while a key is bound, drop the old key.
+                for (const id of Object.keys(settings.imageProviders || {})) {
+                    if (String(id).startsWith('custom-')) revokeCustomKeyIfDomainChanged(id);
+                }
+                const iframe = getGeneratorIframe();
+                if (!iframe?.contentWindow) return;
+                try { iframe.contentWindow.postMessage(buildWorkshopImageProviderState(), '*'); } catch (_) { }
+            }, { deep: true });
 
         const isGeminiModel = computed(() => /gemini/i.test(String(settings.model || '')));
         const isTruncationEnabled = computed(() => isGeminiModel.value && settings.preventTruncation);
@@ -1726,6 +2245,59 @@ const app = createApp({
         };
 
         const saveCharactersNow = () => setStoredValue('characters', characters.value);
+        let imageKeysSaveTimer = null;
+        const saveImageProviderKeysNow = async () => {
+            const plainKeys = JSON.parse(JSON.stringify(imageProviderKeys));
+            await setStoredValue('image_provider_keys', plainKeys);
+        };
+        const scheduleImageProviderKeysSave = () => {
+            clearTimeout(imageKeysSaveTimer);
+            imageKeysSaveTimer = setTimeout(() => {
+                imageKeysSaveTimer = null;
+                saveImageProviderKeysNow().catch(error => console.error('Save image provider keys failed:', error));
+            }, 400);
+        };
+
+        // Sanitize persisted chat messages' generatedImages (strip token/api_key, drop transient fields).
+        const redactImageExportText = value => {
+            const raw = RPHubImageGeneration.sanitizeError(String(value || ''), Object.values(imageProviderKeys || {}));
+            return RPHubImageProviders.redactSecret(raw, Object.values(imageProviderKeys || {})).slice(0, 200);
+        };
+        const sanitizeMessageGeneratedImages = (messages) => (messages || []).map(msg => {
+            if (!msg || !Array.isArray(msg.generatedImages)) return msg;
+            let changed = false;
+            const cleaned = msg.generatedImages.map(item => {
+                if (!item || typeof item !== 'object') return item;
+                const sanitized = imageGenerationService.sanitizeImageRecord(item);
+                delete sanitized.blob;
+                delete sanitized.displayUrl;
+                const persisted = {
+                    tag: item.tag ?? '',
+                    size: item.size || sanitized.size || '',
+                    id: item.id || item.remoteJobId || item.jobId || '',
+                    status: sanitized.status || item.status || 'done',
+                    imageUrl: sanitized.imageUrl || ''
+                };
+                if (sanitized.providerId || item.providerId) persisted.providerId = sanitized.providerId || item.providerId;
+                // Never fall back to item.model when sanitizeImageRecord blanked it (likely secret).
+                if (sanitized.model) persisted.model = sanitized.model;
+                // assetId is only meaningful in this device's IndexedDB; mark that media is not embedded in JSONL.
+                if (sanitized.assetId || item.assetId) {
+                    persisted.assetId = sanitized.assetId || item.assetId;
+                    persisted.assetLocalOnly = true;
+                }
+                if (!persisted.imageUrl && item.imageUrl) {
+                    const safeUrl = redactImageExportText(item.imageUrl).split('&token=')[0].replace(/\?token=[^&]*/i, '');
+                    persisted.imageUrl = /([?&](?:token|key|api_?key)=)|\/generate\?/i.test(safeUrl) ? '' : safeUrl;
+                }
+                if (persisted.status === 'failed' && item.error !== undefined) {
+                    persisted.error = redactImageExportText(item.error);
+                }
+                if (JSON.stringify(persisted) !== JSON.stringify(item)) changed = true;
+                return persisted;
+            });
+            return changed ? { ...msg, generatedImages: cleaned } : msg;
+        });
 
         const saveData = async (options = {}) => {
             const { saveMemories = true, saveCharacters = true, saveChat = true } = options;
@@ -1737,6 +2309,7 @@ const app = createApp({
                 normalizeActiveToolAggressivenessSettings();
                 const values = {
                     settings, presets: presets.value, regex: regexScripts.value,
+                    image_provider_keys: JSON.parse(JSON.stringify(imageProviderKeys)),
                     global_regex: globalRegexScripts.value, worldinfo: worldInfo.value,
                     global_worldinfo: globalWorldInfo.value,
                     global_ui_templates: globalUiTemplates.value, active_tools: normalizeActiveTools()
@@ -1851,6 +2424,41 @@ const app = createApp({
                             settings[key] = savedSettings[key];
                         }
                     });
+                    // Lossless migration of legacy imageGenKey/imageModel/imageStyle/customImageArtists/imageSize
+                    // into the sta1n-nai slot + isolated rp_hub_image_provider_keys BEFORE legacy whitelist checks.
+                    try {
+                        const storedKeys = await getStoredValue('image_provider_keys') || {};
+                        const migrated = RPHubImageProviders.migrateLegacyImageSettings(savedSettings, storedKeys);
+                        settings.imageProviderVersion = migrated.settingsPatch.imageProviderVersion;
+                        settings.imageProviderId = migrated.settingsPatch.imageProviderId;
+                        settings.imageProviders = migrated.settingsPatch.imageProviders;
+                        settings.imageGenCount = migrated.settingsPatch.imageGenCount;
+                        for (const [pid, keyValue] of Object.entries(migrated.keys)) {
+                            if (keyValue || !(pid in imageProviderKeys)) imageProviderKeys[pid] = String(keyValue || '');
+                        }
+                            // Sync legacy mirror fields from the sta1n-nai slot for old templates/references.
+                        const sta1nSlot = settings.imageProviders['sta1n-nai'];
+                        settings.imageModel = sta1nSlot.model || settings.imageModel;
+                        settings.imageStyle = (settings.imageModel === 'nai-diffusion-5-full'
+                            && v5UnsupportedImageStyles.has(sta1nSlot.style)) ? 'vertical' : (sta1nSlot.style || settings.imageStyle);
+                        if (settings.imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(sta1nSlot.style)) {
+                            sta1nSlot.style = 'vertical';
+                        }
+                        settings.customImageArtists = sta1nSlot.customImageArtists || '';
+                        settings.imageSize = sta1nSlot.size || settings.imageSize;
+                        if (migrated.removeLegacyKey || migrated.migrated) {
+                            // Atomically persist keys and cleaned settings in one transaction; on failure keep old data intact.
+                            const cleanedSettings = { ...savedSettings, ...migrated.settingsPatch };
+                            delete cleanedSettings.imageGenKey;
+                            const committed = await setStoredValues({
+                                image_provider_keys: JSON.parse(JSON.stringify(imageProviderKeys)),
+                                settings: cleanedSettings
+                            });
+                            if (committed === false) throw new Error('迁移写入未完成');
+                        }
+                    } catch (migrationError) {
+                        console.error('Image settings migration failed; keeping original settings:', migrationError);
+                    }
                     if (!Object.prototype.hasOwnProperty.call(savedSettings, 'apiProviderId')) {
                         const legacyProvider = getApiProviderByUrl(savedSettings.apiUrl);
                         settings.apiProviderId = legacyProvider?.id || (savedSettings.apiUrl ? 'custom' : DEFAULT_API_PROVIDER_ID);
@@ -1864,6 +2472,10 @@ const app = createApp({
                 normalizeModelSettings();
                 if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
                     settings.imageModel = imageModelOptions[0].value;
+                }
+                if (settings.imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(settings.imageStyle)) {
+                    settings.imageStyle = 'vertical';
+                    if (settings.imageProviders['sta1n-nai']) settings.imageProviders['sta1n-nai'].style = 'vertical';
                 }
                 if (!imageSizeOptions.some(option => option.value === settings.imageSize)) {
                     const legacySize = String(settings.imageSize || '');
@@ -2058,46 +2670,77 @@ const app = createApp({
         const generatedImageTasks = new Map();
         let generatedImageObserver = null;
 
-        const fetchImageJobJson = async (url, options) => {
-            const response = await fetch(url, options);
-            const text = await response.text();
-            let payload = {};
-            try { payload = text ? JSON.parse(text) : {}; } catch { /* 交给下方统一报错 */ }
-            if (!response.ok) throw new Error(payload.error || text || `HTTP ${response.status}`);
-            return payload;
+        const getImageProviderIdForRecord = record => record?.providerId || 'sta1n-nai';
+
+        const buildTransientSta1nDisplayUrl = (jobId, providerId = 'sta1n-nai') => {
+            const token = String(imageProviderKeys['sta1n-nai'] || '').trim();
+            if (!token || !jobId) return '';
+            const base = String(settings.imageProviders['sta1n-nai']?.baseUrl || IMAGE_GEN_BASE_URL).replace(/\/+$/, '');
+            return `${base}/api/jobs/${encodeURIComponent(jobId)}/content?token=${encodeURIComponent(token)}`;
         };
 
-        const renderGeneratedImageJob = (card, job, token = settings.imageGenKey.trim()) => {
-            card.dataset.imageJobId = job.id || '';
-            const progress = Math.max(0, Math.min(100, Number(job.generationProgress?.percent || 0)));
+        const cardObjectUrlRefs = new WeakMap();
+        const releaseCardObjectUrl = (card) => {
+            const ref = cardObjectUrlRefs.get(card);
+            if (!ref && !card?.dataset?.imageAssetId) return;
+            cardObjectUrlRefs.delete(card);
+            const assetId = ref?.assetId || card.dataset.imageAssetId;
+            if (assetId) imageObjectUrlRegistry.release(assetId);
+            else if (ref?.url) { try { URL.revokeObjectURL(ref.url); } catch (_) { } }
+            if (card.dataset) delete card.dataset.imageAssetId;
+        };
+        const releaseRemovedCardObjectUrls = (root) => {
+            if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+            if (root.classList?.contains('generated-image-card')) releaseCardObjectUrl(root);
+            root.querySelectorAll?.('.generated-image-card').forEach(releaseCardObjectUrl);
+        };
+
+        const renderGeneratedImageState = (card, state) => {
+            const nextObjectUrl = typeof state.src === 'string' && state.src.startsWith('blob:') ? state.src : '';
+            const prevRef = cardObjectUrlRefs.get(card);
+            if (prevRef && prevRef.url !== nextObjectUrl) releaseCardObjectUrl(card);
+            card.dataset.imageJobId = state.id || state.jobId || '';
+            const progress = Math.max(0, Math.min(100, Number(state.progress ?? state.generationProgress?.percent ?? 0)));
             const label = card.querySelector('.generated-image-progress-label');
             const bar = card.querySelector('.generated-image-progress-bar');
-            card.classList.toggle('is-waiting', job.status === 'queued');
+            const isQueued = state.status === 'queued' || state.status === 'loading' || !state.status;
+            card.classList.toggle('is-waiting', isQueued);
             if (bar) bar.style.width = `${progress}%`;
 
-            if (job.status === 'queued') {
-                if (label) label.textContent = job.queuePosition
-                    ? `排队中 · 第 ${job.queuePosition} / ${job.queuedCount || job.queuePosition} 个`
-                    : '排队中';
+            if (isQueued) {
+                if (label) label.textContent = state.queuePosition
+                    ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
+                    : '等待生成';
                 return;
             }
-            if (job.status === 'running') {
-                if (label) label.textContent = `生成中 ${Math.round(progress)}%`;
+            if (state.status === 'running') {
+                if (label) label.textContent = progress ? `生成中 ${Math.round(progress)}%` : '生成中';
+                return;
+            }
+            if (state.status === 'failed' || state.status === 'error' || state.status === 'missing') {
+                card.classList.remove('is-generating');
+                card.classList.add('is-generation-error');
+                if (label) label.textContent = state.reason || state.error || '图片不可用，可手动重新生成';
                 return;
             }
 
-            const imageUrl = job.imageUrl
-                ? new URL(job.imageUrl, IMAGE_GEN_BASE_URL).href
-                : job.id
-                    ? `${IMAGE_GEN_BASE_URL}/api/jobs/${encodeURIComponent(job.id)}/content?token=${encodeURIComponent(token)}`
-                    : '';
+            const imageUrl = state.src || state.displayUrl || state.imageUrl || '';
             if (!imageUrl) {
                 card.classList.remove('is-generating');
                 card.classList.add('is-generation-error');
-                if (label) label.textContent = job.error || '生成失败';
+                if (label) label.textContent = state.reason || state.error || '原图暂不可读取，可手动重新生成';
                 return;
             }
-
+            if (nextObjectUrl) {
+                cardObjectUrlRefs.set(card, {
+                    url: nextObjectUrl,
+                    assetId: state.assetId && imageObjectUrlRegistry ? state.assetId : ''
+                });
+                if (state.assetId) card.dataset.imageAssetId = state.assetId;
+                else delete card.dataset.imageAssetId;
+            } else {
+                delete card.dataset.imageAssetId;
+            }
             const image = card.querySelector('img');
             image.style.height = '100%';
             image.onerror = () => {
@@ -2106,100 +2749,172 @@ const app = createApp({
             };
             image.src = imageUrl;
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
-            card.dataset.imageJobState = job.status;
+            card.dataset.imageJobState = 'done';
         };
 
-        // 画风只在提交新任务时读取，历史气泡的 HTML 不随设置变化。
+        // Resolve saved records: IndexedDB assetId -> safe URL -> sta1n-nai local job recovery -> missing.
+        const renderSavedGeneratedImage = async (card, saved) => {
+            const resolved = await imageGenerationService.resolveHistoryImage(saved, { keys: imageProviderKeys });
+            if (!card.isConnected) return resolved;
+            if (resolved.source === 'asset') {
+                const url = imageObjectUrlRegistry.acquire(saved.assetId, resolved.blob);
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url });
+            } else if (resolved.source === 'url') {
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url });
+            } else if (resolved.source === 'driver-job') {
+                renderGeneratedImageState(card, {
+                    status: 'done', id: resolved.jobId,
+                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId)
+                });
+            } else {
+                renderGeneratedImageState(card, { status: 'missing', reason: resolved.reason, id: saved.id || '' });
+            }
+            return resolved;
+        };
+
+        // Build a snapshot isolated from later settings mutations so running tasks keep their config.
+        const snapshotActiveImageForTask = () => {
+            const providerId = settings.imageProviderId || 'sta1n-nai';
+            const slot = { ...(settings.imageProviders[providerId] || {}) };
+            slot.params = { ...(slot.params || {}) };
+            return { providerId, slot, snapshot: { ...slot, key: imageProviderKeys[providerId] || '' } };
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
-            // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风。
-            const key = JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag]);
-            if (!fresh && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
-            const token = settings.imageGenKey.trim();
-            const model = settings.imageModel;
-            const size = settings.imageSize;
-            const artist = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists);
-            const task = { cards: new Set(), job: null, size, token };
+            // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
+            const { providerId, slot, snapshot } = snapshotActiveImageForTask();
+            const key = fresh
+                ? null
+                : JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag, providerId]);
+            if (key && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
+
+            const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
+            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '' };
             const publish = job => {
-                task.job = job;
-                for (const card of task.cards) {
-                    if (card.isConnected) renderGeneratedImageJob(card, job, token);
-                    else task.cards.delete(card);
+                task.job = { ...job, providerId };
+                for (const card of [...task.cards]) {
+                    if (!card.isConnected) {
+                        releaseCardObjectUrl(card);
+                        task.cards.delete(card);
+                        continue;
+                    }
+                    if (job.status === 'done') {
+                        // Reuse one transient URL per task (or final assetId) rather than leaking createObjectURL per card.
+                        const transientSrc = job.blob
+                            ? (task.transientUrl || (task.transientUrl = URL.createObjectURL(job.blob)))
+                            : (job.imageUrl || '');
+                        renderGeneratedImageState(card, { ...job, src: transientSrc });
+                    } else {
+                        renderGeneratedImageState(card, job);
+                    }
                 }
             };
-            task.promise = (async () => {
-                let job = await fetchImageJobJson(IMAGE_GEN_BASE_URL + '/api/jobs', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({
-                        tag, token, model, artist, size, steps: '40', scale: '6', cfg: '0', sampler: 'k_dpmpp_2m_sde',
-                        negative: '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}',
-                        nocache: fresh ? '1' : '0', noise_schedule: 'karras'
-                    })
-                });
-                publish(job);
-                let pollFailures = 0;
-                while (!['done', 'failed'].includes(job.status)) {
-                    await new Promise(resolve => setTimeout(resolve, 150));
-                    try {
-                        job = await fetchImageJobJson(`${IMAGE_GEN_BASE_URL}/api/jobs/${encodeURIComponent(job.id)}?token=${encodeURIComponent(token)}`);
-                        pollFailures = 0;
-                    } catch (error) {
-                        if (++pollFailures < 5) continue;
-                        throw error;
-                    }
-                    publish(job);
+            task.promise = imageGenerationService.generate({
+                providerId,
+                taskKey: key || undefined,
+                fresh: Boolean(fresh),
+                prompt: tag,
+                tag,
+                model: slot.model,
+                size,
+                style: slot.style,
+                customImageArtists: slot.customImageArtists || settings.customImageArtists || '',
+                customArtists: slot.customImageArtists || settings.customImageArtists || '',
+                negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                seed: slot.params?.seed,
+                snapshot,
+                onProgress: progress => {
+                    if (progress && progress.status !== 'done') publish(progress);
                 }
-                return job;
-            })().catch((error) => {
-                const job = { status: 'failed', error: error.message || '生成失败' };
+            }).then(record => {
+                const finalRecord = { ...record, providerId: record.providerId || providerId, size };
+                if (finalRecord.status !== 'done') {
+                    publish({ status: 'failed', error: finalRecord.error || '生成失败' });
+                    return finalRecord;
+                }
+                // Update connected cards using persisted asset object URL (or transient fallback).
+                if (finalRecord.assetId && finalRecord.blob) {
+                    for (const card of [...task.cards]) {
+                        if (card.isConnected) {
+                            // Each card holds its own reference to the asset Object URL; releasing one card
+                            // must not revoke the URL still used by sibling cards.
+                            const assetUrl = imageObjectUrlRegistry.acquire(finalRecord.assetId, finalRecord.blob);
+                            renderGeneratedImageState(card, {
+                                status: 'done', id: finalRecord.id, assetId: finalRecord.assetId, src: assetUrl
+                            });
+                        }
+                    }
+                } else {
+                    publish(finalRecord);
+                }
+                task.job = finalRecord;
+                return finalRecord;
+            }).catch(error => {
+                const job = { status: 'failed', error: RPHubImageGeneration.sanitizeError(error, [snapshot.key]), providerId };
                 publish(job);
                 return job;
             }).finally(() => {
+                // Once cards have switched to persisted assetId URLs, the shared transient blob URL can be freed.
+                if (task.transientUrl && task.job?.assetId) {
+                    try { URL.revokeObjectURL(task.transientUrl); } catch (_) { }
+                    task.transientUrl = '';
+                }
                 task.cards.clear();
-                if (!fresh) generatedImageTasks.delete(key);
+                if (key) generatedImageTasks.delete(key);
             });
-            if (!fresh) generatedImageTasks.set(key, task);
+            if (key) generatedImageTasks.set(key, task);
             return task;
         };
 
         const loadGeneratedImageCard = async (card, rerollTag) => {
             const row = card.closest('[data-chat-index]');
             const message = chatHistory.value[row?.dataset.chatIndex];
-            if (!message) return;
+            if (!message) return { status: 'failed', error: '消息不存在' };
             const index = helperTextMode.value && card.dataset.imageSourceIndex !== undefined
                 ? Number(card.dataset.imageSourceIndex) : [...row.querySelectorAll('.generated-image-card')].indexOf(card);
             const tag = rerollTag ?? card.dataset.imageTag;
             const saved = message.generatedImages?.[index];
+            // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
-            const task = reuse ? null : startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag);
-            const size = reuse ? saved.size : task.size;
+            const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
             card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
             if (reuse) {
-                renderGeneratedImageJob(card, saved);
-                return;
+                return renderSavedGeneratedImage(card, saved);
             }
 
             card.querySelector('img')?.setAttribute('alt', '');
             const animationTime = performance.now();
             card.querySelector('.generated-image-spinner')?.style.setProperty('animation-delay', '-' + (animationTime % 2000) + 'ms');
             card.querySelector('.generated-image-spinner-path')?.style.setProperty('animation-delay', '-' + (animationTime % 1500) + 'ms');
+            const task = startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag);
             task.cards.add(card);
             card.dataset.imageJobState = 'loading';
             card.classList.add('is-generating');
             card.classList.remove('is-generation-error');
-            renderGeneratedImageJob(card, task.job || { status: 'queued' }, task.token);
+            renderGeneratedImageState(card, task.job || { status: 'queued' });
 
-            const job = await task.promise;
-            if (job.status === 'done' && chatHistory.value[row.dataset.chatIndex] === message
+            const result = await task.promise;
+            if (result.status === 'done' && chatHistory.value[row.dataset.chatIndex] === message
                 && message.generatedImages?.[index] === saved && (card.isConnected || message.content.includes(tag))) {
-                // 只保存结果和对应的提示词，不把生图密钥写进聊天或备份。
-                message.generatedImages ??= [];
-                message.generatedImages[index] = {
-                    tag, size, id: job.id, status: job.status, imageUrl: job.imageUrl?.split('?')[0]
+                // Persist sanitized metadata only (assetId + token-free URL, never blob or credentials).
+                const clean = imageGenerationService.sanitizeImageRecord(result);
+                delete clean.blob;
+                delete clean.displayUrl;
+                const recordToSave = {
+                    tag,
+                    size,
+                    id: result.id || clean.remoteJobId || '',
+                    status: 'done',
+                    imageUrl: clean.imageUrl || '',
+                    providerId: result.providerId || task.providerId
                 };
+                if (clean.assetId) recordToSave.assetId = clean.assetId;
+                if (clean.model) recordToSave.model = clean.model;
+                message.generatedImages ??= [];
+                message.generatedImages[index] = recordToSave;
                 scheduleChatHistorySave();
             }
-            return job;
+            return result;
         };
 
         const hydrateGeneratedImages = (root) => {
@@ -2217,9 +2932,12 @@ const app = createApp({
             generatedImageObserver?.disconnect();
             if (!container) return;
             generatedImageObserver = new MutationObserver(records => {
-                records.forEach(record => record.addedNodes.forEach(node => {
-                    if (node.nodeType === Node.ELEMENT_NODE) hydrateGeneratedImages(node);
-                }));
+                records.forEach(record => {
+                    record.removedNodes.forEach(releaseRemovedCardObjectUrls);
+                    record.addedNodes.forEach(node => {
+                        if (node.nodeType === Node.ELEMENT_NODE) hydrateGeneratedImages(node);
+                    });
+                });
             });
             generatedImageObserver.observe(container, { childList: true, subtree: true });
             hydrateGeneratedImages(container);
@@ -2295,6 +3013,44 @@ const app = createApp({
             else enforceSpecialRules();
         });
 
+        const normalizeV5ImageStyle = (model, style) =>
+            (model === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(style)) ? 'vertical' : style;
+        // Keep legacy mirror fields (imageModel/imageStyle/customImageArtists/imageSize) compatible with the sta1n-nai slot.
+        let syncingSta1nMirror = false;
+        watch(() => [settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageSize], ([model, style, artists, size]) => {
+            if (syncingSta1nMirror) return;
+            const slot = settings.imageProviders['sta1n-nai'];
+            if (!slot) return;
+            syncingSta1nMirror = true;
+            try {
+                const effectiveModel = model || slot.model;
+                if (model && slot.model !== model) slot.model = model;
+                const safeStyle = normalizeV5ImageStyle(effectiveModel, style);
+                if (style && settings.imageStyle !== safeStyle) settings.imageStyle = safeStyle;
+                if (safeStyle && slot.style !== safeStyle) slot.style = safeStyle;
+                if (artists !== undefined && slot.customImageArtists !== artists) slot.customImageArtists = artists || '';
+                if (size && slot.size !== size) slot.size = size;
+            } finally { syncingSta1nMirror = false; }
+        });
+        watch(() => [settings.imageProviders['sta1n-nai']?.model, settings.imageProviders['sta1n-nai']?.style,
+            settings.imageProviders['sta1n-nai']?.customImageArtists, settings.imageProviders['sta1n-nai']?.size], ([model, style, artists, size]) => {
+            if (syncingSta1nMirror) return;
+            syncingSta1nMirror = true;
+            try {
+                if (model && settings.imageModel !== model) settings.imageModel = model;
+                const safeStyle = normalizeV5ImageStyle(model || settings.imageModel, style || settings.imageStyle);
+                if (safeStyle && settings.imageStyle !== safeStyle) settings.imageStyle = safeStyle;
+                const sta1nSlot = settings.imageProviders['sta1n-nai'];
+                if (sta1nSlot && safeStyle && sta1nSlot.style !== safeStyle) sta1nSlot.style = safeStyle;
+                if (artists !== undefined && settings.customImageArtists !== artists) settings.customImageArtists = artists || '';
+                if (size && settings.imageSize !== size) settings.imageSize = size;
+            } finally { syncingSta1nMirror = false; }
+        });
+
+        watch(imageProviderKeys, () => {
+            scheduleImageProviderKeysSave();
+        }, { deep: true });
+
         watch(() => settings.imageStyle, style => {
             if (isAutoImageGenEnabled.value) {
                 const name = imageStyleOptions.find(option => option.value === style)?.label || imageStyleOptions[0].label;
@@ -2305,6 +3061,10 @@ const app = createApp({
         watch(() => settings.imageModel, imageModel => {
             if (imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(settings.imageStyle)) {
                 settings.imageStyle = 'vertical';
+            }
+            const sta1nSlot = settings.imageProviders['sta1n-nai'];
+            if (sta1nSlot && imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(sta1nSlot.style)) {
+                sta1nSlot.style = 'vertical';
             }
             if (isAutoImageGenEnabled.value) showToast('生图版本已切换：' + getImageModelName(imageModel), 'success');
         }, { flush: 'sync' });
@@ -3605,13 +4365,28 @@ const app = createApp({
         };
 
         const checkImageGenStatus = async () => {
-            await checkConnectionStatus(imageGenStatus, imageGenLatency, 'Image API', signal => (
-                fetch(IMAGE_GEN_BASE_URL, {
-                    method: 'HEAD',
-                    mode: 'no-cors',
-                    signal
-                })
-            ));
+            activeProbeAbortController?.abort();
+            const controller = new AbortController();
+            activeProbeAbortController = controller;
+            const requestId = ++imageProbeSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId || 'sta1n-nai';
+            const isCurrent = () => requestId === imageProbeSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageGenStatus.value = 'checking';
+            const startTime = performance.now();
+            try {
+                const result = await imageGenerationService.probe(providerId, {
+                    snapshot: buildImageSnapshot(providerId),
+                    signal: controller.signal
+                });
+                if (!isCurrent()) return;
+                if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
+                imageGenStatus.value = 'connected';
+                imageGenLatency.value = Math.round(performance.now() - startTime);
+            } catch (error) {
+                if (isCurrent()) imageGenStatus.value = 'error';
+            }
         };
 
         const checkAllStatuses = () => {
@@ -6973,10 +7748,10 @@ const app = createApp({
 
         };
 
-        watch(() => settings.imageGenKey, () => {
+        watch(() => imageProviderKeys['sta1n-nai'], () => {
             if (!_initComplete) return; // 恢复密钥时，全局资料还没有读完。
-            saveData();
-            fetchQuota();
+            saveData({ saveChat: false, saveCharacters: false });
+            if (settings.imageProviderId === 'sta1n-nai') fetchQuota();
         });
 
         const prepareLoadedChatHistoryForDisplay = (messages = []) => messages
@@ -8176,11 +8951,38 @@ const app = createApp({
             }
         };
 
-        const buildCharacterExportData = (char) => cardUtils.buildCharacterCardData(char, {
-            worldInfoMapper: (entry) => toWorldInfoExportEntry({ ...entry, scope: 'character' }),
-            uiTemplateMapper: (template) => toUiTemplateExportEntry({ ...template, scope: 'character' }),
-            regexScriptMapper: (script) => toRegexExportEntry({ ...script, scope: 'character' }, 'character')
-        });
+        // Export avatar/image fields without credential-bearing URLs (token=, signed query, /generate? URLs).
+        const sanitizeExportedAvatar = value => {
+            if (typeof value !== 'string' || !value) return value || '';
+            if (/^data:image\//i.test(value)) return value;
+            if (/([?&](?:token|key|api_?key|auth|secret|signature)=)|\/generate\?/i.test(value)) return '';
+            try {
+                const url = new URL(value);
+                if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+                url.username = '';
+                url.password = '';
+                for (const key of [...url.searchParams.keys()]) {
+                    if (/token|key|auth|secret|password|sign/i.test(key)) return '';
+                }
+                return url.href;
+            } catch (_) {
+                return '';
+            }
+        };
+        const buildCharacterExportData = (char) => {
+            const card = cardUtils.buildCharacterCardData(char, {
+                worldInfoMapper: (entry) => toWorldInfoExportEntry({ ...entry, scope: 'character' }),
+                uiTemplateMapper: (template) => toUiTemplateExportEntry({ ...template, scope: 'character' }),
+                regexScriptMapper: (script) => toRegexExportEntry({ ...script, scope: 'character' }, 'character')
+            });
+            for (const bag of [card, card?.data, card?.data?.extensions, card?.extensions]) {
+                if (!bag || typeof bag !== 'object') continue;
+                for (const field of ['avatar', 'avatar_url', 'image']) {
+                    if (typeof bag[field] === 'string') bag[field] = sanitizeExportedAvatar(bag[field]);
+                }
+            }
+            return card;
+        };
 
         const exportCharacterJson = (index) => {
             const char = characters.value[index];
@@ -8262,9 +9064,15 @@ const app = createApp({
                     activeBranchId: branchMetadata.some(branch => branch.id === activeBranchId)
                         ? activeBranchId
                         : STORY_BRANCH_MAIN_ID,
-                    branches: branchMetadata
+                    branches: branchMetadata,
+                    imageAssetsEmbedded: false,
+                    imageAssetsNote: '完整图片媒体包由后续 ZIP 备份支持；JSONL 中的 assetId 仅对原设备 IndexedDB 有效。'
                 };
-                const chatLines = [manifest, ...branchChats].map(record => JSON.stringify(record)).join('\n');
+                const sanitizedBranchChats = branchChats.map(branch => ({
+                    ...branch,
+                    messages: sanitizeMessageGeneratedImages(branch.messages)
+                }));
+                const chatLines = [manifest, ...sanitizedBranchChats].map(record => JSON.stringify(record)).join('\n');
                 const chatBlob = new Blob([chatLines], { type: 'application/x-ndjson;charset=utf-8' });
                 cardUtils.downloadBlob(chatBlob, (char.name || 'character') + '_全部分支_chat.jsonl');
                 showToast(`已导出 ${branches.length} 个分支，共 ${totalMessages} 条聊天记录`, 'success');
@@ -8537,6 +9345,14 @@ const app = createApp({
             historyRowObserver?.disconnect();
             generatedImageObserver?.disconnect();
             generatedImageTasks.clear();
+            clearTimeout(imageKeysSaveTimer);
+            saveImageProviderKeysNow().catch(() => { });
+            imageObjectUrlRegistry.revokeAll();
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            workshopImageControllers.forEach(controller => controller.abort());
+            workshopObjectUrls.forEach(url => { try { URL.revokeObjectURL(url); } catch (_) { } });
+            workshopObjectUrls.clear();
             closeNavigation();
             document.removeEventListener('visibilitychange', saveOnHide);
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
@@ -8790,7 +9606,14 @@ const app = createApp({
             showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
             modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
+            isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
+            aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
+            onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
+            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam,
+            probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
+            apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
