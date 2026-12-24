@@ -1450,12 +1450,14 @@
                                         <div class="flex-1 min-w-0">
                                             <div class="flex justify-between items-center mb-0.5">
                                                 <div class="flex items-center gap-1.5 min-w-0 text-xs font-bold text-gray-700 truncate">
-                                                    <span>生图服务</span>
-                                                    <span class="text-gray-400">·</span>
-                                                    <span class="text-gray-500 font-medium whitespace-nowrap">
-                                                        <span v-if="quotaLoading">获取中...</span>
-                                                        <span v-else>{{ quotaError ? '查询失败' : quotaValue + ' 次' }}</span>
-                                                    </span>
+                                                    <span class="truncate">{{ activeImageProvider.name || '生图服务' }}</span>
+                                                    <template v-if="settings.imageProviderId === 'sta1n-nai'">
+                                                        <span class="text-gray-400">·</span>
+                                                        <span class="text-gray-500 font-medium whitespace-nowrap">
+                                                            <span v-if="quotaLoading">获取中...</span>
+                                                            <span v-else>{{ quotaError ? '查询失败' : quotaValue + ' 次' }}</span>
+                                                        </span>
+                                                    </template>
                                                 </div>
                                                 <span v-if="imageGenStatus === 'connected'"
                                                     class="text-xs font-mono font-medium text-primary-600">{{
@@ -1630,53 +1632,243 @@
                                             </svg>
                                             生图设置
                                         </h4>
-                                        <a href="https://www.qianxun1688.com/links/D07F549B" target="_blank"
+                                        <a v-if="settings.imageProviderId === 'sta1n-nai'"
+                                            href="https://www.qianxun1688.com/links/D07F549B" target="_blank"
                                             rel="noopener noreferrer"
                                             class="text-primary-600 hover:text-primary-700 hover:underline cursor-pointer transition-colors text-xs normal-case font-medium">
                                             获取生图密钥
                                         </a>
                                     </div>
-                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                        <!-- Image Key -->
-                                        <div
-                                            class="min-w-0">
-                                            <label
-                                                class="settings-label">自动生图密钥</label>
-                                            <secret-input v-model="settings.imageGenKey"
-                                                input-class="settings-control font-mono"
-                                                placeholder="STA1N密钥/NAI官方密钥"></secret-input>
-                                        </div>
 
-                                        <!-- Image Model -->
+                                    <div class="mb-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div class="min-w-0">
-                                            <label
-                                                class="settings-label">生图版本</label>
-                                            <custom-select v-model="settings.imageModel" :options="imageModelOptions"
-                                                button-class="settings-control"
-                                                menu-class="text-sm">
-                                            </custom-select>
+                                            <label class="settings-label">生图服务商</label>
+                                            <custom-select :model-value="settings.imageProviderId"
+                                                @update:model-value="onImageProviderSelectChange"
+                                                :options="imageProviderSelectOptions" button-class="settings-control"
+                                                menu-class="text-sm"></custom-select>
+                                        </div>
+                                        <div class="min-w-0">
+                                            <label class="settings-label">连接状态</label>
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <div class="settings-control flex-1 min-w-[130px] flex items-center gap-2 !py-2">
+                                                    <span
+                                                        :class="['w-2.5 h-2.5 rounded-full shrink-0', imageGenStatus === 'connected' ? 'bg-green-500' : (imageGenStatus === 'checking' ? 'bg-yellow-400 animate-pulse' : (imageGenStatus === 'error' ? 'bg-red-500' : 'bg-gray-300'))]"></span>
+                                                    <span class="text-xs text-gray-600 truncate">
+                                                        <span v-if="imageGenStatus === 'checking'">检测中...</span>
+                                                        <span v-else-if="imageGenStatus === 'connected'">连接正常（{{ imageGenLatency }}ms）</span>
+                                                        <span v-else-if="imageGenStatus === 'error'">连接失败</span>
+                                                        <span v-else>未检测</span>
+                                                    </span>
+                                                </div>
+                                                <button type="button" @click="probeActiveImageProvider()"
+                                                    :disabled="imageGenStatus === 'checking'"
+                                                    class="settings-action text-primary-600 disabled:opacity-50">
+                                                    检测连接
+                                                </button>
+                                                <button type="button" @click="testActiveImageProvider"
+                                                    :disabled="imageTestLoading"
+                                                    title="提交一次真实生图请求，可能产生费用"
+                                                    class="settings-action text-amber-600 disabled:opacity-50">
+                                                    {{ imageTestLoading ? '测试中...' : '测试生图' }}
+                                                </button>
+                                            </div>
+                                            <p class="mt-1.5 text-xs text-gray-400">检测连接不计费；测试生图会提交真实请求，可能产生费用。</p>
+                                        </div>
+                                    </div>
+
+                                    <div v-if="imageTestPreviewUrl || imageTestError"
+                                        class="mb-4 rounded-xl border border-gray-100 bg-gray-50/70 p-3 text-xs text-gray-600">
+                                        <p v-if="imageTestError" class="text-red-500">测试生图失败：{{ imageTestError }}</p>
+                                        <template v-if="imageTestPreviewUrl">
+                                            <p class="mb-2 text-green-600">测试生图成功</p>
+                                            <img :src="imageTestPreviewUrl" alt="测试生图预览"
+                                                class="max-h-40 rounded-lg object-contain">
+                                        </template>
+                                    </div>
+
+                                    <!-- Custom instance management -->
+                                    <div v-if="isCustomImageProvider" class="mb-4 flex flex-wrap items-center justify-between gap-2">
+                                        <p class="text-xs text-gray-400">自定义站点配置仅保存在本机，密钥按站点独立保存。</p>
+                                        <div class="flex items-center gap-2">
+                                            <button type="button" @click="addCustomImageProvider"
+                                                class="settings-action text-primary-600">新增自定义站点</button>
+                                            <button type="button" @click="deleteActiveCustomImageProvider"
+                                                class="settings-action text-red-500">删除当前站点</button>
+                                        </div>
+                                    </div>
+                                    <div v-else class="mb-4 flex justify-end">
+                                        <button type="button" @click="addCustomImageProvider"
+                                            class="settings-action text-primary-600">新增自定义站点</button>
+                                    </div>
+
+                                    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <!-- Custom provider fields -->
+                                        <template v-if="isCustomImageProvider">
+                                            <div class="min-w-0">
+                                                <label class="settings-label">名称</label>
+                                                <input v-model="activeImageProviderConfig.name" type="text"
+                                                    class="settings-control" placeholder="自定义提供商">
+                                            </div>
+                                            <div class="min-w-0">
+                                                <label class="settings-label">协议类型</label>
+                                                <custom-select v-model="activeImageProviderConfig.driver"
+                                                    :options="imageDriverOptions" button-class="settings-control"
+                                                    menu-class="text-sm"></custom-select>
+                                            </div>
+                                            <div class="min-w-0 md:col-span-2">
+                                                <label class="settings-label">Base URL</label>
+                                                <input v-model="activeImageProviderConfig.baseUrl" type="url"
+                                                    @change="onCustomBaseUrlChange" class="settings-control font-mono"
+                                                    placeholder="https://your-image-api.example/v1">
+                                                <p v-if="customDomainKeyWarning"
+                                                    class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 border border-amber-200">
+                                                    检测到站点域名已修改，请确认下方 API 密钥属于新域名；不会自动复用其他站点的密钥。
+                                                </p>
+                                            </div>
+                                        </template>
+
+                                        <!-- Non-NAI preset base URL display/edit for aihubmix -->
+                                        <div v-if="settings.imageProviderId === 'aihubmix'" class="min-w-0 md:col-span-2">
+                                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                                <div class="min-w-0">
+                                                    <label class="settings-label">AIHubMix 路由模式</label>
+                                                    <custom-select :model-value="activeImageProviderConfig.params?.endpointMode || 'unified'"
+                                                        @update:model-value="onAihubmixEndpointModeChange"
+                                                        :options="aihubmixEndpointModeOptions" button-class="settings-control"
+                                                        menu-class="text-sm"></custom-select>
+                                                </div>
+                                                <div class="min-w-0">
+                                                    <label class="settings-label">Base URL</label>
+                                                    <input v-model="activeImageProviderConfig.baseUrl" type="url"
+                                                        class="settings-control font-mono"
+                                                        :placeholder="(activeImageProviderConfig.params?.endpointMode === 'openai-legacy') ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1'">
+                                                </div>
+                                            </div>
                                         </div>
 
-                                        <!-- Image Style -->
-                                        <div
-                                            class="min-w-0">
-                                            <label
-                                                class="settings-label">生图风格</label>
-                                            <custom-select v-model="settings.imageStyle" :options="availableImageStyleOptions"
-                                                button-class="settings-control"
-                                                menu-class="text-sm">
-                                            </custom-select>
-                                            <textarea v-if="settings.imageStyle === 'custom'"
-                                                v-model="settings.customImageArtists" rows="3"
-                                                class="settings-control mt-3 resize-y custom-scrollbar"
-                                                placeholder="输入自定义画师串"></textarea>
+                                        <!-- Auth type & endpoint override for openai/aihubmix protocols -->
+                                        <div v-if="showImageAuthFields" class="min-w-0">
+                                            <label class="settings-label">鉴权方式</label>
+                                            <custom-select v-model="activeImageProviderConfig.authType"
+                                                :options="imageAuthTypeOptions" button-class="settings-control"
+                                                menu-class="text-sm"></custom-select>
+                                        </div>
+                                        <div v-if="showImageAuthFields" class="min-w-0">
+                                            <label class="settings-label">端点覆盖（可选相对路径）</label>
+                                            <input :value="activeImageProviderConfig.params?.endpointOverride || ''"
+                                                @input="updateImageProviderParam('endpointOverride', $event.target.value)"
+                                                type="text" class="settings-control font-mono"
+                                                placeholder="如 images/generations（留空使用默认）">
                                         </div>
 
-                                        <!-- Image Size -->
-                                        <div
-                                            class="min-w-0">
-                                            <label
-                                                class="settings-label">生图比例</label>
+                                        <!-- Image Key (independent per provider, never chat key) -->
+                                        <div class="min-w-0">
+                                            <label class="settings-label">{{
+                                                settings.imageProviderId === 'sta1n-nai' ? '自动生图密钥' : 'API 密钥' }}</label>
+                                            <secret-input v-model="activeImageProviderKey"
+                                                input-class="settings-control font-mono"
+                                                :placeholder="settings.imageProviderId === 'sta1n-nai' ? 'STA1N密钥/NAI官方密钥' : (activeImageProviderConfig.authType === 'none' ? '当前鉴权方式无需密钥' : '输入该服务商专属密钥')"></secret-input>
+                                        </div>
+
+                                        <!-- STA1N NAI dedicated fields (kept identical) -->
+                                        <template v-if="settings.imageProviderId === 'sta1n-nai'">
+                                            <div class="min-w-0 flex items-end">
+                                                <div class="w-full rounded-xl border border-gray-100 bg-gray-50/60 px-3 py-2.5 text-xs text-gray-600 flex items-center justify-between">
+                                                    <span>账户余额</span>
+                                                    <span class="font-mono font-bold text-gray-800">
+                                                        <span v-if="quotaLoading">获取中...</span>
+                                                        <span v-else>{{ quotaError ? '查询失败' : quotaValue + ' 次' }}</span>
+                                                    </span>
+                                                </div>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <label class="settings-label">生图版本</label>
+                                                <custom-select v-model="settings.imageModel" :options="imageModelOptions"
+                                                    button-class="settings-control"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <label class="settings-label">生图风格</label>
+                                                <custom-select v-model="settings.imageStyle" :options="availableImageStyleOptions"
+                                                    button-class="settings-control"
+                                                    menu-class="text-sm">
+                                                </custom-select>
+                                                <textarea v-if="settings.imageStyle === 'custom'"
+                                                    v-model="settings.customImageArtists" rows="3"
+                                                    class="settings-control mt-3 resize-y custom-scrollbar"
+                                                    placeholder="输入自定义画师串"></textarea>
+                                            </div>
+                                        </template>
+
+                                        <!-- Model ID for non-NAI providers -->
+                                        <div v-if="settings.imageProviderId !== 'sta1n-nai'" class="min-w-0 md:col-span-2">
+                                            <label class="settings-label">模型 ID</label>
+                                            <div class="flex flex-col sm:flex-row gap-2">
+                                                <input v-model="activeImageProviderConfig.model" type="text"
+                                                    list="image-provider-model-list"
+                                                    class="settings-control font-mono flex-1 min-w-0"
+                                                    placeholder="输入模型 ID，或点击「获取模型」选择">
+                                                <datalist id="image-provider-model-list">
+                                                    <option v-for="modelId in fetchedImageModels" :key="modelId"
+                                                        :value="modelId"></option>
+                                                </datalist>
+                                                <button type="button" @click="fetchActiveImageModels"
+                                                    :disabled="imageModelsLoading"
+                                                    class="settings-action text-primary-600 shrink-0 justify-center disabled:opacity-50">
+                                                    {{ imageModelsLoading ? '获取中...' : '获取模型' }}
+                                                </button>
+                                            </div>
+                                            <div v-if="fetchedImageModels.length" class="mt-2">
+                                                <custom-select :model-value="activeImageProviderConfig.model"
+                                                    @update:model-value="activeImageProviderConfig.model = $event"
+                                                    :options="fetchedImageModelOptions" button-class="settings-control"
+                                                    menu-class="text-sm"></custom-select>
+                                            </div>
+                                        </div>
+
+                                        <!-- AIHubMix extra parameters -->
+                                        <template v-if="settings.imageProviderId === 'aihubmix' || (isCustomImageProvider && activeImageProviderConfig.driver === 'aihubmix')">
+                                            <div class="min-w-0 md:col-span-2">
+                                                <label class="settings-label">负面提示词 negative_prompt（可选）</label>
+                                                <textarea :value="activeImageProviderConfig.params?.negativePrompt || ''"
+                                                    @input="updateImageProviderParam('negativePrompt', $event.target.value)"
+                                                    rows="2" class="settings-control resize-y custom-scrollbar"
+                                                    placeholder="可选负面提示词"></textarea>
+                                            </div>
+                                            <div class="min-w-0">
+                                                <label class="settings-label">随机种子 seed（可选）</label>
+                                                <input :value="activeImageProviderConfig.params?.seed ?? ''"
+                                                    @input="updateImageProviderParam('seed', $event.target.value)"
+                                                    type="text" class="settings-control font-mono" placeholder="留空随机">
+                                            </div>
+                                            <div class="min-w-0">
+                                                <label class="settings-label">自定义画师串（可选）</label>
+                                                <input v-model="activeImageProviderConfig.customImageArtists" type="text"
+                                                    class="settings-control" placeholder="如 artist:foo, masterpiece">
+                                            </div>
+                                        </template>
+
+                                        <!-- Size for non-NAI (and custom sta1n-nai protocol) -->
+                                        <div v-if="settings.imageProviderId !== 'sta1n-nai'" class="min-w-0">
+                                            <label class="settings-label">生图比例</label>
+                                            <custom-select v-model="activeImageProviderConfig.size" :options="imageSizeOptions"
+                                                button-class="settings-control" menu-class="text-sm"></custom-select>
+                                        </div>
+
+                                        <!-- Custom sta1n-nai protocol styles -->
+                                        <template v-if="isCustomImageProvider && activeImageProviderConfig.driver === 'sta1n-nai'">
+                                            <div class="min-w-0">
+                                                <label class="settings-label">生图风格</label>
+                                                <custom-select v-model="activeImageProviderConfig.style" :options="imageStyleOptions"
+                                                    button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            </div>
+                                        </template>
+
+                                        <!-- Image Size for sta1n-nai (original position/look) -->
+                                        <div v-if="settings.imageProviderId === 'sta1n-nai'" class="min-w-0">
+                                            <label class="settings-label">生图比例</label>
                                             <custom-select v-model="settings.imageSize" :options="imageSizeOptions"
                                                 button-class="settings-control"
                                                 menu-class="text-sm">
@@ -1695,10 +1887,8 @@
                                         </div>
 
                                         <!-- Image Count -->
-                                        <div
-                                            class="min-w-0">
-                                            <label
-                                                class="settings-label">期望生图数量</label>
+                                        <div class="min-w-0">
+                                            <label class="settings-label">期望生图数量</label>
                                             <custom-select v-model="settings.imageGenCount" :options="imageGenCountOptions"
                                                 button-class="settings-control"
                                                 menu-class="text-sm">
@@ -2848,7 +3038,9 @@
     <script>
         (function (stamp) {
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
-                'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist', 'app'].forEach(name => {
+                'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
+                'image-providers', 'image-assets', 'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-generation',
+                'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
         })(Date.now());

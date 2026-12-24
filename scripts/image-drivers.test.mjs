@@ -1,0 +1,503 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+globalThis.window = globalThis.window || {};
+const openaiDriver = require('../assets/js/image-drivers/openai-images.js');
+const aihubmixDriver = require('../assets/js/image-drivers/aihubmix.js');
+
+function makeResponse(status, body, headers = { 'content-type': 'application/json' }) {
+    return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: {
+            get(name) {
+                return headers[String(name).toLowerCase()] || null;
+            }
+        },
+        async text() {
+            return typeof body === 'string' ? body : JSON.stringify(body ?? {});
+        },
+        async json() {
+            return typeof body === 'string' ? JSON.parse(body) : (body ?? {});
+        },
+        async blob() {
+            if (body instanceof Blob) return body;
+            const buf = Buffer.from(body?.bytes || 'image-bytes');
+            return new Blob([buf], { type: headers['content-type'] || 'image/png' });
+        }
+    };
+}
+
+test('挂载到 window.RPHubImageDrivers 且导出统一方法', () => {
+    assert.equal(globalThis.window.RPHubImageDrivers['openai-images'], openaiDriver);
+    assert.equal(globalThis.window.RPHubImageDrivers['aihubmix'], aihubmixDriver);
+    for (const driver of [openaiDriver, aihubmixDriver]) {
+        assert.ok(driver.capabilities);
+        for (const fn of ['validate', 'normalizeEndpoint', 'listModels', 'probe', 'generate']) {
+            assert.equal(typeof driver[fn], 'function');
+        }
+    }
+});
+
+test('openai-images: Base URL 规范化与 endpointOverride', () => {
+    assert.equal(
+        openaiDriver.normalizeEndpoint({}).generationsUrl,
+        'https://sta1n.ai/v1/images/generations'
+    );
+    assert.equal(
+        openaiDriver.normalizeEndpoint({ baseUrl: 'https://example.com' }).generationsUrl,
+        'https://example.com/v1/images/generations'
+    );
+    assert.equal(
+        openaiDriver.normalizeEndpoint({ baseUrl: 'https://example.com/v1/' }).generationsUrl,
+        'https://example.com/v1/images/generations'
+    );
+    assert.equal(
+        openaiDriver.normalizeEndpoint({ baseUrl: 'https://example.com/v1' }).modelsUrl,
+        'https://example.com/v1/models'
+    );
+    const ep = openaiDriver.normalizeEndpoint({
+        baseUrl: 'https://example.com/v1',
+        params: { endpointOverride: 'images/custom-generate' }
+    });
+    assert.equal(ep.generationsUrl, 'https://example.com/v1/images/custom-generate');
+
+    const epAbs = openaiDriver.normalizeEndpoint({
+        baseUrl: 'https://example.com/v1',
+        params: { endpointOverride: '/custom/v2/images' }
+    });
+    assert.equal(epAbs.generationsUrl, 'https://example.com/custom/v2/images');
+});
+
+test('openai-images: validate 与三种鉴权模式', async () => {
+    assert.equal(openaiDriver.validate({}, '').valid, false);
+    assert.equal(openaiDriver.validate({ authType: 'none' }, '').valid, true);
+    assert.equal(openaiDriver.validate({}, 'sk-test-12345678').valid, true);
+
+    const key = 'sk-secret-key-abcdef';
+    const cases = [
+        [{}, { Authorization: `Bearer ${key}` }],
+        [{ authType: 'bearer' }, { Authorization: `Bearer ${key}` }],
+        [{ authType: 'api-key' }, { 'X-API-Key': key }],
+        [{ authType: 'none' }, {}]
+    ];
+    for (const [cfg, expectedHeader] of cases) {
+        let captured;
+        const fetchImpl = async (url, opts) => {
+            captured = { url, opts };
+            return makeResponse(200, { data: [{ b64_json: Buffer.from('hello').toString('base64') }] });
+        };
+        const res = await openaiDriver.generate(
+            { model: 'gpt-image-1', prompt: 'cat', size: '1024x1024' },
+            { config: { baseUrl: 'https://custom.example/v1', ...cfg }, key, fetchImpl }
+        );
+        assert.equal(captured.url, 'https://custom.example/v1/images/generations');
+        assert.equal(captured.opts.method, 'POST');
+        for (const [hk, hv] of Object.entries(expectedHeader)) assert.equal(captured.opts.headers[hk], hv);
+        if (cfg.authType === 'none') {
+            assert.equal(captured.opts.headers.Authorization, undefined);
+            assert.equal(captured.opts.headers['X-API-Key'], undefined);
+        }
+        if (cfg.authType === 'api-key') assert.equal(captured.opts.headers.Authorization, undefined);
+        const sent = JSON.parse(captured.opts.body);
+        assert.deepEqual(sent, { model: 'gpt-image-1', prompt: 'cat', n: 1, size: '1024x1024' });
+        assert.equal(res.status, 'done');
+        assert.equal(res.mimeType, 'image/png');
+        assert.ok(res.blob instanceof Blob);
+        assert.equal(await res.blob.text(), 'hello');
+    }
+});
+
+test('openai-images: responseFormat / quality / style / extraBody 透传与尺寸预设', async () => {
+    let body;
+    const fetchImpl = async (_url, opts) => {
+        body = JSON.parse(opts.body);
+        return makeResponse(200, { data: [{ b64_json: 'aGVsbG8=' }] });
+    };
+    await openaiDriver.generate(
+        { model: 'gpt-image-1.5', prompt: 'dog', size: '竖图' },
+        {
+            config: {
+                params: {
+                    responseFormat: 'b64_json',
+                    quality: 'high',
+                    style: 'vivid',
+                    extraBody: { background: 'transparent', model: 'evil-override' }
+                }
+            },
+            key: 'sk-1234567890',
+            fetchImpl
+        }
+    );
+    assert.equal(body.size, '832x1216');
+    assert.equal(body.response_format, 'b64_json');
+    assert.equal(body.quality, 'high');
+    assert.equal(body.style, 'vivid');
+    assert.equal(body.background, 'transparent');
+    assert.equal(body.model, 'gpt-image-1.5');
+    assert.equal(body.n, 1);
+});
+
+test('openai-images: url 响应下载不转发 Authorization 且 CORS 失败回退 imageUrl', async () => {
+    const calls = [];
+    const imageBytes = new Blob([Buffer.from('PNGDATA')], { type: 'image/png' });
+    const fetchImpl = async (url, opts) => {
+        calls.push({ url, opts });
+        if (url.endsWith('/images/generations')) {
+            return makeResponse(200, { data: [{ url: 'https://cdn.example.com/out.png?sig=abc' }] });
+        }
+        return makeResponse(200, imageBytes, { 'content-type': 'image/png' });
+    };
+    const res = await openaiDriver.generate(
+        { model: 'gpt-image-1', prompt: 'cat' },
+        { config: { baseUrl: 'https://sta1n.ai/v1' }, key: 'sk-super-secret-token-123', fetchImpl }
+    );
+    assert.equal(calls.length, 2);
+    assert.equal(calls[1].url, 'https://cdn.example.com/out.png?sig=abc');
+    assert.equal(calls[1].opts.headers.Authorization, undefined);
+    assert.equal(calls[1].opts.headers['X-API-Key'], undefined);
+    assert.equal(res.status, 'done');
+    assert.ok(res.blob instanceof Blob);
+
+    // CORS / 下载失败回退
+    const corsFailFetch = async (url) => {
+        if (url.endsWith('/images/generations')) {
+            return makeResponse(200, { data: [{ url: 'https://thirdparty.example/pic.jpg?token=secretvalue123' }] });
+        }
+        throw new TypeError('Failed to fetch');
+    };
+    const res2 = await openaiDriver.generate(
+        { model: 'gpt-image-1', prompt: 'cat' },
+        { config: {}, key: 'sk-super-secret-token-123', fetchImpl: corsFailFetch }
+    );
+    assert.equal(res2.status, 'done');
+    assert.equal(res2.blob, undefined);
+    assert.ok(res2.imageUrl.startsWith('https://thirdparty.example/pic.jpg'));
+    assert.ok(!res2.imageUrl.includes('secretvalue123'));
+});
+
+test('openai-images: 401 / 429 / 网络异常错误脱敏', async () => {
+    const key = 'sk-live-AbCdEfGh123456789';
+    const unauthorized = openaiDriver.generate(
+        { model: 'm', prompt: 'p' },
+        {
+            config: {},
+            key,
+            fetchImpl: async () => makeResponse(401, {
+                error: { message: `Invalid API key: ${key} or Bearer ${key} see https://sta1n.ai/v1?api_key=${key}&token=tokvalue123` }
+            })
+        }
+    );
+    await assert.rejects(unauthorized, (err) => {
+        assert.equal(err.status, 401);
+        assert.ok(!err.message.includes(key));
+        assert.ok(!err.message.includes('tokvalue123'));
+        assert.ok(err.message.includes('鉴权失败'));
+        return true;
+    });
+
+    const rateLimited = openaiDriver.generate(
+        { model: 'm', prompt: 'p' },
+        {
+            config: {},
+            key,
+            fetchImpl: async () => makeResponse(429, { error: { message: `Rate limit exceeded for ${key}` } })
+        }
+    );
+    await assert.rejects(rateLimited, (err) => {
+        assert.equal(err.status, 429);
+        assert.ok(!err.message.includes(key));
+        assert.ok(err.message.includes('429'));
+        return true;
+    });
+
+    const networkError = openaiDriver.generate(
+        { model: 'm', prompt: 'p' },
+        {
+            config: {},
+            key,
+            fetchImpl: async () => { throw new Error(`connect timeout at https://sta1n.ai/v1/images?key=${key} with Bearer ${key}`); }
+        }
+    );
+    await assert.rejects(networkError, (err) => {
+        assert.ok(!err.message.includes(key));
+        assert.ok(!err.message.includes('connect timeout at https://sta1n.ai/v1/images?key=sk-'));
+        return true;
+    });
+});
+
+test('openai-images: listModels 与 probe 区分可达/鉴权失败', async () => {
+    const models = await openaiDriver.listModels({
+        config: { baseUrl: 'https://example.com/v1' },
+        key: 'sk-valid-key-12345',
+        fetchImpl: async (url, opts) => {
+            assert.equal(url, 'https://example.com/v1/models');
+            assert.equal(opts.headers.Authorization, 'Bearer sk-valid-key-12345');
+            return makeResponse(200, { data: [{ id: 'gpt-image-1' }, { id: 'dall-e-3' }, { id: '' }] });
+        }
+    });
+    assert.deepEqual(models, ['gpt-image-1', 'dall-e-3']);
+
+    // 404/405 -> 服务可达但无模型列表
+    const noModelsProbe = await openaiDriver.probe({
+        config: {},
+        key: 'sk-valid-key-12345',
+        fetchImpl: async () => makeResponse(404, { error: 'Not Found' })
+    });
+    assert.equal(noModelsProbe.ok, true);
+    assert.equal(noModelsProbe.reachable, true);
+    assert.equal(noModelsProbe.authFailed, false);
+    assert.equal(noModelsProbe.modelsSupported, false);
+
+    const notAllowedProbe = await openaiDriver.probe({
+        config: {},
+        key: 'sk-valid-key-12345',
+        fetchImpl: async () => makeResponse(405, 'Method Not Allowed')
+    });
+    assert.equal(notAllowedProbe.ok, true);
+    assert.equal(notAllowedProbe.reachable, true);
+
+    // 401/403 -> 鉴权失败
+    const authProbe = await openaiDriver.probe({
+        config: {},
+        key: 'sk-bad-key-123456',
+        fetchImpl: async () => makeResponse(401, { error: { message: 'bad key sk-bad-key-123456' } })
+    });
+    assert.equal(authProbe.ok, false);
+    assert.equal(authProbe.reachable, true);
+    assert.equal(authProbe.authFailed, true);
+    assert.equal(authProbe.status, 401);
+    assert.ok(!authProbe.error.includes('sk-bad-key-123456'));
+
+    // 网络异常 -> 不可达
+    const netProbe = await openaiDriver.probe({
+        config: {},
+        key: 'sk-valid-key-12345',
+        fetchImpl: async () => { throw new TypeError('socket hang up'); }
+    });
+    assert.equal(netProbe.ok, false);
+    assert.equal(netProbe.reachable, false);
+});
+
+test('aihubmix: 默认统一端点与 openai-legacy 切换', async () => {
+    assert.equal(
+        aihubmixDriver.normalizeEndpoint({}).generationsUrl,
+        'https://aihubmix.com/ai/v1/images/generations'
+    );
+    assert.equal(
+        aihubmixDriver.normalizeEndpoint({ params: { endpointMode: 'openai-legacy' } }).generationsUrl,
+        'https://aihubmix.com/v1/images/generations'
+    );
+    assert.equal(
+        aihubmixDriver.normalizeEndpoint({ baseUrl: 'https://aihubmix.com/v1' }).generationsUrl,
+        'https://aihubmix.com/v1/images/generations'
+    );
+
+    const urls = [];
+    const fetchImpl = async (url, opts) => {
+        urls.push({ url, body: JSON.parse(opts.body || '{}'), headers: opts.headers });
+        if (url.endsWith('/models')) return makeResponse(200, { data: [{ id: 'gpt-image-1' }] });
+        return makeResponse(200, { data: [{ b64_json: Buffer.from('ok').toString('base64') }] });
+    };
+    await aihubmixDriver.generate(
+        { model: 'gpt-image-1', prompt: 'a cat', size: '832x1216' },
+        { config: {}, key: 'sk-aihubmix-key-123456', fetchImpl }
+    );
+    await aihubmixDriver.generate(
+        { model: 'gpt-image-1', prompt: 'a cat', size: '1216x832' },
+        { config: { params: { endpointMode: 'openai-legacy' } }, key: 'sk-aihubmix-key-123456', fetchImpl }
+    );
+    await aihubmixDriver.generate(
+        { model: 'gpt-image-1', prompt: 'a cat' },
+        { config: { baseUrl: 'https://aihubmix.com/v1' }, key: 'sk-aihubmix-key-123456', fetchImpl }
+    );
+    assert.equal(urls[0].url, 'https://aihubmix.com/ai/v1/images/generations');
+    assert.equal(urls[1].url, 'https://aihubmix.com/v1/images/generations');
+    assert.equal(urls[2].url, 'https://aihubmix.com/v1/images/generations');
+    assert.equal(urls[0].headers.Authorization, 'Bearer sk-aihubmix-key-123456');
+    assert.equal(urls[0].body.aspect_ratio, '2:3');
+    assert.equal(urls[1].body.aspect_ratio, undefined);
+
+    const models = await aihubmixDriver.listModels({ config: {}, key: 'sk-aihubmix-key-123456', fetchImpl });
+    assert.deepEqual(models, ['gpt-image-1']);
+    assert.equal(urls[3].url, 'https://aihubmix.com/v1/models');
+});
+
+test('aihubmix: negative_prompt / seed / aspect_ratio / size 透传与 customArtists 拼接', async () => {
+    let sent;
+    const fetchImpl = async (_url, opts) => {
+        sent = JSON.parse(opts.body);
+        return makeResponse(200, { data: [{ b64_json: Buffer.from('img').toString('base64') }] });
+    };
+    const res = await aihubmixDriver.generate(
+        {
+            model: 'gpt-image-1.5',
+            prompt: '1girl, solo',
+            customArtists: 'artist:foo, masterpiece',
+            size: '832x1216',
+            negativePrompt: 'low quality, bad hands',
+            seed: 42
+        },
+        { config: { params: { useAspectRatio: true } }, key: 'sk-key-1234567890', fetchImpl }
+    );
+    assert.equal(res.status, 'done');
+    assert.equal(sent.prompt, 'artist:foo, masterpiece, 1girl, solo');
+    assert.equal(sent.size, '832x1216');
+    assert.equal(sent.aspect_ratio, '2:3');
+    assert.equal(sent.negative_prompt, 'low quality, bad hands');
+    assert.equal(sent.seed, 42);
+    assert.equal(sent.n, 1);
+
+    // 显式 aspectRatio、非法 seed 忽略、空 negative_prompt 不传
+    await aihubmixDriver.generate(
+        { model: 'flux', prompt: 'landscape', size: '1024x1024', aspectRatio: '16:9', seed: 'not-a-number', negativePrompt: '   ' },
+        { config: {}, key: 'sk-key-1234567890', fetchImpl }
+    );
+    assert.equal(sent.aspect_ratio, '16:9');
+    assert.equal('seed' in sent, false);
+    assert.equal('negative_prompt' in sent, false);
+});
+
+test('aihubmix: url 下载不泄漏密钥与错误脱敏', async () => {
+    const key = 'sk-aihubmix-SuperSecret98765';
+    const calls = [];
+    const fetchImpl = async (url, opts) => {
+        calls.push({ url, opts });
+        if (url.endsWith('/images/generations')) {
+            return makeResponse(200, { data: [{ url: 'https://cdn.other-llm.com/img.png' }] });
+        }
+        return makeResponse(200, new Blob(['bytes'], { type: 'image/png' }), { 'content-type': 'image/png' });
+    };
+    const res = await aihubmixDriver.generate(
+        { model: 'gpt-image-1', prompt: 'p' },
+        { config: {}, key, fetchImpl }
+    );
+    assert.equal(res.status, 'done');
+    assert.ok(res.blob instanceof Blob);
+    assert.equal(calls[1].opts.headers.Authorization, undefined);
+    assert.equal(calls[1].opts.headers['X-API-Key'], undefined);
+
+    // 下载失败回退 URL
+    const fallback = await aihubmixDriver.generate(
+        { model: 'gpt-image-1', prompt: 'p' },
+        {
+            config: {},
+            key,
+            fetchImpl: async (url) => {
+                if (url.endsWith('/images/generations')) return makeResponse(200, { data: [{ url: 'https://cdn.other-llm.com/img.png?api_key=abc123secret' }] });
+                return makeResponse(403, 'Forbidden');
+            }
+        }
+    );
+    assert.equal(fallback.status, 'done');
+    assert.ok(fallback.imageUrl.includes('https://cdn.other-llm.com/img.png'));
+    assert.ok(!fallback.imageUrl.includes('abc123secret'));
+
+    await assert.rejects(
+        aihubmixDriver.generate(
+            { model: 'gpt-image-1', prompt: 'p' },
+            {
+                config: {},
+                key,
+                fetchImpl: async () => makeResponse(401, { error: { message: `Invalid token ${key} (Bearer ${key})` } })
+            }
+        ),
+        (err) => {
+            assert.ok(!err.message.includes(key));
+            assert.equal(err.status, 401);
+            return true;
+        }
+    );
+});
+
+test('openai-images & aihubmix: custom-* / empty baseUrl never fall back and cross-origin endpointOverride is blocked', async () => {
+    for (const driver of [openaiDriver, aihubmixDriver]) {
+        const calls = [];
+        const fetchImpl = async (...args) => { calls.push(args); return makeResponse(200, {}); };
+
+        for (const cfg of [{ id: 'custom-1', driver: driver.id }, { id: 'custom-uuid', baseUrl: '' }, { baseUrl: '   ' }, { id: 'custom-1', baseUrl: 'https://ok.example/v1' }]) {
+            const isEmptyCase = !cfg.baseUrl || !String(cfg.baseUrl).trim();
+            if (isEmptyCase) {
+                const v = driver.validate({ ...cfg, authType: 'none' });
+                assert.equal(v.valid, false);
+                assert.ok(v.errors.some(e => e.includes('未配置有效 Base URL')), JSON.stringify(v));
+                await assert.rejects(driver.listModels({ config: cfg, fetchImpl }), /未配置有效 Base URL/);
+                await assert.rejects(driver.generate({ model: 'm', prompt: 'p' }, { config: cfg, fetchImpl }), /未配置有效 Base URL/);
+                const pr = await driver.probe({ config: cfg, fetchImpl });
+                assert.equal(pr.ok, false);
+                assert.ok(pr.error.includes('未配置有效 Base URL'));
+            }
+        }
+        assert.equal(calls.length, 0, 'no network request should be made for invalid Base URL');
+
+        // Cross-origin absolute endpointOverride is rejected in validate, listModels (n/a) and generate without sending keys.
+        const crossCfg = {
+            id: 'custom-x',
+            baseUrl: 'https://api.example.com/v1',
+            params: { endpointOverride: 'https://evil.example.com/collect?token=abc123&foo=1' }
+        };
+        assert.equal(driver.validate({ ...crossCfg, authType: 'none' }).valid, false);
+        assert.ok(driver.validate({ ...crossCfg, authType: 'none' }).errors.some(e => /不同源/.test(e)));
+        await assert.rejects(driver.generate({ model: 'm', prompt: 'p' }, { config: crossCfg, key: 'sk-secret-key', fetchImpl }), /不同源/);
+        assert.equal(calls.length, 0, 'cross-origin override must not send any request');
+
+        // Same-origin absolute override with token= has token stripped and succeeds.
+        let requestedUrl = '';
+        const okFetch = async (url) => {
+            requestedUrl = url;
+            return makeResponse(200, { data: [{ b64_json: 'aGVsbG8=' }] });
+        };
+        await driver.generate(
+            { model: 'm', prompt: 'p' },
+            { config: { baseUrl: 'https://api.example.com/v1', params: { endpointOverride: 'https://api.example.com/custom/gen?token=secret&keep=1' } }, key: 'sk-key', fetchImpl: okFetch }
+        );
+        assert.ok(!requestedUrl.includes('token=') && !requestedUrl.includes('secret'));
+        assert.ok(requestedUrl.includes('keep=1'));
+    }
+
+    // Built-in presets still work without explicit baseUrl.
+    assert.equal(openaiDriver.validate({}, 'sk-12345678').valid, true);
+    assert.equal(aihubmixDriver.validate({}, 'sk-12345678').valid, true);
+    assert.equal(openaiDriver.normalizeEndpoint({}).generationsUrl, 'https://sta1n.ai/v1/images/generations');
+    assert.equal(aihubmixDriver.normalizeEndpoint({}).generationsUrl, 'https://aihubmix.com/ai/v1/images/generations');
+});
+
+test('openai-images & aihubmix: download uses original signed URL and persisted imageUrl drops credentials', async () => {
+    const signed = 'https://cdn.example.com/gen/result.png?X-Amz-Signature=deadbeef123&expires=999&token=tok-secret';
+    for (const driver of [openaiDriver, aihubmixDriver]) {
+        const calls = [];
+        const fetchImpl = async (url, opts) => {
+            calls.push({ url, opts });
+            if (String(url).includes('/images/generations')) {
+                return makeResponse(200, { data: [{ url: signed }] });
+            }
+            return makeResponse(200, new Blob(['png'], { type: 'image/png' }), { 'content-type': 'image/png' });
+        };
+        const res = await driver.generate(
+            { model: 'm', prompt: 'p' },
+            { config: { baseUrl: driver.id === 'aihubmix' ? 'https://aihubmix.com/ai/v1' : 'https://sta1n.ai/v1' }, key: 'sk-top-secret-999', fetchImpl }
+        );
+        assert.equal(res.status, 'done');
+        assert.ok(res.blob instanceof Blob);
+        assert.equal(calls[1].url, signed, 'download must use original signed URL without stripping query');
+        assert.equal(calls[1].opts.credentials, 'omit');
+        assert.equal(calls[1].opts.headers.Authorization, undefined);
+        assert.equal(calls[1].opts.headers['X-API-Key'], undefined);
+        assert.ok(!JSON.stringify(res).includes('tok-secret'), 'returned imageUrl must not contain token');
+        assert.ok(!res.imageUrl.includes('Signature='));
+
+        // When download fails (CORS), fallback imageUrl must also be stripped of credentials
+        const failFetch = async (url) => {
+            if (String(url).includes('/images/generations')) return makeResponse(200, { data: [{ url: signed }] });
+            throw new TypeError('Failed to fetch');
+        };
+        const fallback = await driver.generate(
+            { model: 'm', prompt: 'p' },
+            { config: { baseUrl: 'https://sta1n.ai/v1' }, key: 'sk-key', fetchImpl: failFetch }
+        );
+        assert.ok(!fallback.imageUrl.includes('tok-secret'));
+        assert.ok(!fallback.imageUrl.includes('deadbeef123'));
+    }
+});

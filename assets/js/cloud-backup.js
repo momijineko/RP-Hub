@@ -14,8 +14,214 @@
         'immersiveMode', 'showLatestUsageBar', 'showAnkoButton', 'preventTruncation', 'styleFilterEnabled', 'replyAssistEnabled',
         'uiTemplateEnabled', 'uiTemplateModel', 'uiTemplateAnalysisDepth', 'uiTemplateInjectContext',
         'uiTemplateMainModelAnalysis', 'fontSize', 'imageStyle', 'customImageArtists', 'imageModel', 'imageSize',
-        'imageGenCount'
+        'imageGenCount', 'imageProviderVersion', 'imageProviderId', 'imageProviders'
     ];
+    const IMAGE_PROVIDER_NON_SECRET_FIELDS = new Set([
+        'id', 'name', 'driver', 'baseUrl', 'fallbackBaseUrl', 'authType', 'model', 'defaultModel',
+        'style', 'defaultStyle', 'size', 'defaultSize', 'customImageArtists', 'customArtists',
+        'supportsBalance', 'supportsStyles', 'supportsModelsFetch', 'defaultSize', 'models'
+    ]);
+    const BUILT_IN_IMAGE_PROVIDERS = {
+        'sta1n-nai': { driver: 'sta1n-nai', baseUrl: 'https://nai.sta1n.cn' },
+        'sta1n-ai': { driver: 'openai-images', baseUrl: 'https://sta1n.ai/v1' },
+        aihubmix: { driver: 'aihubmix', baseUrl: 'https://aihubmix.com/ai/v1' }
+    };
+    const SENSITIVE_URL_PARAM_RE = /token|key|auth|secret|password|sign|credential|session|ticket/i;
+    const redactUrlCredentials = (value) => {
+        if (typeof value !== 'string' || !value) return '';
+        try {
+            const url = new URL(value);
+            url.username = '';
+            url.password = '';
+            for (const key of [...url.searchParams.keys()]) {
+                if (SENSITIVE_URL_PARAM_RE.test(key)) url.searchParams.delete(key);
+            }
+            return url.toString().replace(/\/+$/, '');
+        } catch (_) {
+            return value.replace(/([?&](?:token|api_?key|key|auth)=[^&#]*)/gi, '').replace(/\/+$/, '');
+        }
+    };
+    const relativePathFromDir = (dirPath, targetPath) => {
+        const dirParts = String(dirPath || '').split('/').filter(Boolean);
+        const targetParts = String(targetPath || '').split('/');
+        const last = targetParts.pop() || '';
+        const dirs = targetParts.slice(1);
+        let common = 0;
+        while (common < dirParts.length && common < dirs.length && dirParts[common] === dirs[common]) common++;
+        const ups = dirParts.length - common;
+        const segs = [...Array(ups).fill('..'), ...dirs.slice(common), last].filter(Boolean);
+        return segs.join('/') || './';
+    };
+    // Sanitize endpointOverride at the serialization boundary: strip credentials/fragments, reject cross-origin
+    // absolute URLs, and keep relative overrides relative (not rewritten into root paths).
+    const sanitizeEndpointOverride = (override, baseUrl) => {
+        if (typeof override !== 'string' || !override.trim()) return '';
+        const raw = override.trim();
+        let base;
+        try {
+            base = new URL(String(baseUrl || ''));
+            if (base.protocol !== 'http:' && base.protocol !== 'https:') return '';
+        } catch (_) { return ''; }
+        try {
+            const baseDir = `${base.pathname.replace(/\/+$/, '')}/`;
+            const resolved = new URL(raw, `${base.origin}${baseDir}`);
+            if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return '';
+            // Reject explicit absolute overrides pointing to a different origin than baseUrl.
+            if (/^https?:\/\//i.test(raw) && resolved.origin !== base.origin) return '';
+            resolved.username = '';
+            resolved.password = '';
+            resolved.hash = '';
+            for (const key of [...resolved.searchParams.keys()]) {
+                if (SENSITIVE_URL_PARAM_RE.test(key)) resolved.searchParams.delete(key);
+            }
+            if (/^https?:\/\//i.test(raw)) return resolved.href.replace(/\/+$/, '');
+            if (raw.startsWith('//')) return `//${resolved.host}${resolved.pathname}${resolved.search}`;
+            if (raw.startsWith('/')) return `${resolved.pathname}${resolved.search}`;
+            return `${relativePathFromDir(baseDir, resolved.pathname)}${resolved.search}`;
+        } catch (_) {
+            return '';
+        }
+    };
+    // Keep data: images, credential-free public links, or relative image paths; strip fragments and credentials.
+    const sanitizeImageUrlForExport = (value) => {
+        if (typeof value !== 'string' || !value) return '';
+        if (/^data:image\//i.test(value)) return value;
+        if (/([?&](?:token|key|api_?key|auth|secret|signature)=)|\/generate\?/i.test(value)) return '';
+        const raw = value.trim();
+        try {
+            const url = new URL(raw);
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+            if (url.username || url.password) return '';
+            for (const key of url.searchParams.keys()) {
+                if (SENSITIVE_URL_PARAM_RE.test(key)) return '';
+            }
+            url.hash = '';
+            return url.href;
+        } catch (_) { /* relative image path */ }
+        try {
+            if (/^[a-z][a-z0-9+.-]*:/i.test(raw) || raw.startsWith('\\')) return '';
+            const url = new URL(raw, 'https://rphub-relative.invalid');
+            if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+            if (url.username || url.password) return '';
+            for (const key of url.searchParams.keys()) {
+                if (SENSITIVE_URL_PARAM_RE.test(key)) return '';
+            }
+            url.hash = '';
+            if (raw.startsWith('//')) return `//${url.host}${url.pathname}${url.search}`;
+            // Keep the original relative path shape (parent dirs and trailing slashes) verbatim, stripping only
+            // fragment and credential query params rather than resolving through a synthetic origin.
+            const withoutHash = raw.split('#')[0];
+            const qIdx = withoutHash.indexOf('?');
+            const pathPart = qIdx === -1 ? withoutHash : withoutHash.slice(0, qIdx);
+            if (qIdx === -1) return pathPart;
+            const params = new URLSearchParams(withoutHash.slice(qIdx + 1));
+            for (const key of [...params.keys()]) {
+                if (SENSITIVE_URL_PARAM_RE.test(key)) params.delete(key);
+            }
+            const qs = params.toString();
+            return qs ? `${pathPart}?${qs}` : pathPart;
+        } catch (_) {
+            return '';
+        }
+    };
+    // Ordered per-field request origins: baseUrl must always be a valid http(s) origin to confirm origin;
+    // overrideOrigin is null when no endpointOverride is configured.
+    const getProviderRequestOrigins = (slot) => {
+        let baseOrigin = '';
+        try {
+            const base = new URL(String(slot?.baseUrl || ''));
+            if (base.protocol === 'http:' || base.protocol === 'https:') baseOrigin = base.origin;
+        } catch (_) { /* invalid baseUrl */ }
+        if (!baseOrigin) return null;
+        let overrideOrigin = '';
+        const override = String(slot?.params?.endpointOverride || '').trim();
+        if (override) {
+            try {
+                const resolved = new URL(override, `${baseOrigin}/`);
+                if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
+                overrideOrigin = resolved.origin;
+            } catch (_) { return null; }
+        }
+        return { baseOrigin, overrideOrigin };
+    };
+    const isSameOriginPair = (a, b) => Boolean(a && b && a.baseOrigin === b.baseOrigin && a.overrideOrigin === b.overrideOrigin);
+    const lockBuiltInSlot = (id, slot) => {
+        const preset = BUILT_IN_IMAGE_PROVIDERS[id];
+        if (!preset) return slot;
+        const locked = { ...slot, id, driver: preset.driver, baseUrl: preset.baseUrl };
+        if (locked.params && isObject(locked.params)) {
+            const params = { ...locked.params };
+            delete params.endpointOverride;
+            locked.params = params;
+        }
+        return locked;
+    };
+    const sanitizeProviderSlotForBackup = (id, slot) => {
+        if (!isObject(slot)) return null;
+        const effectiveId = id || slot.id || '';
+        const out = {};
+        for (const [key, value] of Object.entries(slot)) {
+            if (!IMAGE_PROVIDER_NON_SECRET_FIELDS.has(key)) continue;
+            if (/key|token|secret|password|auth(?!Type)|credential/i.test(key) && key !== 'authType') continue;
+            if (key === 'baseUrl' || key === 'fallbackBaseUrl') out[key] = redactUrlCredentials(value);
+            else if (key === 'params') continue;
+            else out[key] = JSON.parse(JSON.stringify(value ?? ''));
+        }
+        // Keep non-secret generation params (endpointMode / negativePrompt / seed / endpointOverride) only.
+        if (isObject(slot.params)) {
+            const params = {};
+            for (const key of ['endpointMode', 'negativePrompt', 'negative_prompt', 'seed']) {
+                if (slot.params[key] !== undefined) params[key] = String(slot.params[key]);
+            }
+            const cleanOverride = sanitizeEndpointOverride(slot.params.endpointOverride, slot.baseUrl || BUILT_IN_IMAGE_PROVIDERS[effectiveId]?.baseUrl);
+            if (cleanOverride) params.endpointOverride = cleanOverride;
+            if (Object.keys(params).length) out.params = params;
+        }
+        return lockBuiltInSlot(effectiveId, out);
+    };
+    const sanitizePreferencesForBackup = (rawSettings) => {
+        const picked = pick(rawSettings || {}, preferences);
+        delete picked.imageGenKey;
+        if (isObject(picked.imageProviders)) {
+            const cleanProviders = {};
+            for (const [id, cfg] of Object.entries(picked.imageProviders)) {
+                if (id !== 'custom' && !/^(?:sta1n-nai|sta1n-ai|aihubmix|custom-[\w-]+)$/.test(id)) continue;
+                const clean = sanitizeProviderSlotForBackup(id, cfg);
+                if (clean) cleanProviders[id] = clean;
+            }
+            picked.imageProviders = cleanProviders;
+        } else {
+            delete picked.imageProviders;
+        }
+        if (picked.imageProviderId && !/^(?:sta1n-nai|sta1n-ai|aihubmix|custom)$/.test(picked.imageProviderId)
+            && !(isObject(picked.imageProviders) && Object.hasOwn(picked.imageProviders, picked.imageProviderId))) {
+            picked.imageProviderId = 'sta1n-nai';
+        }
+        return picked;
+    };
+    const sanitizeMessageImagesForBackup = (messages) => (Array.isArray(messages) ? messages.map(msg => {
+        if (!isObject(msg) || !Array.isArray(msg.generatedImages)) return msg;
+        const helper = window.RPHubImageProviders;
+        return {
+            ...msg,
+            generatedImages: msg.generatedImages.map(record => {
+                if (!isObject(record)) return record;
+                const base = helper?.sanitizeImageRecord ? helper.sanitizeImageRecord(record) : { ...record };
+                const out = {};
+                for (const key of ['tag', 'size', 'id', 'status', 'imageUrl', 'providerId', 'model', 'assetId']) {
+                    // Never restore model when sanitizer blanked it (secret-like model string).
+                    if (base[key] !== undefined && base[key] !== null && base[key] !== '') out[key] = String(base[key]);
+                }
+                // Never export credential URLs (including /generate?token=... URLs); assetId is local-only.
+                out.imageUrl = sanitizeImageUrlForExport(out.imageUrl);
+                if (base.assetId) out.assetLocalOnly = true;
+                if (out.status === 'failed' && (base.error || record.error)) {
+                    out.error = String(window.RPHubImageGeneration?.sanitizeError?.(base.error || record.error) || '生成失败').slice(0, 200);
+                }
+                return out;
+            })
+        };
+    }) : messages);
     const pick = (source, fields) => Object.fromEntries(fields.filter(key => Object.hasOwn(source, key)).map(key => [key, source[key]]));
     const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
     const owner = id => window.RPHubStoryBranches.getStorySessionOwnerId(id);
@@ -54,7 +260,14 @@
     const collect = async () => {
         const db = window.RPHubStorage;
         const cards = await db.getStoredValue('characters') || [];
-        const items = cards.map(card => ({ card, entries: [] }));
+        // Never export avatar/image URLs carrying tokens (e.g. STA1N /generate?token=... links).
+        const items = cards.map(card => {
+            const cleanCard = { ...card };
+            for (const field of ['avatar', 'avatar_url', 'image']) {
+                if (typeof cleanCard[field] === 'string') cleanCard[field] = sanitizeImageUrlForExport(cleanCard[field]);
+            }
+            return { card: cleanCard, entries: [] };
+        });
         const byId = new Map(items.map(item => [item.card.uuid, item]));
         const keys = [...await db.readStorageKeys(db.getMainDb()), ...await db.readStorageKeys(db.getLegacyDb())];
         for (const key of new Set(keys.map(db.getStorageLogicalKey))) {
@@ -64,7 +277,9 @@
             const item = byId.get(owner(id));
             if (!item) continue;
             const value = await db.getScopedStoredValue(name, id);
-            if (value !== undefined) item.entries.push({ name, id, value });
+            if (value !== undefined) item.entries.push({
+                name, id, value: name === 'chat' ? sanitizeMessageImagesForBackup(value) : value
+            });
         }
         const config = {};
         for (const key of [...lists, ...objects, 'active_profile_id', 'active_tools', 'settings']) {
@@ -76,9 +291,14 @@
             config[key] = config[key].map(rule => (rule.name || rule.scriptName) === 'NAI画图正则'
                 ? { name: 'NAI画图正则', enabled: rule.enabled !== false } : rule);
         }
-        config.settings = pick(config.settings, preferences);
+        config.settings = sanitizePreferencesForBackup(config.settings);
         config.active_tools = config.active_tools.map(tool => pick(tool, ['id', 'enabled', 'resultCount', 'resultCountVersion']));
-        return validate({ format, version: 1, createdAt: new Date().toISOString(), items, config });
+        return validate({
+            format, version: 1, createdAt: new Date().toISOString(),
+            // Pure JSON export does not embed IndexedDB blobs; full media bundles require the future ZIP backup.
+            mediaBundle: { embedded: false, note: '完整图片媒体包由后续 ZIP 备份支持；assetId 仅在原设备本地有效。' },
+            items, config
+        });
     };
 
     const readCloud = async (rawKey, progress) => {
@@ -168,7 +388,85 @@
             if (modelPreferences.some(key => Object.hasOwn(config.settings, key))) {
                 for (const key of modelPreferences) delete settings[key];
             }
-            writes.set('settings', { ...settings, ...pick(config.settings, preferences) });
+            // Never read or write rp_hub_image_provider_keys here; local keys are never overwritten by a backup.
+            const backupPrefs = sanitizePreferencesForBackup(config.settings);
+            delete backupPrefs.imageGenKey;
+            const hasLegacyImagePrefs = !(Number(config.settings.imageProviderVersion) >= 1)
+                && ['imageModel', 'imageStyle', 'customImageArtists', 'imageSize']
+                    .some(key => Object.hasOwn(config.settings, key));
+            if (hasLegacyImagePrefs) {
+                const migrate = window.RPHubImageProviders?.migrateLegacyBackupPreferences;
+                if (typeof migrate === 'function') {
+                    const legacyPatch = migrate(config.settings);
+                    const nextSlot = legacyPatch.imageProviders['sta1n-nai'];
+                    delete nextSlot.key;
+                    settings.imageProviders = { ...(settings.imageProviders || {}), 'sta1n-nai': nextSlot };
+                    settings.imageProviderVersion = legacyPatch.imageProviderVersion;
+                    settings.imageGenCount = legacyPatch.imageGenCount;
+                    // Keep the active provider unchanged unless it was the legacy default sta1n-nai.
+                    delete backupPrefs.imageProviderVersion;
+                    delete backupPrefs.imageProviderId;
+                    delete backupPrefs.imageProviders;
+                    delete backupPrefs.imageGenCount;
+                    for (const key of ['imageModel', 'imageStyle', 'customImageArtists', 'imageSize']) {
+                        if (legacyPatch.imageProviders['sta1n-nai'] && key in config.settings) {
+                            settings[key] = key === 'imageModel' ? nextSlot.model : key === 'imageStyle' ? nextSlot.style
+                                : key === 'customImageArtists' ? nextSlot.customImageArtists : nextSlot.size;
+                        }
+                    }
+                }
+            } else if (backupPrefs.imageProviders && Object.keys(backupPrefs.imageProviders).length) {
+                // Newer backup carrying provider slots: avoid binding a local custom key ID to an unfamiliar imported domain.
+                const localProviders = isObject(settings.imageProviders) ? settings.imageProviders : {};
+                const nextProviders = { ...localProviders };
+                const idMap = new Map();
+                const rawBackupProviders = isObject(config.settings.imageProviders) ? config.settings.imageProviders : {};
+                for (const [id, rawSlot] of Object.entries(backupPrefs.imageProviders)) {
+                    let targetId = id;
+                    let slot = { ...rawSlot };
+                    if (id.startsWith('custom-')) {
+                        const localSlot = localProviders[id];
+                        const rawBackupSlot = rawBackupProviders[id];
+                        // Compare origins from the raw request inputs (before endpointOverride sanitation could drop
+                        // non-http(s), protocol-relative, or cross-origin overrides) so local keys never bind elsewhere.
+                        const incomingSlot = isObject(rawBackupSlot)
+                            ? { ...rawBackupSlot, baseUrl: rawBackupSlot.baseUrl ?? rawSlot.baseUrl }
+                            : rawSlot;
+                        const slotOrigins = getProviderRequestOrigins(incomingSlot);
+                        const localOrigins = localSlot ? getProviderRequestOrigins(localSlot) : null;
+                        const originsConfirmed = Boolean(slotOrigins && (!localSlot || isSameOriginPair(localOrigins, slotOrigins)));
+                        // Never bind this device's stored custom key to an unfamiliar or unconfirmed origin.
+                        if (!originsConfirmed) {
+                            targetId = window.RPHubImageProviders.createCustomProviderId();
+                            idMap.set(id, targetId);
+                            slot = { ...slot, id: targetId };
+                        }
+                    }
+                    slot = lockBuiltInSlot(id.startsWith('custom-') ? targetId : id, slot);
+                    // Merge only whitelisted non-secret fields; never pull key/imageGenKey from local settings.
+                    const merged = { ...slot, id: targetId };
+                    if (isObject(slot.params) && Object.keys(slot.params).length) merged.params = { ...slot.params };
+                    else delete merged.params;
+                    nextProviders[targetId] = merged;
+                }
+                settings.imageProviders = nextProviders;
+                if (backupPrefs.imageProviderId) {
+                    const mappedId = idMap.get(backupPrefs.imageProviderId) || backupPrefs.imageProviderId;
+                    settings.imageProviderId = nextProviders[mappedId] ? mappedId : 'sta1n-nai';
+                }
+                if (backupPrefs.imageProviderVersion !== undefined) settings.imageProviderVersion = backupPrefs.imageProviderVersion;
+                if (backupPrefs.imageGenCount !== undefined) settings.imageGenCount = backupPrefs.imageGenCount;
+                delete backupPrefs.imageProviders;
+                delete backupPrefs.imageProviderId;
+                delete backupPrefs.imageProviderVersion;
+                delete backupPrefs.imageGenCount;
+            } else {
+                // Older backup with only imageGenCount or individual legacy fields but no imageProviders object.
+                delete backupPrefs.imageProviders;
+                delete backupPrefs.imageProviderId;
+                delete backupPrefs.imageProviderVersion;
+            }
+            writes.set('settings', { ...settings, ...backupPrefs });
             const tools = await db.getStoredValue('active_tools') || [];
             writes.set('active_tools', tools.map(tool => {
                 const saved = config.active_tools.find(item => item.id === tool.id);

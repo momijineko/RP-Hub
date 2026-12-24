@@ -1,0 +1,403 @@
+// Image provider registry, presets, and lossless migration from legacy image settings.
+(function () {
+    const IMAGE_PROVIDER_VERSION = 1;
+    const IMAGE_PROVIDER_KEYS_STORAGE_KEY = 'rp_hub_image_provider_keys';
+    const DEFAULT_PROVIDER_ID = 'sta1n-nai';
+
+    const IMAGE_STYLE_OPTIONS = Object.freeze([
+        Object.freeze({ value: 'vertical', label: '韩漫小清新风' }),
+        Object.freeze({ value: 'comicDoujin', label: '动漫同人风' }),
+        Object.freeze({ value: 'r18', label: '2.5D唯美风' }),
+        Object.freeze({ value: 'lolita25d', label: '2.5D唯美风（萝）' }),
+        Object.freeze({ value: 'anime', label: '本子里番风' }),
+        Object.freeze({ value: 'galgame', label: 'GalGame风' }),
+        Object.freeze({ value: 'custom', label: '自定义' })
+    ]);
+
+    const IMAGE_MODELS = Object.freeze([
+        Object.freeze({ value: 'nai-diffusion-4-5-full', label: 'V4.5 完整版（-1）' }),
+        Object.freeze({ value: 'nai-diffusion-5-full', label: 'V5 完整版（-6）' })
+    ]);
+
+    const PRESETS = Object.freeze({
+        'sta1n-nai': Object.freeze({
+            id: 'sta1n-nai',
+            name: 'STA1N NAI',
+            driver: 'sta1n-nai',
+            baseUrl: 'https://nai.sta1n.cn',
+            authType: 'token-query',
+            supportsBalance: true,
+            supportsStyles: true,
+            supportsModelsFetch: false,
+            defaultModel: 'nai-diffusion-4-5-full',
+            defaultStyle: 'vertical',
+            defaultSize: '竖图',
+            models: IMAGE_MODELS
+        }),
+        'sta1n-ai': Object.freeze({
+            id: 'sta1n-ai',
+            name: 'STA1N.AI',
+            driver: 'openai-images',
+            baseUrl: 'https://sta1n.ai/v1',
+            authType: 'bearer',
+            supportsBalance: false,
+            supportsStyles: false,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        }),
+        'aihubmix': Object.freeze({
+            id: 'aihubmix',
+            name: 'AIHubMix',
+            driver: 'aihubmix',
+            baseUrl: 'https://aihubmix.com/ai/v1',
+            fallbackBaseUrl: 'https://aihubmix.com/v1',
+            authType: 'bearer',
+            supportsBalance: false,
+            supportsStyles: false,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        }),
+        'custom': Object.freeze({
+            id: 'custom',
+            name: '自定义提供商',
+            isTemplate: true,
+            driver: 'openai-images',
+            supportedDrivers: Object.freeze(['openai-images', 'aihubmix', 'sta1n-nai']),
+            baseUrl: '',
+            authType: 'bearer',
+            supportedAuthTypes: Object.freeze(['bearer', 'api-key', 'none']),
+            supportsBalance: false,
+            supportsStyles: false,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        })
+    });
+
+    const DRIVER_LABELS = Object.freeze({
+        'sta1n-nai': Object.freeze({
+            label: 'STA1N NAI 协议',
+            name: 'STA1N NAI 协议',
+            description: 'STA1N NAI 异步任务接口（/api/jobs），支持画风预设、负面词、余额查询与尺寸比例。',
+            capabilities: '异步任务 · 画风预设 · 余额查询 · 尺寸比例'
+        }),
+        'openai-images': Object.freeze({
+            label: 'OpenAI 兼容图像协议',
+            name: 'OpenAI 兼容图像协议',
+            description: '标准 OpenAI Images 兼容接口（/images/generations），使用 Bearer 或 API Key 鉴权。',
+            capabilities: '同步/异步图像生成 · 模型列表拉取 · 标准尺寸'
+        }),
+        'aihubmix': Object.freeze({
+            label: 'AIHubMix 图像协议',
+            name: 'AIHubMix 图像协议',
+            description: 'AIHubMix 图像生成接口，支持主备 Base URL 切换与模型列表拉取。',
+            capabilities: 'AIHubMix 图像接口 · 主备线路 · 模型列表拉取'
+        })
+    });
+
+    const SENSITIVE_QUERY_KEYS = new Set([
+        'token', 'apikey', 'api_key', 'api-key', 'x-api-key', 'key', 'authorization',
+        'access_token', 'access-token', 'auth', 'secret', 'password',
+        'sign', 'signature', 'credential'
+    ]);
+
+    const isPlainObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+    const normalizeBaseUrl = (url) => String(url ?? '').trim().replace(/\/+$/, '');
+
+    const redactUrl = (value, secrets = []) => {
+        let text = String(value ?? '');
+        const redactParams = params => {
+            let changed = false;
+            for (const key of [...params.keys()]) {
+                if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+                    params.set(key, '***');
+                    changed = true;
+                }
+            }
+            return changed;
+        };
+        try {
+            const parsed = new URL(text);
+            if (redactParams(parsed.searchParams)) text = parsed.href;
+        } catch {
+            // Not an absolute URL; fall back to query-string matching below.
+        }
+        text = text.replace(/([?&](?:token|apiKey|api_key|key|authorization)=)[^&#\s]*/gi, '$1***');
+        for (const secret of secrets) {
+            const s = String(secret ?? '').trim();
+            if (s && s.length >= 4) text = text.split(s).join('***');
+        }
+        return text;
+    };
+
+    const redactSecret = (text, secrets = []) => {
+        if (text === null || text === undefined) return '';
+        let out = String(text);
+        out = out.replace(/(authorization\s*[:=]\s*(?:bearer\s+)?)[^\s,;"']+/gi, '$1***');
+        out = out.replace(/\bbearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, 'Bearer ***');
+        return redactUrl(out, Array.isArray(secrets) ? secrets : [secrets]);
+    };
+
+    const normalizeSize = (size) => {
+        if (size === '横图' || size === '方图' || size === '竖图') return size;
+        const text = String(size || '');
+        return text.includes('横') ? '横图' : text.includes('方') ? '方图' : '竖图';
+    };
+
+    const clampImageCount = value => Math.min(8, Math.max(2, Math.round(Number(value) || 2)));
+
+    const createDefaultProviderConfig = (providerId, overrides = {}) => {
+        const preset = PRESETS[providerId];
+        const isCustomInstance = providerId !== 'custom' && String(providerId || '').startsWith('custom-');
+        const base = preset ? { ...preset } : isCustomInstance
+            ? { ...PRESETS.custom, id: providerId, name: '自定义提供商', isTemplate: undefined }
+            : { ...PRESETS.custom, id: providerId || 'custom' };
+        delete base.isTemplate;
+        if (!preset) base.models = undefined;
+        const merged = {
+            ...base,
+            ...overrides,
+            id: providerId || overrides.id || base.id
+        };
+        merged.baseUrl = normalizeBaseUrl(merged.baseUrl);
+        if (merged.fallbackBaseUrl !== undefined) merged.fallbackBaseUrl = normalizeBaseUrl(merged.fallbackBaseUrl);
+        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
+        // Persist runtime config fields used by drivers alongside preset metadata.
+        merged.model = overrides.model !== undefined ? overrides.model : (merged.model ?? merged.defaultModel ?? '');
+        merged.style = overrides.style !== undefined ? overrides.style : (merged.style ?? merged.defaultStyle ?? 'vertical');
+        merged.size = overrides.size !== undefined ? overrides.size : (merged.size ?? merged.defaultSize ?? '竖图');
+        merged.customImageArtists = overrides.customImageArtists !== undefined
+            ? String(overrides.customImageArtists ?? '')
+            : String(merged.customImageArtists ?? '');
+        return merged;
+    };
+
+    const createCustomProviderId = () => {
+        const uuid = globalThis.crypto?.randomUUID?.()
+            || 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, ch => {
+                const r = Math.floor(Math.random() * 16);
+                return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+            });
+        return `custom-${uuid}`;
+    };
+
+    const createDefaultSettingsFragment = () => ({
+        imageProviderVersion: IMAGE_PROVIDER_VERSION,
+        imageProviderId: DEFAULT_PROVIDER_ID,
+        imageProviders: {
+            [DEFAULT_PROVIDER_ID]: createDefaultProviderConfig(DEFAULT_PROVIDER_ID)
+        },
+        imageGenCount: 2
+    });
+
+    const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
+
+    // Merge missing preset defaults into an existing per-provider config without dropping unknown fields.
+    const mergeProviderConfig = (id, existing) => {
+        const source = isPlainObject(existing) ? existing : {};
+        const presetId = PRESETS[id] ? id : (PRESETS[source.driver] ? source.driver : 'custom');
+        const defaults = createDefaultProviderConfig(id, presetId === 'custom' && !PRESETS[id]
+            ? { driver: source.driver || PRESETS.custom.driver }
+            : {});
+        const merged = { ...defaults, ...source, id };
+        // Fill in defaults that were explicitly undefined on the source.
+        for (const key of Object.keys(defaults)) {
+            if (merged[key] === undefined) merged[key] = defaults[key];
+        }
+        merged.baseUrl = normalizeBaseUrl(merged.baseUrl);
+        merged.size = normalizeSize(merged.size || merged.defaultSize);
+        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
+        if (merged.model === undefined || merged.model === null) merged.model = defaults.model ?? '';
+        if (merged.style === undefined || merged.style === null) merged.style = defaults.style ?? 'vertical';
+        if (merged.customImageArtists === undefined) merged.customImageArtists = '';
+        return merged;
+    };
+
+    const buildSta1nSlotFromLegacy = (settings, currentSlot) => {
+        const slot = isPlainObject(currentSlot) ? { ...currentSlot } : {};
+        if (settings.imageModel !== undefined && settings.imageModel !== '') slot.model = settings.imageModel;
+        if (settings.imageStyle !== undefined && settings.imageStyle !== '') slot.style = settings.imageStyle;
+        if (settings.customImageArtists !== undefined) slot.customImageArtists = String(settings.customImageArtists ?? '');
+        if (settings.imageSize !== undefined && settings.imageSize !== '') slot.size = normalizeSize(settings.imageSize);
+        return mergeProviderConfig(DEFAULT_PROVIDER_ID, slot);
+    };
+
+    const migrateLegacyImageSettings = (settings, existingKeys = {}) => {
+        const source = isPlainObject(settings) ? settings : {};
+        const safeExistingKeys = isPlainObject(existingKeys) ? existingKeys : {};
+        const keys = { ...safeExistingKeys };
+        const alreadyVersioned = Number(source.imageProviderVersion) >= IMAGE_PROVIDER_VERSION;
+        const imageProviders = {};
+
+        if (alreadyVersioned) {
+            const sourceProviders = isPlainObject(source.imageProviders) ? source.imageProviders : {};
+            for (const [id, cfg] of Object.entries(sourceProviders)) {
+                imageProviders[id] = mergeProviderConfig(id, cfg);
+            }
+            if (!imageProviders[DEFAULT_PROVIDER_ID]) {
+                imageProviders[DEFAULT_PROVIDER_ID] = createDefaultProviderConfig(DEFAULT_PROVIDER_ID);
+            }
+        } else {
+            // Include any other non-secret fields already stored on legacy imageProviders if present.
+            if (isPlainObject(source.imageProviders)) {
+                for (const [id, cfg] of Object.entries(source.imageProviders)) {
+                    imageProviders[id] = mergeProviderConfig(id, cfg);
+                }
+            }
+            imageProviders[DEFAULT_PROVIDER_ID] = buildSta1nSlotFromLegacy(source, imageProviders[DEFAULT_PROVIDER_ID]);
+        }
+
+        // Legacy plaintext imageGenKey moves into the isolated keys map (never clobber a newer non-empty key).
+        const legacyKey = typeof source.imageGenKey === 'string' ? source.imageGenKey : '';
+        const hadLegacyKeyField = hasOwn(source, 'imageGenKey');
+        if (!keys[DEFAULT_PROVIDER_ID] && legacyKey) {
+            keys[DEFAULT_PROVIDER_ID] = legacyKey;
+        } else if (!hasOwn(keys, DEFAULT_PROVIDER_ID)) {
+            keys[DEFAULT_PROVIDER_ID] = '';
+        }
+
+        const imageProviderId = alreadyVersioned && source.imageProviderId
+            ? source.imageProviderId
+            : (source.imageProviderId || DEFAULT_PROVIDER_ID);
+        const imageGenCount = source.imageGenCount !== undefined
+            ? clampImageCount(source.imageGenCount)
+            : 2;
+
+        const settingsPatch = {
+            imageProviderVersion: IMAGE_PROVIDER_VERSION,
+            imageProviderId,
+            imageProviders,
+            imageGenCount
+        };
+        if (!alreadyVersioned && hadLegacyKeyField) settingsPatch.imageGenKey = '';
+
+        const migrated = !alreadyVersioned;
+        return {
+            settingsPatch,
+            keys,
+            migrated,
+            removeLegacyKey: Boolean(!alreadyVersioned ? hadLegacyKeyField : legacyKey)
+        };
+    };
+
+    const migrateLegacyBackupPreferences = (rawSettings) => {
+        const source = isPlainObject(rawSettings) ? rawSettings : {};
+        // If a newer backup already carries imageProviders, keep provider preferences (but strip any embedded secrets).
+        const prefs = {
+            imageModel: source.imageModel,
+            imageStyle: source.imageStyle,
+            customImageArtists: source.customImageArtists,
+            imageSize: source.imageSize
+        };
+        const slot = buildSta1nSlotFromLegacy(prefs, undefined);
+        const patch = {
+            imageProviderVersion: IMAGE_PROVIDER_VERSION,
+            imageProviderId: DEFAULT_PROVIDER_ID,
+            imageProviders: {
+                [DEFAULT_PROVIDER_ID]: slot
+            }
+        };
+        if (source.imageGenCount !== undefined) patch.imageGenCount = clampImageCount(source.imageGenCount);
+        else patch.imageGenCount = 2;
+        return patch;
+    };
+
+    const stripSecretParamsFromUrl = (url) => {
+        const raw = String(url ?? '');
+        if (!raw) return '';
+        try {
+            const parsed = new URL(raw, 'https://rphub.invalid');
+            let changed = false;
+            for (const key of [...parsed.searchParams.keys()]) {
+                if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) {
+                    parsed.searchParams.delete(key);
+                    changed = true;
+                }
+            }
+            if (!changed) return raw;
+            if (/^https?:\/\//i.test(raw)) return parsed.href;
+            return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+        } catch {
+            return raw.replace(/([?&])(?:token|apiKey|api_key|authorization)=[^&#]*&?/gi, '$1').replace(/[?&]$/, '');
+        }
+    };
+
+    const sanitizeImageRecord = (record) => {
+        if (!isPlainObject(record)) return record;
+        const copy = { ...record };
+        if (typeof copy.imageUrl === 'string') copy.imageUrl = stripSecretParamsFromUrl(copy.imageUrl);
+        for (const field of ['token', 'apiKey', 'authorization']) {
+            if (hasOwn(copy, field)) delete copy[field];
+        }
+        return copy;
+    };
+
+    // Resolve the request origin from a provider config (or URL string). Returns '' when unknown.
+    const getResolvedRequestOrigin = (config) => {
+        const raw = typeof config === 'string'
+            ? config
+            : (config?.baseUrl ?? config?.apiUrl ?? '');
+        const text = String(raw ?? '').trim();
+        if (!text) return '';
+        try {
+            return new URL(text).origin;
+        } catch {
+            return '';
+        }
+    };
+
+    // Strip credential query params (token=, apiKey=, etc.) from an endpointOverride while
+    // preserving relative paths for same-origin overrides.
+    const sanitizeEndpointOverride = (endpoint) => {
+        const raw = String(endpoint ?? '').trim();
+        if (!raw) return '';
+        try {
+            const isAbsolute = /^https?:\/\//i.test(raw);
+            const parsed = new URL(raw, 'https://rphub.invalid');
+            for (const key of [...parsed.searchParams.keys()]) {
+                if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) parsed.searchParams.delete(key);
+            }
+            if (isAbsolute) return parsed.href;
+            return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+        } catch {
+            return raw.replace(/([?&])(?:token|api_?key|api-key|key|auth|authorization)=[^&#]*&?/gi, '$1').replace(/[?&]$/, '');
+        }
+    };
+
+    const resolveSizeToDimensions = (size) => {
+        const normalized = normalizeSize(size);
+        if (normalized === '横图') {
+            return { width: 1216, height: 832, ratio: '1216 / 832', openaiSize: '1536x1024', aspectRatio: '3:2' };
+        }
+        if (normalized === '方图') {
+            return { width: 1024, height: 1024, ratio: '1', openaiSize: '1024x1024', aspectRatio: '1:1' };
+        }
+        return { width: 832, height: 1216, ratio: '832 / 1216', openaiSize: '1024x1536', aspectRatio: '2:3' };
+    };
+
+    const api = {
+        IMAGE_PROVIDER_VERSION,
+        IMAGE_PROVIDER_KEYS_STORAGE_KEY,
+        DEFAULT_PROVIDER_ID,
+        PRESETS,
+        DRIVER_LABELS,
+        IMAGE_STYLE_OPTIONS,
+        normalizeBaseUrl,
+        redactSecret,
+        createDefaultProviderConfig,
+        createCustomProviderId,
+        createDefaultSettingsFragment,
+        migrateLegacyImageSettings,
+        migrateLegacyBackupPreferences,
+        sanitizeImageRecord,
+        resolveSizeToDimensions,
+        getResolvedRequestOrigin,
+        sanitizeEndpointOverride
+    };
+
+    if (typeof window !== 'undefined') window.RPHubImageProviders = api;
+    if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();

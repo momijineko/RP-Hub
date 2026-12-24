@@ -1630,34 +1630,110 @@ You are carrying out a fictional character card creation and editing task. Act a
 
                 // Previews render in an isolated frame, so hand them the shared UI font stack.
                 const getWorkshopFontCss = () => getComputedStyle(document.documentElement).getPropertyValue('--font-sans').trim();
-                const IMAGE_GEN_BASE_URL = window.RPHubConfig.imageGenBaseUrl;
+
+                // Non-sensitive image provider state + controlled generation bridge (keys never enter this iframe).
+                const imageProviderState = reactive({
+                    providerId: 'sta1n-nai',
+                    providerName: 'STA1N NAI',
+                    configured: false,
+                    supportsStyles: true
+                });
+                const workshopImagePending = new Map();
+                const isSameOriginMessage = (event) => {
+                    const expectedOrigin = new URL(document.baseURI).origin;
+                    if (expectedOrigin === 'null') return event.origin === 'null' || event.origin === 'file://' || event.origin === '';
+                    return event.origin === expectedOrigin;
+                };
+                const postToMainPage = (payload) => {
+                    const expectedOrigin = new URL(document.baseURI).origin;
+                    window.parent.postMessage(payload, expectedOrigin === 'null' ? '*' : expectedOrigin);
+                };
+                const sanitizeAvatarSource = (src) => {
+                    if (typeof src !== 'string') return null;
+                    if (/^data:image\//i.test(src) || src.startsWith('blob:')) return src;
+                    try {
+                        const url = new URL(src);
+                        for (const key of [...url.searchParams.keys()]) {
+                            if (/token|apikey|api_key|key|authorization/i.test(key)) url.searchParams.delete(key);
+                        }
+                        return url.href;
+                    } catch (_) {
+                        return null;
+                    }
+                };
+                const requestAvatarImage = (tag, { fresh = false, characterId = '' } = {}) => new Promise((resolve) => {
+                    if (!isEmbedded) {
+                        resolve({ ok: false, error: '请在角色卡工坊内使用主页面生图服务' });
+                        return;
+                    }
+                    const requestId = (crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+                    const timer = setTimeout(() => {
+                        workshopImagePending.delete(requestId);
+                        resolve({ ok: false, error: '生图请求超时' });
+                    }, 180000);
+                    workshopImagePending.set(requestId, { resolve, timer, characterId });
+                    postToMainPage({
+                        type: 'IMAGE_GENERATE_REQUEST',
+                        requestId,
+                        tag: String(tag || ''),
+                        fresh: Boolean(fresh),
+                        persistAsset: false,
+                        size: '竖图',
+                        characterId
+                    });
+                });
+                const cancelPendingAvatarRequests = () => {
+                    for (const [requestId, pending] of [...workshopImagePending.entries()]) {
+                        clearTimeout(pending.timer);
+                        workshopImagePending.delete(requestId);
+                        postToMainPage({ type: 'IMAGE_GENERATE_CANCEL', requestId });
+                        pending.resolve({ ok: false, cancelled: true });
+                    }
+                };
+                window.addEventListener('beforeunload', cancelPendingAvatarRequests);
 
                 // Main Settings Sync Listener
                 const setupSyncListener = () => {
                     window.addEventListener('message', (event) => {
                         if (event.source !== window.parent || !event.data) return;
+                        if (event.data.type === 'IMAGE_GENERATE_RESULT') {
+                            if (!isSameOriginMessage(event)) return;
+                            const { requestId } = event.data;
+                            const pending = workshopImagePending.get(requestId);
+                            if (!pending) return;
+                            clearTimeout(pending.timer);
+                            workshopImagePending.delete(requestId);
+                            pending.resolve({
+                                ok: event.data.status === 'done' || event.data.ok === true,
+                                blob: event.data.blob,
+                                dataUrl: event.data.dataUrl,
+                                imageUrl: event.data.imageUrl || event.data.url,
+                                error: event.data.error || '生图失败'
+                            });
+                            return;
+                        }
                         if (event.data.type === 'WORKSHOP_IMPORT_RESULT') {
                             isImporting.value = false;
                             if (event.data.error) showToast(event.data.error, 'error');
                             return;
                         }
+                        if (event.data.type === 'IMAGE_PROVIDER_STATE') {
+                            if (!isSameOriginMessage(event)) return;
+                            const state = event.data.state || event.data.settings || {};
+                            imageProviderState.providerId = state.providerId || 'sta1n-nai';
+                            imageProviderState.providerName = state.providerName || '生图服务';
+                            imageProviderState.configured = Boolean(state.configured);
+                            imageProviderState.supportsStyles = state.supportsStyles !== false;
+                            options.imageModel = state.model || options.imageModel;
+                            options.providerName = imageProviderState.providerName;
+                            return;
+                        }
                         const { type, settings: mainSettings } = event.data;
                         if (type === 'SYNC_SETTINGS' && mainSettings) {
-                            // Sync API
+                            // Sync API (chat model for character text generation only)
                             api.providerId = mainSettings.providerId;
                             api.url = mainSettings.apiUrl || '';
                             api.key = mainSettings.apiKey || '';
-
-                            // Sync Image Gen
-                            options.imageGenKey = mainSettings.imageGenKey || '';
-                            options.imageModel = mainSettings.imageModel === 'nai-diffusion-5-full'
-                                ? 'nai-diffusion-5-full'
-                                : 'nai-diffusion-4-5-full';
-                            options.imageArtists = cardUtils.getImageStyleArtists(
-                                mainSettings.imageStyle,
-                                mainSettings.customImageArtists
-                            );
-
                             api.model = mainSettings.model || '';
                         }
                     });
@@ -1673,9 +1749,8 @@ You are carrying out a fictional character card creation and editing task. Act a
 
                 // Settings are supplied by the main page, not persisted a second time.
                 const options = reactive({
-                    imageGenKey: '',
                     imageModel: 'nai-diffusion-4-5-full',
-                    imageArtists: cardUtils.getImageStyleArtists('vertical')
+                    providerName: 'STA1N NAI'
                 });
 
                 localStorage.removeItem('ai_chargen_api');
@@ -2012,7 +2087,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                         system_prompt: data.system_prompt || '',
                         post_history_instructions: data.post_history_instructions || '',
                         tags: data.tags,
-                        avatar: avatarUrl || data.avatar || data.avatar_url || root.avatar || null,
+                        avatar: sanitizeAvatarSource(avatarUrl) || sanitizeAvatarSource(data.avatar || data.avatar_url || root.avatar) || null,
                         avatar_prompt: data.avatar_prompt || dataExtensions.avatar_prompt || root.avatar_prompt || '',
                         worldInfo: worldEntries,
                         regexScripts: getArrayValues(regexSource)
@@ -2020,6 +2095,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                 };
 
                 const applyImportedCharacter = (rawData, avatarUrl) => {
+                    cancelPendingAvatarRequests();
                     const importedCharacter = buildCharacterFromImport(rawData, avatarUrl);
                     characters.value.push(importedCharacter);
                     currentCharacterIndex.value = characters.value.length - 1;
@@ -2341,12 +2417,14 @@ You are carrying out a fictional character card creation and editing task. Act a
 
                 // Character Management
                 const createNewCharacter = () => {
+                    cancelPendingAvatarRequests();
                     characters.value.push(createEmptyCharacter());
                     currentCharacterIndex.value = characters.value.length - 1;
                     isSidebarOpen.value = false;
                 };
 
                 const switchCharacter = (index) => {
+                    if (index !== currentCharacterIndex.value) cancelPendingAvatarRequests();
                     currentCharacterIndex.value = index;
                     isSidebarOpen.value = false;
                 };
@@ -2838,15 +2916,77 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                     }
                 });
 
-                // Avatar Helpers
-                const generateAvatarUrl = (tag) => {
-                    const tokenParam = options.imageGenKey.trim();
-                    const targetArtists = options.imageArtists;
-
-                    return `${IMAGE_GEN_BASE_URL}/generate?tag=${encodeURIComponent(tag)}&token=${tokenParam}&model=${options.imageModel}&artist=${encodeURIComponent(targetArtists)}&size=竖图&steps=40&scale=6&cfg=0&sampler=k_dpmpp_2m_sde&negative={{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture{shaka},{hang loose},{{rock on}},{shaka sign}&nocache=0&noise_schedule=karras`;
+                // Avatar Helpers — all generation goes through the host via controlled messages.
+                const cacheAvatarFromUrl = (url) => new Promise(resolve => {
+                    const img = new Image();
+                    img.crossOrigin = 'anonymous';
+                    img.onload = () => {
+                        try {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = img.naturalWidth;
+                            canvas.height = img.naturalHeight;
+                            canvas.getContext('2d').drawImage(img, 0, 0);
+                            resolve(canvas.toDataURL('image/png'));
+                        } catch (_) { resolve(null); }
+                    };
+                    img.onerror = () => resolve(null);
+                    img.src = url;
+                });
+                const applyAvatarResult = async (result, targetChar, promptUsed) => {
+                    if (!result?.ok || !targetChar) return false;
+                    // Ignore stale responses if the user switched characters or edited avatar prompt meanwhile.
+                    if (currentCharacter.value !== targetChar || (promptUsed && targetChar.avatar_prompt !== promptUsed)) return false;
+                    if (result.blob) {
+                        const dataUrl = result.dataUrl || await cardUtils.blobToDataUrl(result.blob);
+                        if (currentCharacter.value !== targetChar) return false;
+                        targetChar.avatar = dataUrl;
+                        return true;
+                    }
+                    if (result.dataUrl && /^data:image\//i.test(result.dataUrl)) {
+                        targetChar.avatar = result.dataUrl;
+                        return true;
+                    }
+                    const safeUrl = sanitizeAvatarSource(result.imageUrl);
+                    if (safeUrl) {
+                        targetChar.avatar = safeUrl;
+                        const cached = await cacheAvatarFromUrl(safeUrl);
+                        if (cached && currentCharacter.value === targetChar) targetChar.avatar = cached;
+                        return true;
+                    }
+                    return false;
                 };
 
-                const rerollAvatar = () => {
+                let avatarGenerationInFlight = false;
+                const generateAvatarForCharacter = async (tag, { fresh = false } = {}) => {
+                    if (!tag || !String(tag).trim()) return false;
+                    const targetChar = currentCharacter.value;
+                    if (avatarGenerationInFlight) {
+                        showToast('正在生成头像，请稍候…', 'info');
+                        return false;
+                    }
+                    if (!imageProviderState.configured) {
+                        showToast('生图服务密钥未配置，已跳过图片生成', 'info');
+                        return false;
+                    }
+                    avatarGenerationInFlight = true;
+                    isAvatarLoading.value = true;
+                    try {
+                        const result = await requestAvatarImage(tag, { fresh, characterId: targetChar.id || targetChar.name || '' });
+                        const applied = await applyAvatarResult(result, targetChar, tag);
+                        if (applied) {
+                            showToast('已生成头像', 'success');
+                        } else if (!result.cancelled) {
+                            // Keep old avatar on failure or stale response.
+                            showToast('头像生成未完成：' + (result.error || '已忽略过期结果'), 'warning');
+                        }
+                        return applied;
+                    } finally {
+                        avatarGenerationInFlight = false;
+                        isAvatarLoading.value = false;
+                    }
+                };
+
+                const rerollAvatar = async () => {
                     const prompt = currentCharacter.value.avatar_prompt;
 
                     let tags = prompt.split(',').map(t => t.trim()).filter(t => t);
@@ -2863,15 +3003,9 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                     tags[idx + 1] = temp;
 
                     const newPrompt = tags.join(', ');
+                    // Update prompt text optimistically; avatar itself is only replaced on success.
                     currentCharacter.value.avatar_prompt = newPrompt;
-
-                    // Generate new URL
-                    const newUrl = generateAvatarUrl(newPrompt);
-
-                    // Force update avatar
-                    currentCharacter.value.avatar = newUrl;
-
-                    showToast('已重新生成头像', 'success');
+                    await generateAvatarForCharacter(newPrompt, { fresh: true });
                 };
 
                 // Generation Logic
@@ -3011,7 +3145,7 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                         }
 
                         // 提示密钥未配置
-                        if (!options.imageGenKey && currentCharacter.value.avatar_prompt) {
+                        if (!imageProviderState.configured && currentCharacter.value.avatar_prompt) {
                             showToast('生图密钥未配置，已跳过图片生成', 'info');
                         }
 
@@ -3217,9 +3351,8 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                                     if (currentCharacter.value.avatar_prompt !== tag) {
                                         currentCharacter.value.avatar_prompt = tag;
                                         // 仅在配置了密钥时才生成图片 URL 并赋值，否则保持为空或旧数据，直到最后提示用户
-                                        if (options.imageGenKey) {
-                                            let url = generateAvatarUrl(tag);
-                                            currentCharacter.value.avatar = url;
+                                        if (imageProviderState.configured) {
+                                            void generateAvatarForCharacter(tag);
                                         }
                                     }
                                 }
@@ -3230,13 +3363,26 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     });
                 };
 
+                const stripTokenAvatar = (value) => {
+                    if (typeof value !== 'string' || !value) return value;
+                    if (value.startsWith('data:image/')) return value;
+                    if (/\/generate\?/i.test(value) || /[?&](?:token|key|api_key|auth)=/i.test(value)) return '';
+                    return sanitizeAvatarSource(value) || '';
+                };
                 const getCardData = () => {
                     const char = currentCharacter.value;
-                    return cardUtils.buildCharacterCardData(char, {
+                    const card = cardUtils.buildCharacterCardData(char, {
                         worldInfoMapper: toWorldInfoExportEntry,
                         regexScriptMapper: toRegexExportEntry,
                         includeUiTemplates: false
                     });
+                    for (const bag of [card, card?.data, card?.data?.extensions, card?.extensions]) {
+                        if (!bag || typeof bag !== 'object') continue;
+                        for (const field of ['avatar', 'avatar_url', 'image']) {
+                            if (typeof bag[field] === 'string') bag[field] = stripTokenAvatar(bag[field]);
+                        }
+                    }
+                    return card;
                 };
 
                 const importAndPlay = () => {
@@ -3245,7 +3391,7 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                         window.parent.postMessage({
                             type: 'WORKSHOP_IMPORT_AND_PLAY',
                             card: JSON.parse(JSON.stringify(getCardData())),
-                            avatar: currentCharacter.value.avatar || null
+                            avatar: stripTokenAvatar(currentCharacter.value.avatar || null) || null
                         }, '*');
                     } catch (error) {
                         isImporting.value = false;
@@ -3278,13 +3424,14 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
 
                 const exportPNG = async () => {
                     const imageOptions = {};
-                    if (/^https?:\/\//i.test(currentCharacter.value.avatar)) {
+                    const safeAvatar = stripTokenAvatar(currentCharacter.value.avatar);
+                    if (/^https?:\/\//i.test(safeAvatar || '')) {
                         imageOptions.crossOrigin = 'anonymous';
                         imageOptions.referrerPolicy = 'no-referrer';
                     }
 
                     const cardData = getCardData();
-                    const pngBytes = await cardUtils.imageUrlToPngBytes(currentCharacter.value.avatar, imageOptions);
+                    const pngBytes = await cardUtils.imageUrlToPngBytes(safeAvatar, imageOptions);
                     const newPng = cardUtils.injectPngTextChunk(
                         pngBytes,
                         'chara',

@@ -400,7 +400,7 @@ async function checkHelperReply() {
     await page.route('**/v1/chat/completions', reply);
     await page.route('**/api/jobs**', images);
     await vm(() => {
-        v.settings.imageGenKey = 'test-only';
+        v.imageProviderKeys['sta1n-nai'] = 'test-only';
         v.setAutoImageGen(true);
         v.userInput = '下一站';
         return v.sendMessage();
@@ -441,7 +441,7 @@ async function checkHelperReply() {
     await stream.locator('[data-image-job-state="done"]').waitFor();
     assert.equal(await stream.locator('strong').innerText(), '晚安');
     assert.deepEqual(jobs.slice(3).map(job => job.tag), ['lake, sunset']);
-    await vm(() => { v.setAutoImageGen(false); v.settings.imageGenKey = ''; });
+    await vm(() => { v.setAutoImageGen(false); v.imageProviderKeys['sta1n-nai'] = ''; });
     await vm(() => v.editMessage(4));
     await vm(() => v.cancelEditMessage(4));
     await cards.nth(1).locator('img').waitFor();
@@ -468,7 +468,7 @@ async function checkHelperReply() {
     assert.ok(picture.width >= 160 && picture.width <= width, `Unexpected picture width: ${picture.width}`);
     await page.evaluate(saved => {
         v.chatHistory[4].generatedImages[0] = saved;
-        v.settings.imageGenKey = 'test-only';
+        v.imageProviderKeys['sta1n-nai'] = 'test-only';
         v.setAutoImageGen(true);
     }, saved);
     const reroll = visible.getByRole('button', { name: '重新生成图片' });
@@ -481,7 +481,7 @@ async function checkHelperReply() {
     await wait(() => v.chatHistory.at(-1).generatedImages?.[0]?.status === 'done');
     assert.deepEqual(jobs.slice(4).map(job => job.tag), ['beach, Tester', 'pier, dawn']);
     assert.doesNotMatch(await vm(() => v.renderMarkdown('极其', 'assistant')), /极其/);
-    await vm(() => { v.setAutoImageGen(false); v.settings.imageGenKey = ''; });
+    await vm(() => { v.setAutoImageGen(false); v.imageProviderKeys['sta1n-nai'] = ''; });
     await page.unroute('**/v1/chat/completions', reply);
     await page.unroute('**/api/jobs**', images);
     console.log('OK', width, 'helper HTML, image prompts, jobs, reroll, saved images and protected text');
