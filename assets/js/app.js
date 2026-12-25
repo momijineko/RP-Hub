@@ -645,6 +645,41 @@ const app = createApp({
         const imageObjectUrlRegistry = RPHubImageAssets?.createObjectUrlRegistry?.() || {
             acquire: () => null, release: () => false, revokeAll: () => { }
         };
+        const imageCacheStats = reactive({ count: 0, totalBytes: 0, orphanCount: 0 });
+        const imageCacheBusy = ref(false);
+        const formatImageCacheBytes = (bytes) => {
+            const value = Number(bytes) || 0;
+            if (value < 1024) return `${value} B`;
+            if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+            if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+            return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+        };
+        // Recently written asset IDs not yet flushed into persisted chat entries.
+        const recentImageAssetIds = reactive(new Set());
+        const lockedImageAssetStore = imageAssetStore ? {
+            ...imageAssetStore,
+            saveBlob: (blob, meta) => window.RPHubCloudBackup?.withImageAssetLock
+                ? window.RPHubCloudBackup.withImageAssetLock('media', async () => {
+                    const saved = await imageAssetStore.saveBlob(blob, meta);
+                    if (saved?.assetId) { recentImageAssetIds.add(saved.assetId); setTimeout(() => recentImageAssetIds.delete(saved.assetId), 120000); }
+                    return saved;
+                })
+                : imageAssetStore.saveBlob(blob, meta),
+            saveBase64: (base64, mime, meta) => window.RPHubCloudBackup?.withImageAssetLock
+                ? window.RPHubCloudBackup.withImageAssetLock('media', async () => {
+                    const saved = await imageAssetStore.saveBase64(base64, mime, meta);
+                    if (saved?.assetId) { recentImageAssetIds.add(saved.assetId); setTimeout(() => recentImageAssetIds.delete(saved.assetId), 120000); }
+                    return saved;
+                })
+                : imageAssetStore.saveBase64(base64, mime, meta)
+        } : null;
+        const getLiveImageRefs = () => ({
+            currentChat: chatHistory.value,
+            characters: characters.value,
+            activeBranches: storyBranches.value,
+            activeSessions: storySessions.value,
+            recentWrites: [...recentImageAssetIds].map(assetId => ({ assetId }))
+        });
         const imageProviderKeyResolver = (providerId) => imageProviderKeys[providerId] || '';
         const imageGenerationService = RPHubImageGeneration.createImageGenerationService({
             providers: {
@@ -652,7 +687,7 @@ const app = createApp({
                 get imageProviders() { return settings.imageProviders; }
             },
             keys: imageProviderKeyResolver,
-            assets: imageAssetStore
+            assets: lockedImageAssetStore
         });
         window.RPHubImageService = { service: imageGenerationService, providers: RPHubImageProviders, keys: imageProviderKeys };
 
@@ -1973,8 +2008,68 @@ const app = createApp({
                 if (currentCharacter.value) saveGlobalUiTemplateRuntimeForCharacter();
                 if (!await saveData({ forBackup: true })) throw new Error('当前设置未能保存，请稍后重试');
             },
-            toast: (...args) => showToast(...args)
+            toast: (...args) => showToast(...args),
+            assetStore: imageAssetStore
         });
+
+        const refreshImageCacheStats = async () => {
+            if (!imageAssetStore?.getStats || !window.RPHubCloudBackup?.planOrphanCleanup) return;
+            try {
+                const stats = await imageAssetStore.getStats();
+                const plan = await window.RPHubCloudBackup.planOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs()
+                });
+                imageCacheStats.count = stats.count;
+                imageCacheStats.totalBytes = stats.totalBytes;
+                imageCacheStats.orphanCount = plan.orphanCount;
+            } catch (error) {
+                console.warn('Failed to refresh image cache stats:', error);
+            }
+        };
+
+        const cleanupOrphanImageCache = async () => {
+            if (imageCacheBusy.value || !imageAssetStore) return;
+            imageCacheBusy.value = true;
+            try {
+                await saveData({ forBackup: true });
+                const live = getLiveImageRefs();
+                const plan = await window.RPHubCloudBackup.planOrphanCleanup({ assetStore: imageAssetStore, live });
+                if (!plan.orphanCount) {
+                    await refreshImageCacheStats();
+                    showToast('没有需要清理的未引用图片', 'info');
+                    return;
+                }
+                const ok = await showVueConfirmModal(
+                    '清理未引用图片',
+                    `发现 ${plan.orphanCount} 张未被任何角色、会话或剧情分支引用的图片，预计释放 ${formatImageCacheBytes(plan.orphanBytes)}。确认清理吗？`
+                );
+                if (!ok) return;
+                // Flush pending chat writes, then re-evaluate references right before deletion inside the shared media lock.
+                if (chatHistorySaveQueue) await chatHistorySaveQueue;
+                await saveData({ forBackup: true });
+                const result = await window.RPHubCloudBackup.executeOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs(),
+                    expectedIds: plan.orphanIds
+                });
+                imageCacheStats.count = result.stats.count;
+                imageCacheStats.totalBytes = result.stats.totalBytes;
+                // Re-scan remaining orphans instead of assuming none were skipped or newly referenced.
+                const afterPlan = await window.RPHubCloudBackup.planOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs()
+                });
+                imageCacheStats.orphanCount = afterPlan.orphanCount;
+                showToast(`已清理 ${result.deleted} 张未引用图片，释放 ${formatImageCacheBytes(result.freedBytes)}`, 'success');
+            } catch (error) {
+                console.error('Failed to clean orphan image cache:', error);
+                showToast(error?.message || '清理图片缓存失败', 'error');
+            } finally {
+                imageCacheBusy.value = false;
+            }
+        };
+        watch(currentView, (view) => { if (view === 'settings') refreshImageCacheStats(); });
         // Export Modal State
         const showExportModal = ref(false);
         const exportType = ref(null); // 'presets', 'regex', 'worldinfo', 'uitemplates'
@@ -9155,6 +9250,7 @@ const app = createApp({
 
             if (!await loadData()) return;
             fetchQuota(); // Fetch quota after saved settings are loaded
+            refreshImageCacheStats();
 
             updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则同步存储尚未加载
 
@@ -9610,6 +9706,7 @@ const app = createApp({
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
             aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
+            imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
             onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,

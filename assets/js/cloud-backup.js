@@ -33,12 +33,13 @@
             const url = new URL(value);
             url.username = '';
             url.password = '';
+            url.hash = '';
             for (const key of [...url.searchParams.keys()]) {
                 if (SENSITIVE_URL_PARAM_RE.test(key)) url.searchParams.delete(key);
             }
             return url.toString().replace(/\/+$/, '');
         } catch (_) {
-            return value.replace(/([?&](?:token|api_?key|key|auth)=[^&#]*)/gi, '').replace(/\/+$/, '');
+            return value.split('#')[0].replace(/([?&](?:token|api_?key|key|auth)=[^&#]*)/gi, '').replace(/\/+$/, '');
         }
     };
     const relativePathFromDir = (dirPath, targetPath) => {
@@ -434,10 +435,15 @@
                             : rawSlot;
                         const slotOrigins = getProviderRequestOrigins(incomingSlot);
                         const localOrigins = localSlot ? getProviderRequestOrigins(localSlot) : null;
-                        const originsConfirmed = Boolean(slotOrigins && (!localSlot || isSameOriginPair(localOrigins, slotOrigins)));
+                        // Require an actual local slot to verify provenance: without one we cannot confirm a
+                        // residual key under the same ID was meant for this backup's endpoint.
+                        const originsConfirmed = Boolean(localSlot && slotOrigins && localOrigins
+                            && isSameOriginPair(localOrigins, slotOrigins));
                         // Never bind this device's stored custom key to an unfamiliar or unconfirmed origin.
                         if (!originsConfirmed) {
-                            targetId = window.RPHubImageProviders.createCustomProviderId();
+                            do {
+                                targetId = window.RPHubImageProviders.createCustomProviderId();
+                            } while (nextProviders[targetId] || localProviders[targetId] || idMap.has(targetId));
                             idMap.set(id, targetId);
                             slot = { ...slot, id: targetId };
                         }
@@ -476,15 +482,519 @@
         await db.commitBackup(writes, { force: true });
     };
 
-    const useBackup = ({ saveAll, toast }) => {
+    // --- Full ZIP backup (snapshot JSON + deduplicated local image blobs) ---
+    const IMAGE_MIME_EXT = {
+        'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg',
+        'image/webp': 'webp', 'image/gif': 'gif'
+    };
+    const EXT_MIME = {
+        png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg',
+        webp: 'image/webp', gif: 'image/gif'
+    };
+    const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
+    const ZIP_LIMITS = Object.freeze({ maxFiles: 4096, maxFileSize: 128 * 1024 * 1024, maxTotalSize: 1024 * 1024 * 1024 });
+    const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+    const isValidAssetId = id => typeof id === 'string' && ASSET_ID_RE.test(id);
+    // Pure-JS SHA-256 fallback so integrity checks never silently pass without crypto.subtle.
+    const sha256PureJsHex = (bytes) => {
+        const K = [
+            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+            0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+            0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+            0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+            0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+            0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+            0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2
+        ];
+        const H = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+        const len = bytes.byteLength;
+        const bitLenHi = Math.floor(len / 0x20000000);
+        const bitLenLo = (len * 8) >>> 0;
+        const paddedLen = Math.ceil((len + 9) / 64) * 64;
+        const buf = new Uint8Array(paddedLen);
+        buf.set(bytes);
+        buf[len] = 0x80;
+        const dv = new DataView(buf.buffer);
+        dv.setUint32(paddedLen - 8, bitLenHi, false);
+        dv.setUint32(paddedLen - 4, bitLenLo, false);
+        const w = new Uint32Array(64);
+        const rotr = (x, n) => (x >>> n) | (x << (32 - n));
+        for (let offset = 0; offset < paddedLen; offset += 64) {
+            for (let i = 0; i < 16; i++) w[i] = dv.getUint32(offset + i * 4, false);
+            for (let i = 16; i < 64; i++) {
+                const s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >>> 3);
+                const s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >>> 10);
+                w[i] = (w[i - 16] + s0 + w[i - 7] + s1) >>> 0;
+            }
+            let [a, b, c, d, e, f, g, h] = H;
+            for (let i = 0; i < 64; i++) {
+                const S1 = rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25);
+                const ch = (e & f) ^ (~e & g);
+                const t1 = (h + S1 + ch + K[i] + w[i]) >>> 0;
+                const S0 = rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22);
+                const maj = (a & b) ^ (a & c) ^ (b & c);
+                const t2 = (S0 + maj) >>> 0;
+                h = g; g = f; f = e; e = (d + t1) >>> 0;
+                d = c; c = b; b = a; a = (t1 + t2) >>> 0;
+            }
+            const next = [a, b, c, d, e, f, g, h];
+            for (let i = 0; i < 8; i++) H[i] = (H[i] + next[i]) >>> 0;
+        }
+        return H.map(v => v.toString(16).padStart(2, '0')).join('');
+    };
+    const sha256Hex = async (bytes) => {
+        if (globalThis.crypto?.subtle) {
+            try {
+                const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+                return Array.from(digest, b => b.toString(16).padStart(2, '0')).join('');
+            } catch (_) { /* fall through to pure JS implementation */ }
+        }
+        return sha256PureJsHex(bytes);
+    };
+
+    // Independent serialization sanitizer for ZIP backups (leaves readCloud untouched).
+    const isUrlLikeField = key => /(?:url|uri|link|href|avatar|image|src)$/i.test(key);
+    const isImageFieldName = key => /(?:avatar|image|photo|picture|portrait|icon|banner|cover|background|splash)/i.test(key);
+    const deepSanitizeForZipExport = (value, keyName = '', depth = 0) => {
+        if (depth > 32 || value === null || value === undefined) return value;
+        if (typeof value === 'string') {
+            const key = String(keyName || '');
+            const trimmed = value.trim();
+            const looksLikeUrl = /^(?:https?:\/\/|data:image\/|\/\/)/i.test(trimmed)
+                || (isUrlLikeField(key) && trimmed.includes('/'));
+            if (isImageFieldName(key) || isUrlLikeField(key)) {
+                if (looksLikeUrl || key.startsWith('image')) return sanitizeImageUrlForExport(value);
+                return value.split('#')[0];
+            }
+            if (looksLikeUrl) {
+                const clean = redactUrlCredentials(value);
+                if (clean !== value) return clean;
+                return value.split('#')[0];
+            }
+            return value;
+        }
+        if (Array.isArray(value)) return value.map(item => deepSanitizeForZipExport(item, keyName, depth + 1));
+        if (!isObject(value)) return value;
+        // Delegate image records to the provider-aware sanitizer first, then recurse for nested URLs.
+        const input = (keyName === 'generatedImages' || ('imageUrl' in value && 'status' in value))
+            ? sanitizeMessageImagesForBackup([{ generatedImages: [value] }])[0].generatedImages[0]
+            : value;
+        const out = {};
+        for (const [k, v] of Object.entries(input)) {
+            if (/^(?:key|apiKey|api_key|token|secret|password|authorization|imageGenKey)$/i.test(k)) continue;
+            if (k === 'baseUrl' || k === 'fallbackBaseUrl' || k === 'apiUrl') {
+                out[k] = redactUrlCredentials(v);
+            } else {
+                out[k] = deepSanitizeForZipExport(v, k, depth + 1);
+            }
+        }
+        return out;
+    };
+    const sanitizeSnapshotForZipExport = snapshot => deepSanitizeForZipExport(snapshot, '');
+
+    const getZipApi = () => {
+        const zip = window.RPHubImageZip || globalThis.RPHubImageZip;
+        if (!zip) throw new Error('ZIP 组件未加载，请刷新页面后重试');
+        return zip;
+    };
+    const resolveImageAssetStore = (store) => {
+        if (store) return store;
+        const assetsApi = window.RPHubImageAssets || globalThis.RPHubImageAssets;
+        if (!assetsApi?.createAssetStore) throw new Error('本地图片存储不可用');
+        return assetsApi.createAssetStore({ dbName: 'RPHubDB', storeName: 'store' });
+    };
+    const detectImageMime = (bytes) => {
+        if (!bytes || bytes.byteLength < 3) return null;
+        if (bytes.byteLength >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47
+            && bytes[4] === 0x0d && bytes[5] === 0x0a && bytes[6] === 0x1a && bytes[7] === 0x0a) return 'image/png';
+        if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
+        if (bytes.byteLength >= 12 && String.fromCharCode(...bytes.subarray(0, 4)) === 'RIFF'
+            && String.fromCharCode(...bytes.subarray(8, 12)) === 'WEBP') return 'image/webp';
+        if (bytes.byteLength >= 6 && (String.fromCharCode(...bytes.subarray(0, 6)) === 'GIF87a'
+            || String.fromCharCode(...bytes.subarray(0, 6)) === 'GIF89a')) return 'image/gif';
+        return null;
+    };
+    const mimeToExt = mime => IMAGE_MIME_EXT[String(mime || '').toLowerCase()] || null;
+    const buildAssetPath = (assetId, mime) => `assets/${encodeURIComponent(assetId)}.${mimeToExt(mime)}`;
+    const parseAssetPath = (name) => {
+        if (typeof name !== 'string' || !name.startsWith('assets/') || name.includes('\\')) return null;
+        const file = name.slice('assets/'.length);
+        if (!file || file.includes('/')) return null;
+        const dot = file.lastIndexOf('.');
+        if (dot <= 0) return null;
+        const rawId = file.slice(0, dot);
+        const ext = file.slice(dot + 1).toLowerCase();
+        const mime = EXT_MIME[ext];
+        if (!mime) return null;
+        let assetId = rawId;
+        try { assetId = decodeURIComponent(rawId); } catch (_) { return null; }
+        if (!isValidAssetId(assetId)) return null;
+        return { assetId, mime };
+    };
+    const collectAssetIdsDeep = (rootValue, out = new Set()) => {
+        const stack = [rootValue];
+        const seenObjects = new Set();
+        while (stack.length) {
+            const cur = stack.pop();
+            if (!cur || typeof cur !== 'object' || seenObjects.has(cur)) continue;
+            seenObjects.add(cur);
+            if (typeof cur.assetId === 'string' && cur.assetId.trim()) out.add(cur.assetId.trim());
+            if (Array.isArray(cur)) {
+                for (const item of cur) stack.push(item);
+            } else {
+                for (const value of Object.values(cur)) stack.push(value);
+            }
+        }
+        return out;
+    };
+    const collectSnapshotAssetIds = snapshot => collectAssetIdsDeep(snapshot.items || []);
+
+    const normalizeZipLimits = (limits = {}) => {
+        const maxFiles = Number.isFinite(limits.maxFiles) ? limits.maxFiles : ZIP_LIMITS.maxFiles;
+        const maxFileSize = Number.isFinite(limits.maxFileSize) ? limits.maxFileSize : ZIP_LIMITS.maxFileSize;
+        const maxTotalSize = Number.isFinite(limits.maxTotalSize) ? limits.maxTotalSize : ZIP_LIMITS.maxTotalSize;
+        return { maxFiles, maxFileSize, maxTotalSize };
+    };
+
+    const buildZipBackup = async ({ assetStore = null, saveAll = null, snapshot = null, limits = ZIP_LIMITS } = {}) => {
+        const effectiveLimits = normalizeZipLimits(limits);
+        // Exclude backup.json itself from image budget, then account for it separately.
+        if (typeof saveAll === 'function') await saveAll();
+        const rawSnap = snapshot || await collect();
+        validate(rawSnap);
+        const snap = sanitizeSnapshotForZipExport(rawSnap);
+        const store = resolveImageAssetStore(assetStore);
+        const referencedIds = [...collectSnapshotAssetIds(snap)].sort();
+        if (referencedIds.length + 1 > effectiveLimits.maxFiles) throw new Error('ZIP 图片条目数超出安全上限');
+        const zipEntries = [];
+        const manifestAssets = [];
+        let imageBytes = 0;
+        for (const assetId of referencedIds) {
+            if (!isValidAssetId(assetId)) continue;
+            const record = store.exportAsset ? await store.exportAsset(assetId) : await store.getAsset(assetId);
+            if (!record?.blob) continue;
+            const declaredSize = Number(record.byteLength ?? record.blob.size ?? 0);
+            if (declaredSize > effectiveLimits.maxFileSize) {
+                throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);
+            }
+            const bytes = new Uint8Array(await record.blob.arrayBuffer());
+            if (bytes.byteLength > effectiveLimits.maxFileSize) {
+                throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);
+            }
+            // Identify actual format by magic bytes; never guess extension from MIME alone.
+            const magicMime = detectImageMime(bytes);
+            if (!magicMime || !SUPPORTED_IMAGE_MIMES.has(magicMime)) {
+                throw new Error(`图片 ${assetId} 格式不受支持（仅支持 PNG/JPEG/WebP/GIF），请改用轻量 JSON 备份或先转换格式`);
+            }
+            imageBytes += bytes.byteLength;
+            if (imageBytes > effectiveLimits.maxTotalSize) {
+                throw new Error('图片总体积超出完整备份上限');
+            }
+            const path = buildAssetPath(assetId, magicMime);
+            zipEntries.push({ name: path, data: bytes });
+            manifestAssets.push({
+                assetId,
+                path,
+                mimeType: magicMime,
+                size: bytes.byteLength,
+                sha256: await sha256Hex(bytes)
+            });
+        }
+        const fullSnapshot = {
+            ...snap,
+            mediaBundle: { embedded: true, format: 'zip', assetCount: manifestAssets.length, assets: manifestAssets }
+        };
+        const backupJsonBytes = new TextEncoder().encode(JSON.stringify(fullSnapshot));
+        if (backupJsonBytes.byteLength > effectiveLimits.maxFileSize) throw new Error('backup.json 清单超出单文件大小上限');
+        if (imageBytes + backupJsonBytes.byteLength > effectiveLimits.maxTotalSize) {
+            throw new Error('备份总解压体积（含清单）超出安全上限');
+        }
+        zipEntries.unshift({ name: 'backup.json', data: backupJsonBytes });
+        const bytes = await getZipApi().createZip(zipEntries, {
+            maxFiles: effectiveLimits.maxFiles,
+            maxFileSize: effectiveLimits.maxFileSize,
+            maxTotalSize: effectiveLimits.maxTotalSize
+        });
+        const stamp = fullSnapshot.createdAt.slice(0, 19).replaceAll(':', '-');
+        return {
+            blob: new Blob([bytes], { type: 'application/zip' }),
+            filename: `RP-Hub-Full-${stamp}.zip`,
+            assetCount: manifestAssets.length,
+            bytes: bytes.byteLength,
+            imageBytes,
+            snapshot: fullSnapshot
+        };
+    };
+
+    const inspectZipBackup = async (buffer, { assetStore = null, limits = ZIP_LIMITS } = {}) => {
+        const effectiveLimits = normalizeZipLimits(limits);
+        const files = await getZipApi().readZip(buffer, effectiveLimits);
+        const byName = new Map();
+        for (const f of files) {
+            if (byName.has(f.name)) throw new Error(`ZIP 内存在重复路径：${f.name}`);
+            byName.set(f.name, f);
+        }
+        const manifestFile = byName.get('backup.json');
+        if (!manifestFile) throw new Error('ZIP 备份中缺少 backup.json 清单文件');
+        let snapshot;
+        try { snapshot = JSON.parse(manifestFile.text()); } catch (_) { throw new Error('backup.json 不是有效的 JSON 文件'); }
+        validate(snapshot);
+
+        const manifestEntries = Array.isArray(snapshot.mediaBundle?.assets) ? snapshot.mediaBundle.assets : null;
+        if (!manifestEntries || snapshot.mediaBundle?.embedded !== true) {
+            throw new Error('ZIP 备份缺少有效的 mediaBundle.assets 图片清单');
+        }
+        const manifestByPath = new Map();
+        const manifestById = new Map();
+        for (const entry of manifestEntries) {
+            if (!isObject(entry) || typeof entry.path !== 'string') throw new Error('图片清单包含无效条目');
+            const parsedPath = parseAssetPath(entry.path);
+            if (!parsedPath || !isValidAssetId(entry.assetId) || parsedPath.assetId !== entry.assetId) {
+                throw new Error(`图片清单包含非法 assetId 或路径：${entry.path}`);
+            }
+            if (manifestByPath.has(entry.path)) throw new Error(`图片清单存在重复路径：${entry.path}`);
+            if (manifestById.has(entry.assetId)) throw new Error(`图片清单存在重复 assetId：${entry.assetId}`);
+            manifestByPath.set(entry.path, entry);
+            manifestById.set(entry.assetId, entry);
+        }
+
+        const byId = new Map();
+        const seenPaths = new Set();
+        for (const file of files) {
+            if (file.name === 'backup.json') continue;
+            const parsed = parseAssetPath(file.name);
+            if (!parsed || !isValidAssetId(parsed.assetId)) throw new Error(`ZIP 备份包含非法文件路径或 assetId：${file.name}`);
+            if (seenPaths.has(file.name)) throw new Error(`ZIP 备份中路径重复：${file.name}`);
+            seenPaths.add(file.name);
+            if (byId.has(parsed.assetId)) throw new Error(`ZIP 备份中 assetId 重复：${parsed.assetId}`);
+            const declared = manifestByPath.get(file.name);
+            if (!declared || declared.assetId !== parsed.assetId) throw new Error(`ZIP 图片未在清单中登记或路径不匹配：${file.name}`);
+            const normalizedDeclaredMime = declared.mimeType === 'image/jpg' ? 'image/jpeg' : declared.mimeType;
+            if (!SUPPORTED_IMAGE_MIMES.has(normalizedDeclaredMime) || normalizedDeclaredMime !== parsed.mime) {
+                throw new Error(`ZIP 图片类型与清单不符：${file.name}`);
+            }
+            if (!Number.isInteger(declared.size) || declared.size !== file.data.byteLength) {
+                throw new Error(`ZIP 图片大小与清单不符：${file.name}`);
+            }
+            if (file.data.byteLength > effectiveLimits.maxFileSize) throw new Error(`ZIP 图片超出单文件大小上限：${file.name}`);
+            const actualMagic = detectImageMime(file.data);
+            if (actualMagic !== parsed.mime) throw new Error(`ZIP 图片内容与扩展名类型不符：${file.name}`);
+            if (!/^[0-9a-f]{64}$/i.test(String(declared.sha256 || ''))) {
+                throw new Error(`ZIP 图片清单缺少有效 SHA-256：${file.name}`);
+            }
+            const hash = await sha256Hex(file.data);
+            if (!hash || hash !== String(declared.sha256).toLowerCase()) {
+                throw new Error(`ZIP 图片哈希校验失败：${file.name}`);
+            }
+            byId.set(parsed.assetId, {
+                assetId: parsed.assetId,
+                mimeType: parsed.mime,
+                sha256: hash,
+                byteLength: file.data.byteLength,
+                blob: new Blob([file.data], { type: parsed.mime })
+            });
+        }
+        // One-to-one correspondence: manifest must not declare entries missing from ZIP assets/*.
+        for (const [manifestPath, entry] of manifestByPath) {
+            if (!seenPaths.has(manifestPath)) throw new Error(`清单中登记的图片在 ZIP 中缺失：${manifestPath}`);
+            if (!byId.has(entry.assetId)) throw new Error(`清单中登记的图片未能导入：${manifestPath}`);
+        }
+        const referenced = collectSnapshotAssetIds(snapshot);
+        const missingAssetIds = [...referenced].filter(id => !byId.has(id));
+        return { snapshot, assets: [...byId.values()], missingAssetIds };
+    };
+
+    // Collect every assetId referenced by local characters, sessions, branches, and chats.
+    // `live` optionally carries in-memory { characters, chatHistory, currentCharacterUuid, scopes } so
+    // unsaved messages in the open chat or an active branch are never mistaken for orphans.
+    const collectLocalReferencedAssetIds = async ({ db = window.RPHubStorage, live = null } = {}) => {
+        const referenced = new Set();
+        collectAssetIdsDeep(live, referenced);
+        if (!db) return referenced;
+        const cards = await db.getStoredValue('characters') || [];
+        collectAssetIdsDeep(cards, referenced);
+        const branchScopeFn = (base, branchId) => {
+            if (!branchId || branchId === 'main') return base;
+            return `${base}__branch__${branchId}`;
+        };
+        const sessionScopeFn = (uuid, sessionId) => {
+            if (!sessionId || sessionId === 'main') return uuid;
+            return `${uuid}__session__${sessionId}`;
+        };
+        const chatScopes = new Set();
+        const branchScopes = new Set();
+        const addSessionTree = (uuid, sessionId, savedBranches, savedSessions) => {
+            const sessionScope = sessionScopeFn(uuid, sessionId);
+            chatScopes.add(sessionScope);
+            chatScopes.add(uuid);
+            const sessionIds = new Set(['main']);
+            if (Array.isArray(savedSessions?.sessions)) {
+                for (const s of savedSessions.sessions) if (s?.id) sessionIds.add(String(s.id));
+            }
+            for (const sid of sessionIds) {
+                const sScope = sessionScopeFn(uuid, sid);
+                chatScopes.add(sScope);
+                branchScopes.add(sScope);
+            }
+            const branchIds = new Set(['main']);
+            if (Array.isArray(savedBranches?.branches)) {
+                for (const b of savedBranches.branches) if (b?.id) branchIds.add(String(b.id));
+            }
+            for (const bid of branchIds) {
+                branchScopes.add(branchScopeFn(sessionScope, bid));
+            }
+        };
+
+        for (const card of cards) {
+            if (!card?.uuid) continue;
+            const uuid = card.uuid;
+            const savedSessions = await db.getScopedStoredValue('sessions', uuid);
+            const rootBranches = await db.getScopedStoredValue('branches', uuid);
+            addSessionTree(uuid, 'main', rootBranches, savedSessions);
+            const sessionIds = new Set(['main']);
+            if (Array.isArray(savedSessions?.sessions)) {
+                for (const s of savedSessions.sessions) if (s?.id) sessionIds.add(String(s.id));
+            }
+            for (const sid of sessionIds) {
+                const sScope = sessionScopeFn(uuid, sid);
+                const bSaved = sid === 'main' ? rootBranches : await db.getScopedStoredValue('branches', sScope);
+                if (Array.isArray(bSaved?.branches)) {
+                    for (const b of bSaved.branches) {
+                        if (b?.id) chatScopes.add(branchScopeFn(sScope, String(b.id)));
+                    }
+                }
+            }
+        }
+
+        // Also scan raw storage keys for any chat_* scopes (covers branches not listed in active metadata or legacy keys).
+        if (typeof db.readStorageKeys === 'function') {
+            const rawKeys = [
+                ...await db.readStorageKeys(db.getMainDb?.()),
+                ...await db.readStorageKeys(db.getLegacyDb?.())
+            ];
+            const logical = rawKeys.map(k => typeof db.getStorageLogicalKey === 'function' ? db.getStorageLogicalKey(k) : String(k));
+            for (const key of logical) {
+                if (key.startsWith('chat_')) chatScopes.add(key.slice(5));
+                else if (key.startsWith('branches_')) branchScopes.add(key.slice(9));
+            }
+        }
+        for (const scope of branchScopes) {
+            const value = await db.getScopedStoredValue('branches', scope);
+            collectAssetIdsDeep(value, referenced);
+        }
+        for (const scope of chatScopes) {
+            const value = await db.getScopedStoredValue('chat', scope);
+            collectAssetIdsDeep(value, referenced);
+        }
+        return referenced;
+    };
+
+    const planOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null } = {}) => {
+        const store = resolveImageAssetStore(assetStore);
+        const referenced = await collectLocalReferencedAssetIds({ db, live });
+        const allIds = await store.listAssetIds();
+        let orphanBytes = 0;
+        const orphanIds = [];
+        for (const id of allIds) {
+            if (referenced.has(String(id))) continue;
+            orphanIds.push(id);
+            const record = store.getAsset ? await store.getAsset(id) : null;
+            orphanBytes += Number(record?.byteLength ?? record?.blob?.size ?? 0) || 0;
+        }
+        return { orphanIds, orphanBytes, orphanCount: orphanIds.length, totalCount: allIds.length, referencedIds: referenced };
+    };
+
+    // Shared exclusive lock for image asset mutations (cleanup / import / export / save) to
+    // serialize writers and prevent deleting an asset a concurrent write has just referenced.
+    const imageAssetLocks = globalThis.__RPHubImageAssetLocks || (globalThis.__RPHubImageAssetLocks = new Map());
+    const withImageAssetLock = (key, fn) => {
+        const lockKey = key || 'default';
+        const prev = imageAssetLocks.get(lockKey) || Promise.resolve();
+        const run = prev.catch(() => { }).then(fn);
+        const tail = run.catch(() => { });
+        imageAssetLocks.set(lockKey, tail);
+        return run.finally(() => {
+            if (imageAssetLocks.get(lockKey) === tail) imageAssetLocks.delete(lockKey);
+        });
+    };
+
+    const executeOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null, expectedIds = null }) => {
+        const store = resolveImageAssetStore(assetStore);
+        return withImageAssetLock('media', async () => {
+            // Snapshot live refs *before* scanning; merge with fresh refs right before each delete.
+            const initialLiveRefs = collectAssetIdsDeep(live, new Set());
+            const plan = await planOrphanCleanup({ assetStore: store, db, live });
+            const allow = expectedIds ? new Set(expectedIds.map(String)) : null;
+            let deleted = 0;
+            let freedBytes = 0;
+            for (const id of plan.orphanIds) {
+                if (allow && !allow.has(String(id))) continue;
+                // Re-read latest in-memory references AND persisted references before deleting this candidate.
+                // Any reference added since planning (or unsaved in memory) protects the asset.
+                const latestRefs = new Set(initialLiveRefs);
+                collectAssetIdsDeep(live, latestRefs);
+                const persistedRefs = await collectLocalReferencedAssetIds({ db, live: null });
+                for (const refId of persistedRefs) latestRefs.add(refId);
+                if (latestRefs.has(String(id))) continue;
+                const record = store.getAsset ? await store.getAsset(id) : null;
+                const size = Number(record?.byteLength ?? record?.blob?.size ?? 0) || 0;
+                await store.deleteAsset(id);
+                deleted++;
+                freedBytes += size;
+            }
+            const stats = store.getStats ? await store.getStats() : { count: (await store.listAssetIds()).length, totalBytes: 0 };
+            return { deleted, freedBytes, stats };
+        });
+    };
+
+    // Deep-clone a snapshot and rewrite every assetId reference using idRemap.
+    const remapSnapshotAssetIds = (snap, idRemap) => {
+        const rewrite = (value, seen = new WeakMap()) => {
+            if (!value || typeof value !== 'object') return value;
+            if (seen.has(value)) return seen.get(value);
+            if (Array.isArray(value)) {
+                const arr = [];
+                seen.set(value, arr);
+                for (const item of value) arr.push(rewrite(item, seen));
+                return arr;
+            }
+            const obj = {};
+            seen.set(value, obj);
+            for (const [k, v] of Object.entries(value)) {
+                if (k === 'assetId' && typeof v === 'string' && idRemap.has(v)) obj[k] = idRemap.get(v);
+                else obj[k] = rewrite(v, seen);
+            }
+            return obj;
+        };
+        const out = { ...snap, items: rewrite(snap.items || []) };
+        if (snap.mediaBundle && Array.isArray(snap.mediaBundle.assets)) {
+            out.mediaBundle = {
+                ...snap.mediaBundle,
+                assets: snap.mediaBundle.assets.map(entry => idRemap.has(entry.assetId)
+                    ? { ...entry, assetId: idRemap.get(entry.assetId) } : { ...entry })
+            };
+        }
+        return out;
+    };
+
+    const createAssetId = () => {
+        const cryptoObj = globalThis.crypto || window.crypto;
+        if (cryptoObj && typeof cryptoObj.randomUUID === 'function') return `img_${cryptoObj.randomUUID()}`;
+        return `img_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    };
+
+    const useBackup = ({ saveAll, toast, assetStore = null }) => {
         const backup = Vue.reactive({
             enabled: Boolean(apiUrl), mode: '', busy: false, progress: '', restoreKey: '',
             preview: null, includeConfig: false, error: ''
         });
         let snapshot = null;
+        let pendingAssets = [];
         const openBackup = mode => {
             if (backup.busy) return;
             snapshot = null;
+            pendingAssets = [];
             Object.assign(backup, { mode, preview: null, includeConfig: false, error: '', restoreKey: '' });
         };
         const run = async task => {
@@ -494,8 +1004,11 @@
             try {
                 await task();
             } catch (error) {
-                backup.error = error instanceof SyntaxError || error instanceof TypeError
+                const message = error instanceof SyntaxError || error instanceof TypeError
                     ? '无法读取备份，请检查文件格式和内容。' : error.message || '操作失败，请重试。';
+                backup.error = message;
+                // Surface errors even when the modal is not open (e.g. quick ZIP export entry).
+                try { if (typeof toast === 'function') toast(message, 'error'); } catch (_) { }
             } finally {
                 backup.busy = false;
                 backup.progress = '';
@@ -511,17 +1024,49 @@
             backup.mode = '';
             toast('已生成本地备份，请保存下载的 JSON 文件', 'success');
         });
+        const exportFullBackup = () => run(async () => {
+            backup.progress = '正在打包角色数据与图片…';
+            const result = await buildZipBackup({
+                assetStore,
+                saveAll: async () => {
+                    backup.progress = '正在整理本地数据…';
+                    await saveAll();
+                }
+            });
+            window.RPHubCardUtils.downloadBlob(result.blob, result.filename, { revokeDelay: 30_000 });
+            backup.mode = '';
+            toast(`已生成完整 ZIP 备份（含 ${result.assetCount} 张图片）`, 'success');
+        });
         const previewBackup = file => run(async () => {
             backup.progress = '正在读取备份…';
-            snapshot = file ? validate(JSON.parse(await file.text()))
-                : await readCloud(backup.restoreKey, text => { backup.progress = text; });
+            pendingAssets = [];
+            let isZip = false;
+            if (file) {
+                const name = String(file.name || '');
+                isZip = /\.zip$/i.test(name) || file.type === 'application/zip' || file.type === 'application/x-zip-compressed';
+                if (!isZip && typeof file.slice === 'function') {
+                    const head = new Uint8Array(await file.slice(0, 4).arrayBuffer());
+                    isZip = head[0] === 0x50 && head[1] === 0x4b && head[2] === 0x03 && head[3] === 0x04;
+                }
+            }
+            let missingAssetIds = [];
+            if (isZip) {
+                const inspected = await inspectZipBackup(await file.arrayBuffer(), { assetStore });
+                snapshot = inspected.snapshot;
+                pendingAssets = inspected.assets;
+                missingAssetIds = inspected.missingAssetIds;
+            } else {
+                snapshot = file ? validate(JSON.parse(await file.text()))
+                    : await readCloud(backup.restoreKey, text => { backup.progress = text; });
+            }
             const local = await window.RPHubStorage.getStoredValue('characters') || [];
             const existing = new Set(local.map(card => card.uuid));
             const { items, config } = snapshot;
             backup.preview = {
                 count: items.length, copies: items.filter(({ card }) => existing.has(card.uuid)).length,
                 chats: items.reduce((sum, item) => sum + item.entries.filter(entry => entry.name === 'chat').length, 0),
-                hasConfig: Boolean(config), filename: file?.name
+                hasConfig: Boolean(config), filename: file?.name,
+                isZip, assetCount: pendingAssets.length, missingAssetCount: missingAssetIds.length
             };
             backup.includeConfig = false;
         });
@@ -529,17 +1074,74 @@
             if (!snapshot || !backup.preview || (!snapshot.items.length && !backup.includeConfig)) return;
             backup.progress = '正在导入…';
             await saveAll();
-            const db = window.RPHubStorage;
-            db.setWritesPaused(true);
-            try {
-                await applySnapshot(snapshot, backup.includeConfig);
-            } catch (error) {
-                db.setWritesPaused(false);
-                throw error;
-            }
+            await withImageAssetLock('media', async () => {
+                const store = pendingAssets.length ? resolveImageAssetStore(assetStore) : null;
+                const newlyWrittenIds = [];
+                const idRemap = new Map();
+                try {
+                    if (store) {
+                        let importedCount = 0;
+                        let reusedCount = 0;
+                        for (const item of pendingAssets) {
+                            const existing = store.getAsset ? await store.getAsset(item.assetId)
+                                : store.exportAsset ? await store.exportAsset(item.assetId) : null;
+                            let targetId = item.assetId;
+                            if (existing?.blob) {
+                                const existingBytes = new Uint8Array(await existing.blob.arrayBuffer());
+                                const existingHash = await sha256Hex(existingBytes);
+                                const incomingBytes = new Uint8Array(await item.blob.arrayBuffer());
+                                const incomingHash = item.sha256 || await sha256Hex(incomingBytes);
+                                if (existingHash && existingHash === incomingHash) {
+                                    reusedCount++;
+                                    continue;
+                                }
+                                // Same assetId but different content: allocate a fresh assetId and remap all refs.
+                                do { targetId = createAssetId(); }
+                                while ((store.getAsset && await store.getAsset(targetId)) || idRemap.has(targetId));
+                                idRemap.set(item.assetId, targetId);
+                            }
+                            const res = await store.importAsset(targetId, item.blob, { mimeType: item.mimeType });
+                            if (res?.imported) {
+                                importedCount++;
+                                newlyWrittenIds.push(targetId);
+                            }
+                        }
+                        if (importedCount || reusedCount) {
+                            backup.progress = `已导入 ${importedCount} 张新图片${reusedCount ? `，复用 ${reusedCount} 张相同图片` : ''}，正在恢复角色数据…`;
+                        }
+                    }
+                    const db = window.RPHubStorage;
+                    const toApply = idRemap.size ? remapSnapshotAssetIds(snapshot, idRemap) : snapshot;
+                    db.setWritesPaused(true);
+                    try {
+                        await applySnapshot(toApply, backup.includeConfig);
+                    } catch (error) {
+                        db.setWritesPaused(false);
+                        throw error;
+                    }
+                } catch (error) {
+                    // Roll back newly imported blobs so a failed restore leaves no orphans.
+                    if (store) {
+                        for (const id of newlyWrittenIds.reverse()) {
+                            try { await store.deleteAsset(id); } catch (_) { }
+                        }
+                    }
+                    throw error;
+                }
+            });
             location.reload();
         });
-        return { backup, openBackup, exportLocalBackup, previewBackup, importBackup };
+        return { backup, openBackup, exportLocalBackup, exportFullBackup, previewBackup, importBackup };
     };
-    window.RPHubCloudBackup = Object.freeze({ useBackup });
+    window.RPHubCloudBackup = Object.freeze({
+        useBackup,
+        buildZipBackup,
+        inspectZipBackup,
+        collectSnapshotAssetIds,
+        collectLocalReferencedAssetIds,
+        planOrphanCleanup,
+        executeOrphanCleanup,
+        withImageAssetLock,
+        ZIP_LIMITS
+    });
 })();
