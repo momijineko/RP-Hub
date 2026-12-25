@@ -59,12 +59,52 @@
             defaultModel: '',
             defaultSize: '竖图'
         }),
+        'novelai': Object.freeze({
+            id: 'novelai',
+            name: 'NovelAI 官方',
+            driver: 'novelai',
+            baseUrl: 'https://image.novelai.net',
+            authType: 'bearer',
+            supportedAuthTypes: Object.freeze(['bearer']),
+            supportsBalance: false,
+            supportsStyles: true,
+            supportsModelsFetch: false,
+            defaultModel: 'nai-diffusion-4-5-full',
+            defaultStyle: 'vertical',
+            defaultSize: '竖图'
+        }),
+        'sd-webui': Object.freeze({
+            id: 'sd-webui',
+            name: 'SD WebUI / Forge',
+            driver: 'sd-webui',
+            baseUrl: '',
+            authType: 'none',
+            supportedAuthTypes: Object.freeze(['none', 'bearer', 'api-key', 'basic']),
+            supportsBalance: false,
+            supportsStyles: true,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        }),
+        'comfyui': Object.freeze({
+            id: 'comfyui',
+            name: 'ComfyUI 工作流',
+            driver: 'comfyui',
+            baseUrl: '',
+            authType: 'none',
+            supportedAuthTypes: Object.freeze(['none', 'bearer', 'api-key']),
+            supportsBalance: false,
+            supportsStyles: false,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        }),
         'custom': Object.freeze({
             id: 'custom',
             name: '自定义提供商',
             isTemplate: true,
             driver: 'openai-images',
-            supportedDrivers: Object.freeze(['openai-images', 'aihubmix', 'sta1n-nai']),
+            supportedDrivers: Object.freeze(['openai-images', 'aihubmix', 'sta1n-nai', 'novelai', 'sd-webui', 'comfyui']),
             baseUrl: '',
             authType: 'bearer',
             supportedAuthTypes: Object.freeze(['bearer', 'api-key', 'none']),
@@ -75,6 +115,13 @@
             defaultSize: '竖图'
         })
     });
+
+    const AUTH_TYPE_OPTIONS = Object.freeze([
+        Object.freeze({ value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' }),
+        Object.freeze({ value: 'api-key', label: 'API Key（X-API-Key）' }),
+        Object.freeze({ value: 'basic', label: 'Basic Auth（用户名:密码）' }),
+        Object.freeze({ value: 'none', label: '无鉴权（none）' })
+    ]);
 
     const DRIVER_LABELS = Object.freeze({
         'sta1n-nai': Object.freeze({
@@ -94,6 +141,24 @@
             name: 'AIHubMix 图像协议',
             description: 'AIHubMix 图像生成接口，支持主备 Base URL 切换与模型列表拉取。',
             capabilities: 'AIHubMix 图像接口 · 主备线路 · 模型列表拉取'
+        }),
+        'novelai': Object.freeze({
+            label: 'NovelAI 官方直连协议',
+            name: 'NovelAI 官方直连协议',
+            description: '直连 NovelAI 官方图像接口（/ai/generate-image），支持 V3/V4/V4.5 模型、负面词与画风预设，无需中转。',
+            capabilities: '官方直连 · V3/V4/V4.5 · 负面词 · 画风预设'
+        }),
+        'sd-webui': Object.freeze({
+            label: 'SD WebUI / Forge 协议',
+            name: 'SD WebUI / Forge 协议',
+            description: '连接本地或远程 Stable Diffusion WebUI / Forge（/sdapi/v1/txt2img），支持多种鉴权方式与模型列表拉取。',
+            capabilities: 'txt2img 直连 · 模型/采样器列表 · 四种鉴权'
+        }),
+        'comfyui': Object.freeze({
+            label: 'ComfyUI 工作流协议',
+            name: 'ComfyUI 工作流协议',
+            description: '连接本地或远程 ComfyUI（/prompt + /history + /view），支持纯 JSON API 工作流校验与节点映射。',
+            capabilities: '异步工作流 · 节点映射 · 模型列表拉取'
         })
     });
 
@@ -349,22 +414,72 @@
         }
     };
 
-    // Strip credential query params (token=, apiKey=, etc.) from an endpointOverride while
-    // preserving relative paths for same-origin overrides.
-    const sanitizeEndpointOverride = (endpoint) => {
+    const isValidHttpBaseUrl = (parsed) => Boolean(parsed)
+        && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+        && !parsed.username && !parsed.password && !parsed.search && !parsed.hash;
+
+    // Resolve and validate endpointOverride against the original baseUrl before stripping
+    // credentials, so protocol-relative (//evil.com) or absolute cross-origin URLs cannot
+    // have their host silently removed and pass a later origin check.
+    const sanitizeEndpointOverride = (endpoint, baseUrl) => {
         const raw = String(endpoint ?? '').trim();
         if (!raw) return '';
-        try {
-            const isAbsolute = /^https?:\/\//i.test(raw);
-            const parsed = new URL(raw, 'https://rphub.invalid');
-            for (const key of [...parsed.searchParams.keys()]) {
-                if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) parsed.searchParams.delete(key);
+        if (/[\\\u0000-\u001f]/.test(raw)) throw new Error('无效的 endpointOverride');
+
+        let base = null;
+        if (baseUrl !== undefined && baseUrl !== null && String(baseUrl).trim() !== '') {
+            try {
+                base = new URL(String(baseUrl).trim());
+            } catch {
+                throw new Error('无效的 Base URL');
             }
-            if (isAbsolute) return parsed.href;
-            return `${parsed.pathname}${parsed.search}${parsed.hash}`;
-        } catch {
-            return raw.replace(/([?&])(?:token|api_?key|api-key|key|auth|authorization)=[^&#]*&?/gi, '$1').replace(/[?&]$/, '');
+            if (!isValidHttpBaseUrl(base)) {
+                throw new Error('Base URL 仅支持 http/https 且不能包含用户信息、查询串或片段');
+            }
         }
+
+        let parsed;
+        try {
+            parsed = new URL(raw, base ? `${base.origin}${base.pathname.replace(/\/+$/, '')}/` : 'https://rphub.invalid');
+        } catch {
+            throw new Error('无效的 endpointOverride');
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            throw new Error('endpointOverride 仅支持 http/https 协议');
+        }
+        if (base && parsed.origin !== base.origin) {
+            throw new Error('endpointOverride 与 Base URL 不同源，已拒绝跨源请求以保护凭据');
+        }
+        parsed.username = '';
+        parsed.password = '';
+        parsed.hash = '';
+        for (const key of [...parsed.searchParams.keys()]) {
+            if (SENSITIVE_QUERY_KEYS.has(key.toLowerCase())) parsed.searchParams.delete(key);
+        }
+        if (/^https?:\/\//i.test(raw)) return parsed.href;
+        // Relative and same-origin protocol-relative inputs stay path-relative.
+        return `${parsed.pathname}${parsed.search}`;
+    };
+
+    const resolveValidatedEndpoint = (baseUrl, endpointOverride, defaultPath = '') => {
+        let base;
+        try {
+            base = new URL(String(baseUrl ?? '').trim());
+        } catch {
+            throw new Error('未配置有效 Base URL');
+        }
+        if (!isValidHttpBaseUrl(base)) {
+            throw new Error('Base URL 仅支持 http/https 且不能包含用户信息、查询串或片段');
+        }
+        const cleanBase = `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+        const rawOverride = String(endpointOverride ?? '').trim();
+        if (!rawOverride) return `${cleanBase}${defaultPath}`;
+        const clean = sanitizeEndpointOverride(rawOverride, cleanBase);
+        const resolved = new URL(clean, `${cleanBase}/`);
+        if (resolved.origin !== base.origin) {
+            throw new Error('endpointOverride 与 Base URL 不同源，已拒绝跨源请求以保护凭据');
+        }
+        return resolved.href;
     };
 
     const resolveSizeToDimensions = (size) => {
@@ -385,6 +500,7 @@
         PRESETS,
         DRIVER_LABELS,
         IMAGE_STYLE_OPTIONS,
+        AUTH_TYPE_OPTIONS,
         normalizeBaseUrl,
         redactSecret,
         createDefaultProviderConfig,
@@ -395,7 +511,8 @@
         sanitizeImageRecord,
         resolveSizeToDimensions,
         getResolvedRequestOrigin,
-        sanitizeEndpointOverride
+        sanitizeEndpointOverride,
+        resolveValidatedEndpoint
     };
 
     if (typeof window !== 'undefined') window.RPHubImageProviders = api;

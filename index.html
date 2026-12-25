@@ -1653,10 +1653,11 @@
                                             <div class="flex flex-wrap items-center gap-2">
                                                 <div class="settings-control flex-1 min-w-[130px] flex items-center gap-2 !py-2">
                                                     <span
-                                                        :class="['w-2.5 h-2.5 rounded-full shrink-0', imageGenStatus === 'connected' ? 'bg-green-500' : (imageGenStatus === 'checking' ? 'bg-yellow-400 animate-pulse' : (imageGenStatus === 'error' ? 'bg-red-500' : 'bg-gray-300'))]"></span>
+                                                        :class="['w-2.5 h-2.5 rounded-full shrink-0', imageGenStatus === 'connected' ? 'bg-green-500' : (imageGenStatus === 'checking' ? 'bg-yellow-400 animate-pulse' : (imageGenStatus === 'reachable' ? 'bg-amber-400' : (imageGenStatus === 'error' ? 'bg-red-500' : 'bg-gray-300')))]"></span>
                                                     <span class="text-xs text-gray-600 truncate">
                                                         <span v-if="imageGenStatus === 'checking'">检测中...</span>
                                                         <span v-else-if="imageGenStatus === 'connected'">连接正常（{{ imageGenLatency }}ms）</span>
+                                                        <span v-else-if="imageGenStatus === 'reachable'">可达（鉴权未验证 · {{ imageGenLatency }}ms）</span>
                                                         <span v-else-if="imageGenStatus === 'error'">连接失败</span>
                                                         <span v-else>未检测</span>
                                                     </span>
@@ -1727,6 +1728,27 @@
                                                 </p>
                                             </div>
                                         </template>
+
+                                        <!-- Editable Base URL for SD WebUI / Forge & ComfyUI (credential origin-bound) -->
+                                        <div v-if="settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'" class="min-w-0 md:col-span-2">
+                                            <label class="settings-label">{{ settings.imageProviderId === 'comfyui' ? 'ComfyUI Base URL' : 'SD WebUI / Forge Base URL' }}</label>
+                                            <input v-model="activeImageProviderConfig.baseUrl" type="url"
+                                                @change="onCustomBaseUrlChange" class="settings-control font-mono"
+                                                :placeholder="settings.imageProviderId === 'comfyui' ? 'http://127.0.0.1:8188' : 'http://127.0.0.1:7860'">
+                                            <p v-if="customDomainKeyWarning"
+                                                class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 border border-amber-200">
+                                                检测到站点域名已修改，已停用旧凭据，请为新地址重新输入密钥。
+                                            </p>
+                                        </div>
+
+                                        <!-- ComfyUI API Workflow JSON -->
+                                        <div v-if="activeImageProtocolDriver === 'comfyui'" class="min-w-0 md:col-span-2">
+                                            <label class="settings-label">ComfyUI 工作流 JSON（API 格式）</label>
+                                            <textarea v-model="activeImageProviderConfig.params.workflow" rows="5"
+                                                class="settings-control font-mono text-xs resize-y custom-scrollbar"
+                                                placeholder="粘贴从 ComfyUI 导出的 API 格式工作流 JSON（Save (API Format)）"></textarea>
+                                            <p class="mt-1 text-xs text-gray-500">提交前会做纯 JSON 安全校验，并自动识别 CLIPTextEncode、EmptyLatentImage、KSampler 与 CheckpointLoaderSimple 节点。</p>
+                                        </div>
 
                                         <!-- Non-NAI preset base URL display/edit for aihubmix -->
                                         <div v-if="settings.imageProviderId === 'aihubmix'" class="min-w-0 md:col-span-2">
@@ -3059,7 +3081,7 @@
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
                 'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-generation',
+                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-generation',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
