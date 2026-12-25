@@ -875,7 +875,15 @@
         return referenced;
     };
 
-    const planOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null } = {}) => {
+    const ORPHAN_GRACE_MS = 120_000;
+    const isWithinOrphanGraceWindow = (record, graceMs, now) => {
+        if (!Number.isFinite(graceMs) || graceMs <= 0) return false;
+        const raw = record?.createdAt;
+        const ts = typeof raw === 'number' ? raw : (typeof raw === 'string' ? Date.parse(raw) : NaN);
+        return Number.isFinite(ts) && ts > 0 && (now - ts) < graceMs;
+    };
+
+    const planOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null, graceMs = ORPHAN_GRACE_MS, now = Date.now() } = {}) => {
         const store = resolveImageAssetStore(assetStore);
         const referenced = await collectLocalReferencedAssetIds({ db, live });
         const allIds = await store.listAssetIds();
@@ -883,8 +891,11 @@
         const orphanIds = [];
         for (const id of allIds) {
             if (referenced.has(String(id))) continue;
-            orphanIds.push(id);
             const record = store.getAsset ? await store.getAsset(id) : null;
+            // Cross-tab reservation: assets persisted inside the grace window stay protected
+            // until whichever tab wrote them finishes saving its chat metadata.
+            if (isWithinOrphanGraceWindow(record, graceMs, now)) continue;
+            orphanIds.push(id);
             orphanBytes += Number(record?.byteLength ?? record?.blob?.size ?? 0) || 0;
         }
         return { orphanIds, orphanBytes, orphanCount: orphanIds.length, totalCount: allIds.length, referencedIds: referenced };
@@ -926,12 +937,12 @@
         });
     };
 
-    const executeOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null, expectedIds = null }) => {
+    const executeOrphanCleanup = async ({ assetStore, db = window.RPHubStorage, live = null, expectedIds = null, graceMs = ORPHAN_GRACE_MS, now = Date.now() }) => {
         const store = resolveImageAssetStore(assetStore);
         return withImageAssetLock('media', async () => {
             // Snapshot live refs *before* scanning; merge with fresh refs right before each delete.
             const initialLiveRefs = collectAssetIdsDeep(live, new Set());
-            const plan = await planOrphanCleanup({ assetStore: store, db, live });
+            const plan = await planOrphanCleanup({ assetStore: store, db, live, graceMs, now });
             const allow = expectedIds ? new Set(expectedIds.map(String)) : null;
             let deleted = 0;
             let freedBytes = 0;
@@ -945,6 +956,7 @@
                 for (const refId of persistedRefs) latestRefs.add(refId);
                 if (latestRefs.has(String(id))) continue;
                 const record = store.getAsset ? await store.getAsset(id) : null;
+                if (isWithinOrphanGraceWindow(record, graceMs, Date.now())) continue;
                 const size = Number(record?.byteLength ?? record?.blob?.size ?? 0) || 0;
                 await store.deleteAsset(id);
                 deleted++;

@@ -392,17 +392,17 @@ test('orphan cleanup protects chats across all sessions and branches (plus live 
     for (const [k, v] of Object.entries(scopedEntries)) db.scoped.set(k, v);
 
     const { api } = loadCloudBackup({ window: { RPHubStorage: db } });
-    const plan = await api.planOrphanCleanup({ assetStore: store, db });
+    const plan = await api.planOrphanCleanup({ assetStore: store, db, graceMs: 0 });
     assert.deepEqual(Array.from(plan.orphanIds).sort(), ['img_orphan_1', 'img_orphan_2']);
     assert.equal(plan.orphanBytes, PNG_BYTES.length * 2);
 
     // Live in-memory ref protects one more asset.
     const planWithLive = await api.planOrphanCleanup({
-        assetStore: store, db, live: { currentChat: [{ generatedImages: [{ assetId: 'img_orphan_1' }] }] }
+        assetStore: store, db, graceMs: 0, live: { currentChat: [{ generatedImages: [{ assetId: 'img_orphan_1' }] }] }
     });
     assert.deepEqual(Array.from(planWithLive.orphanIds), ['img_orphan_2']);
 
-    const result = await api.executeOrphanCleanup({ assetStore: store, db, expectedIds: plan.orphanIds });
+    const result = await api.executeOrphanCleanup({ assetStore: store, db, graceMs: 0, expectedIds: plan.orphanIds });
     assert.equal(result.deleted, 2);
     assert.equal(result.freedBytes, PNG_BYTES.length * 2);
     const remaining = await store.listAssetIds();
@@ -689,11 +689,26 @@ test('orphan cleanup skips candidates that gain in-memory references during clea
         return ids;
     };
     const { api } = loadCloudBackup({ window: { RPHubStorage: db } });
-    const result = await api.executeOrphanCleanup({ assetStore: store, db, live });
+    const result = await api.executeOrphanCleanup({ assetStore: store, db, live, graceMs: 0 });
     assert.equal(result.deleted, 1);
     const remaining = await store.listAssetIds();
     assert.ok(remaining.includes('img_newref'), 'newly referenced asset kept');
     assert.ok(!remaining.includes('img_true_orphan'));
+});
+
+test('orphan cleanup respects persisted createdAt grace window across tabs', async () => {
+    const store = assetsApi.createAssetStore({ storageAdapter: makeMemoryAdapter() });
+    await store.saveBlob(new Blob([PNG_BYTES], { type: 'image/png' }), { assetId: 'img_other_tab_fresh', createdAt: Date.now() });
+    await store.saveBlob(new Blob([PNG_BYTES], { type: 'image/png' }), { assetId: 'img_old_orphan', createdAt: Date.now() - 180_000 });
+    const db = makeStoredDb({ characters: [{ uuid: 'c1' }], chat_c1: [] });
+    const { api } = loadCloudBackup({ window: { RPHubStorage: db } });
+    const plan = await api.planOrphanCleanup({ assetStore: store, db });
+    assert.deepEqual(Array.from(plan.orphanIds), ['img_old_orphan']);
+    const result = await api.executeOrphanCleanup({ assetStore: store, db });
+    assert.equal(result.deleted, 1);
+    const remaining = await store.listAssetIds();
+    assert.ok(remaining.includes('img_other_tab_fresh'), 'recently written asset protected across tabs');
+    assert.ok(!remaining.includes('img_old_orphan'));
 });
 
 test('concurrent orphan cleanup cannot delete snapshot-referenced images mid ZIP export', async () => {
@@ -726,7 +741,7 @@ test('concurrent orphan cleanup cannot delete snapshot-referenced images mid ZIP
     await firstStarted;
     // While export is paused holding the media lock, orphan cleanup must NOT proceed to delete.
     let cleanupFinished = false;
-    const cleanupPromise = api.executeOrphanCleanup({ assetStore: store, db }).then(r => { cleanupFinished = true; return r; });
+    const cleanupPromise = api.executeOrphanCleanup({ assetStore: store, db, graceMs: 0 }).then(r => { cleanupFinished = true; return r; });
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.equal(cleanupFinished, false, 'orphan cleanup must wait for in-flight ZIP export lock');
     assert.ok((await store.listAssetIds()).includes('img_keep_export'), 'referenced asset not deleted during export');
