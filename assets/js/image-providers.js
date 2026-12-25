@@ -65,6 +65,7 @@
             driver: 'novelai',
             baseUrl: 'https://image.novelai.net',
             authType: 'bearer',
+            supportedAuthTypes: Object.freeze(['bearer']),
             supportsBalance: false,
             supportsStyles: true,
             supportsModelsFetch: false,

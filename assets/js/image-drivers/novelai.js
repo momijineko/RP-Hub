@@ -640,7 +640,8 @@
         const errors = [];
         const actualKey = String(key ?? config.key ?? config.apiKey ?? '').trim();
         const authType = String(config.authType || 'bearer').toLowerCase();
-        if (authType !== 'none' && !actualKey) errors.push('NovelAI API Token 不能为空');
+        if (authType !== 'bearer') errors.push('NovelAI 驱动仅支持 bearer 鉴权方式');
+        if (!actualKey) errors.push('NovelAI API Token 不能为空');
         try {
             resolveEndpoint(resolveContext({ config }).config);
         } catch (err) {
