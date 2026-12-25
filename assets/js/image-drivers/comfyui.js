@@ -648,6 +648,7 @@
             const response = await ctx.fetchImpl(systemStatsUrl, {
                 method: 'GET',
                 headers: { Accept: 'application/json', ...ctx.authHeaders },
+                redirect: 'error',
                 signal: ctx.signal
             });
             const status = Number(response?.status || 0);
@@ -703,6 +704,7 @@
             const response = await ctx.fetchImpl(objectInfoUrl, {
                 method: 'GET',
                 headers: { Accept: 'application/json', ...ctx.authHeaders },
+                redirect: 'error',
                 signal: ctx.signal
             });
             if (!response || response.ok === false || Number(response.status || 0) >= 400) return [];
@@ -781,6 +783,7 @@
                     Accept: 'application/json',
                     ...ctx.authHeaders
                 },
+                redirect: 'error',
                 body: JSON.stringify({ prompt: workflow, client_id: clientId }),
                 signal: request.signal || ctx.signal
             });
@@ -838,6 +841,7 @@
         const response = await ctx.fetchImpl(historyUrl(promptId), {
             method: 'GET',
             headers: { Accept: 'application/json', ...ctx.authHeaders },
+            redirect: 'error',
             signal: context.signal || ctx.signal
         });
         const history = await readJsonResponse(response, ctx.key, 'ComfyUI 状态查询');
@@ -935,6 +939,7 @@
             method: 'GET',
             headers,
             credentials: sameOrigin ? 'same-origin' : 'omit',
+            redirect: sameOrigin ? 'error' : 'follow',
             signal: context.signal || ctx.signal
         });
         if (!response || response.ok === false || Number(response.status || 0) >= 400) {
