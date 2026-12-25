@@ -1026,9 +1026,6 @@
             }
             let missingAssetIds = [];
             if (isZip) {
-                if (Number.isFinite(file?.size) && file.size > ZIP_LIMITS.maxTotalSize) {
-                    throw new Error(`ZIP 文件超出大小上限（最大 ${Math.floor(ZIP_LIMITS.maxTotalSize / 1024 / 1024)} MiB）`);
-                }
                 const inspected = await inspectZipBackup(file, { assetStore });
                 snapshot = inspected.snapshot;
                 pendingAssets = inspected.assets;

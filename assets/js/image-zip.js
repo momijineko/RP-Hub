@@ -77,7 +77,7 @@
         if (value instanceof Uint8Array) out = value;
         else if (value instanceof ArrayBuffer) out = new Uint8Array(value);
         else if (ArrayBuffer.isView(value)) out = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-        else if (typeof Blob !== 'undefined' && value instanceof Blob) out = new Uint8Array(await value.arrayBuffer());
+        else if (value && typeof value.arrayBuffer === 'function') out = new Uint8Array(await value.arrayBuffer());
         else if (typeof value === 'string') out = new TextEncoder().encode(value);
         else throw new Error('ZIP 文件内容类型不受支持');
         if (out.byteLength > maxBytes) throw new Error(`ZIP 输入体积超出安全上限（${out.byteLength} > ${maxBytes}）`);

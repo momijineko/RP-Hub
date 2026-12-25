@@ -756,14 +756,14 @@ test('concurrent orphan cleanup cannot delete snapshot-referenced images mid ZIP
     await cloudCleanup;
 });
 
-test('previewBackup rejects oversized ZIP before calling file.arrayBuffer()', async () => {
+test('previewBackup allows ZIP container overhead and rejects oversized ZIP before calling file.arrayBuffer()', async () => {
     const { api } = loadCloudBackup({ window: { RPHubStorage: makeStoredDb(baseStored()), rebindTavernBooks: async () => {} } });
     const ui = api.useBackup({ saveAll: async () => {}, toast: () => {} });
     let arrayBufferCalled = false;
     const hugeZip = {
         name: 'huge.zip',
         type: 'application/zip',
-        size: api.ZIP_LIMITS.maxTotalSize + 1,
+        size: api.ZIP_LIMITS.maxTotalSize + 64 * 1024 * 1024 + 1,
         arrayBuffer: async () => {
             arrayBufferCalled = true;
             throw new Error('must not allocate huge zip');
@@ -771,5 +771,19 @@ test('previewBackup rejects oversized ZIP before calling file.arrayBuffer()', as
     };
     await ui.previewBackup(hugeZip);
     assert.equal(arrayBufferCalled, false, 'file.arrayBuffer() must not be called for oversized ZIP');
-    assert.match(ui.backup.error, /超出大小上限/);
+    assert.match(ui.backup.error, /超出安全上限/);
+
+    let overheadProbeCalled = false;
+    const nearLimitZip = {
+        name: 'near-limit.zip',
+        type: 'application/zip',
+        size: api.ZIP_LIMITS.maxTotalSize + 1024,
+        arrayBuffer: async () => {
+            overheadProbeCalled = true;
+            throw new Error('reached readZip');
+        }
+    };
+    await ui.previewBackup(nearLimitZip);
+    assert.equal(overheadProbeCalled, true, 'ZIP container overhead within maxInputSize should reach readZip');
+    assert.match(ui.backup.error, /reached readZip/);
 });
