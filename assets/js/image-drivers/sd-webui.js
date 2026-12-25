@@ -206,7 +206,19 @@
             ?? (typeof request.customImageArtists === 'string' ? request.customImageArtists : undefined)
             ?? params.customArtists ?? context.customArtists
             ?? config.customArtists ?? config.customImageArtists ?? '';
-        const artists = Array.isArray(artistsRaw) ? artistsRaw.join(', ') : String(artistsRaw || '');
+        const customArtists = Array.isArray(artistsRaw) ? artistsRaw.join(', ') : String(artistsRaw || '').trim();
+        const styleKey = String(request.style ?? params.style ?? context.style ?? config.style ?? '').trim();
+        const model = String(request.model ?? params.model ?? context.model ?? config.model ?? '').trim();
+        const providersApi = (typeof root !== 'undefined' && root.RPHubImageProviders) || globalThis.RPHubImageProviders;
+        // Custom style (or an empty style with custom artists) uses the custom string verbatim;
+        // preset keys are resolved to builtin NAI artists and converted to SD weighting syntax.
+        let artists = customArtists;
+        if (styleKey && styleKey !== 'custom' && providersApi?.resolveNaiStyleArtists) {
+            const presetArtists = providersApi.resolveNaiStyleArtists(styleKey, customArtists, model);
+            artists = providersApi.convertNaiWeightsToSd
+                ? providersApi.convertNaiWeightsToSd(presetArtists)
+                : presetArtists;
+        }
         const prompt = artists.trim() ? (rawPrompt ? `${artists.trim()}, ${rawPrompt}` : artists.trim()) : rawPrompt;
 
         const negativeCandidates = [

@@ -24,13 +24,16 @@
     ];
     const IMAGE_PROVIDER_NON_SECRET_FIELDS = new Set([
         'id', 'name', 'driver', 'baseUrl', 'fallbackBaseUrl', 'authType', 'model', 'defaultModel',
-        'style', 'defaultStyle', 'size', 'defaultSize', 'customImageArtists', 'customArtists',
+        'style', 'stylePresetExplicit', 'defaultStyle', 'size', 'defaultSize', 'customImageArtists', 'customArtists',
         'supportsBalance', 'supportsStyles', 'supportsModelsFetch', 'defaultSize', 'models'
     ]);
     const BUILT_IN_IMAGE_PROVIDERS = {
         'sta1n-nai': { driver: 'sta1n-nai', baseUrl: 'https://nai.sta1n.cn' },
         'sta1n-ai': { driver: 'openai-images', baseUrl: 'https://sta1n.ai/v1' },
-        aihubmix: { driver: 'aihubmix', baseUrl: 'https://aihubmix.com/ai/v1' }
+        aihubmix: { driver: 'aihubmix', baseUrl: 'https://aihubmix.com/ai/v1' },
+        novelai: { driver: 'novelai', baseUrl: 'https://image.novelai.net' },
+        'sd-webui': { driver: 'sd-webui', baseUrl: '' },
+        comfyui: { driver: 'comfyui', baseUrl: '' }
     };
     const SENSITIVE_URL_PARAM_RE = /token|key|auth|secret|password|sign|credential|session|ticket/i;
     const redactUrlCredentials = (value) => {
@@ -155,7 +158,8 @@
     const lockBuiltInSlot = (id, slot) => {
         const preset = BUILT_IN_IMAGE_PROVIDERS[id];
         if (!preset) return slot;
-        const locked = { ...slot, id, driver: preset.driver, baseUrl: preset.baseUrl };
+        // Fixed-endpoint built-ins lock baseUrl; user-configured built-ins (sd-webui/comfyui) keep their exported URL.
+        const locked = { ...slot, id, driver: preset.driver, baseUrl: preset.baseUrl || slot.baseUrl || '' };
         if (locked.params && isObject(locked.params)) {
             const params = { ...locked.params };
             delete params.endpointOverride;
@@ -170,6 +174,10 @@
         for (const [key, value] of Object.entries(slot)) {
             if (!IMAGE_PROVIDER_NON_SECRET_FIELDS.has(key)) continue;
             if (/key|token|secret|password|auth(?!Type)|credential/i.test(key) && key !== 'authType') continue;
+            if (key === 'stylePresetExplicit') {
+                if (typeof value === 'boolean') out[key] = value;
+                continue;
+            }
             if (key === 'baseUrl' || key === 'fallbackBaseUrl') out[key] = redactUrlCredentials(value);
             else if (key === 'params') continue;
             else out[key] = JSON.parse(JSON.stringify(value ?? ''));
@@ -192,7 +200,7 @@
         if (isObject(picked.imageProviders)) {
             const cleanProviders = {};
             for (const [id, cfg] of Object.entries(picked.imageProviders)) {
-                if (id !== 'custom' && !/^(?:sta1n-nai|sta1n-ai|aihubmix|custom-[\w-]+)$/.test(id)) continue;
+                if (id !== 'custom' && !/^(?:sta1n-nai|sta1n-ai|aihubmix|novelai|sd-webui|comfyui|custom-[\w-]+)$/.test(id)) continue;
                 const clean = sanitizeProviderSlotForBackup(id, cfg);
                 if (clean) cleanProviders[id] = clean;
             }
@@ -200,7 +208,7 @@
         } else {
             delete picked.imageProviders;
         }
-        if (picked.imageProviderId && !/^(?:sta1n-nai|sta1n-ai|aihubmix|custom)$/.test(picked.imageProviderId)
+        if (picked.imageProviderId && !/^(?:sta1n-nai|sta1n-ai|aihubmix|novelai|sd-webui|comfyui|custom)$/.test(picked.imageProviderId)
             && !(isObject(picked.imageProviders) && Object.hasOwn(picked.imageProviders, picked.imageProviderId))) {
             picked.imageProviderId = 'sta1n-nai';
         }

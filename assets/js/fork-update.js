@@ -2,16 +2,15 @@
 window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;
 
 window.RPHubLatestUpdate = Object.freeze({
-    id: 10238,
-    forkVersion: '0.8.0',
-    title: 'RP-Hub 2.0.7 · 二开 0.8.0',
+    id: 10239,
+    forkVersion: '0.9.0',
+    title: 'RP-Hub 2.0.7 · 二开 0.9.0',
     content: `
-### RP-Hub 2.0.7 · 二开 0.8.0
+### RP-Hub 2.0.7 · 二开 0.9.0
 
-- 新增 NovelAI 官方直连 生图预设：使用 NAI 官方 Key 直接请求 https://image.novelai.net/ai/generate-image（不经过第三方中转），支持 V3 / V4 / V4.5 请求结构与内置离线 ZIP 解压（优先对接共享 ZIP 模块并附严格资源上限与魔数校验），并限制为 bearer 鉴权。
-- 新增 SD WebUI / Forge 生图驱动：支持本地或远程地址、none / bearer / api-key / basic 四种鉴权方式、模型/采样器拉取，选中模型自动映射到 override_settings.sd_model_checkpoint。
-- 新增 ComfyUI 自定义工作流 生图驱动模块（assets/js/image-drivers/comfyui.js）：支持纯 JSON 工作流严格校验（拒绝脚本/getter 访问器/原型污染/非 JSON 值/超限输入）、常见节点自动识别与映射、异步 /prompt 提交与单次 /history/{id} 查询、同源鉴权 /view 下载。
-- 设置页下拉选项改为读取服务商注册表，新增 SD WebUI 地址输入、换源清除旧凭据以及「可达（鉴权未验证）」状态提示。
+- NovelAI 官方直连生图现已支持直接复用 NAI 预设画风（自动按模型过滤 V5 不支持的风格，支持 hentai 别名归一化）。
+- SD WebUI / Forge 生图现已支持复用 NAI 预设画风，并自动将 NAI 数值权重 syntax（weight::text::）转换为 SD 兼容权重格式（(text:weight)）。
+- 所有自定义画风 / 风格描述输入框（包括 OpenAI Images、AIHubMix、自定义服务商以及 STA1N NAI 的自定义模式）新增 6 个一键填入的默认风格预设（清新韩漫、日系动漫、GalGame 立绘、2.5D 唯美厚涂、水彩手绘、电影写实）与清空按钮。
 
 #### 更新时间：2026/12/25
     `

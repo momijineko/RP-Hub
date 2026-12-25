@@ -281,6 +281,35 @@
         return merged;
     };
 
+    const isNaiPresetStyleProviderSlot = (id, slot) => {
+        if (!isPlainObject(slot)) return false;
+        if (id === 'novelai' || id === 'sd-webui') return true;
+        const driver = String(slot.driver || '');
+        return driver === 'novelai' || driver === 'sd-webui';
+    };
+
+    // Preserve custom artists for existing NovelAI / SD WebUI slots that never had an explicit
+    // style preset choice: their legacy default 'vertical' would otherwise hide the custom string.
+    const migrateLegacyStylePresetForCustomArtists = (id, slot, alreadyVersioned) => {
+        if (!isPlainObject(slot)) return;
+        if (!isNaiPresetStyleProviderSlot(id, slot)) return;
+        if (slot.stylePresetExplicit === true) return;
+        if (!String(slot.customImageArtists ?? '').trim()) return;
+        const style = slot.style;
+        if (style === undefined || style === null || style === '' || style === 'vertical') {
+            slot.style = 'custom';
+        }
+    };
+
+    const resolveImageSlotCustomArtists = (providerId, slot = {}, legacyArtists = '') => {
+        const hasSlotValue = slot && slot.customImageArtists !== undefined && slot.customImageArtists !== null;
+        const slotValue = hasSlotValue ? String(slot.customImageArtists) : undefined;
+        if (providerId === DEFAULT_PROVIDER_ID) {
+            return slotValue !== undefined ? slotValue : String(legacyArtists ?? '');
+        }
+        return slotValue !== undefined ? slotValue : '';
+    };
+
     const buildSta1nSlotFromLegacy = (settings, currentSlot) => {
         const slot = isPlainObject(currentSlot) ? { ...currentSlot } : {};
         if (settings.imageModel !== undefined && settings.imageModel !== '') slot.model = settings.imageModel;
@@ -313,6 +342,10 @@
                 }
             }
             imageProviders[DEFAULT_PROVIDER_ID] = buildSta1nSlotFromLegacy(source, imageProviders[DEFAULT_PROVIDER_ID]);
+        }
+
+        for (const [id, slot] of Object.entries(imageProviders)) {
+            migrateLegacyStylePresetForCustomArtists(id, slot, alreadyVersioned);
         }
 
         // Legacy plaintext imageGenKey moves into the isolated keys map (never clobber a newer non-empty key).
@@ -482,6 +515,137 @@
         return resolved.href;
     };
 
+    const V5_UNSUPPORTED_IMAGE_STYLES = Object.freeze(['r18', 'lolita25d', 'anime']);
+    const NAI_STYLE_ALIASES = Object.freeze({ default: 'vertical', hentai: 'r18' });
+    const FALLBACK_NAI_STYLE_ARTISTS = Object.freeze({
+        vertical: 'masterpiece, best quality,[[[artist:dishwasher1910]]], {{yd_(orange_maru)}}, [artist:ciloranko], [artist:sho_(sho_lwlw)], [ningen mame], soft lighting,year 2024'
+    });
+    const NATURAL_STYLE_PRESETS = Object.freeze([
+        Object.freeze({
+            id: 'clean-manhwa',
+            label: '清新韩漫',
+            prompt: 'Clean Korean manhwa illustration, crisp line art, soft pastel cel shading, expressive luminous eyes, gentle ambient lighting, high detail'
+        }),
+        Object.freeze({
+            id: 'modern-anime',
+            label: '日系动漫',
+            prompt: 'Modern Japanese anime illustration, official key visual quality, soft cel shading, natural skin tones, smooth color transitions, detailed scenic background'
+        }),
+        Object.freeze({
+            id: 'galgame-cg',
+            label: 'GalGame 立绘',
+            prompt: 'Visual novel galgame CG illustration, delicate anime facial features, glossy hair highlights, polished digital painting, atmospheric depth, soft bloom'
+        }),
+        Object.freeze({
+            id: 'semi-realistic',
+            label: '2.5D 唯美厚涂',
+            prompt: 'Semi-realistic 2.5D digital painting, refined anime face with realistic lighting and skin texture, painterly brushwork, shallow depth of field, soft glow'
+        }),
+        Object.freeze({
+            id: 'watercolor',
+            label: '水彩手绘',
+            prompt: 'Soft watercolor illustration, delicate hand-drawn ink outlines, gentle color washes, warm paper texture, dreamy soft lighting'
+        }),
+        Object.freeze({
+            id: 'cinematic-photo',
+            label: '电影写实',
+            prompt: 'Cinematic photorealistic scene, natural dramatic lighting, shallow depth of field, filmic color grading, realistic textures, subtle bokeh'
+        })
+    ]);
+
+    const normalizeNaiStyleKey = (styleKey, model = '') => {
+        const raw = String(styleKey || '').trim();
+        const aliased = NAI_STYLE_ALIASES[raw] || raw;
+        if (!aliased) return 'vertical';
+        if (String(model || '').includes('nai-diffusion-5') && V5_UNSUPPORTED_IMAGE_STYLES.includes(aliased)) {
+            return 'vertical';
+        }
+        return aliased;
+    };
+
+    const resolveNaiStyleArtists = (styleKey, customArtists = '', model = '') => {
+        const normalized = normalizeNaiStyleKey(styleKey, model);
+        if (normalized === 'custom') return String(customArtists || '').trim();
+        const builtin = (typeof window !== 'undefined' && window.RPHubBuiltinContent?.imageStyleArtists)
+            || (typeof globalThis !== 'undefined' && globalThis.RPHubBuiltinContent?.imageStyleArtists)
+            || FALLBACK_NAI_STYLE_ARTISTS;
+        if (Object.prototype.hasOwnProperty.call(builtin, normalized)) {
+            return String(builtin[normalized] || '').trim();
+        }
+        return String(builtin.vertical || FALLBACK_NAI_STYLE_ARTISTS.vertical).trim();
+    };
+
+    // Convert NovelAI `weight::text::` numeric weighting syntax into SD WebUI `(text:weight)`.
+    // Supports nested weights and leaves regular tags and user-written SD `(text:1.2)` syntax untouched.
+    const convertNaiWeightsToSd = (input) => {
+        const source = String(input || '');
+        if (!source.trim()) return '';
+
+        const formatWeight = weight => String(Number(weight.toFixed(2)));
+        const findWeightOpener = (closeIdx, minIndex) => {
+            if (closeIdx <= minIndex) return null;
+            // A weight opener must be immediately followed by actual prompt content.
+            // Whitespace, list separators, sentence punctuation, or end-of-text means this `::`
+            // is the closing delimiter for an already-open weight (e.g. `1.3::inner 2024:: tail::`).
+            const nextChar = source[closeIdx + 2];
+            if (!nextChar || /[\s,.;!?)\]}]/.test(nextChar)) return null;
+            let start = closeIdx;
+            while (start > minIndex && /[0-9.]/.test(source[start - 1])) start -= 1;
+            if (start === closeIdx) return null;
+            if (start > minIndex && source[start - 1] === '-') start -= 1;
+            const raw = source.slice(start, closeIdx);
+            if (!/^-?\d+(?:\.\d+)?$/.test(raw)) return null;
+            return { start, weight: Number(raw) };
+        };
+
+        const parseSegment = (start, depth) => {
+            let out = '';
+            let pos = start;
+            while (pos < source.length) {
+                const closeIdx = source.indexOf('::', pos);
+                if (closeIdx === -1) {
+                    out += source.slice(pos);
+                    return { text: out, end: source.length, closed: false };
+                }
+                const opener = depth < 64 ? findWeightOpener(closeIdx, pos) : null;
+                if (opener) {
+                    const inner = parseSegment(closeIdx + 2, depth + 1);
+                    if (inner.closed) {
+                        out += source.slice(pos, opener.start);
+                        const innerText = inner.text.trim();
+                        // Non-positive NAI weights are dropped from the positive prompt.
+                        if (innerText && Number.isFinite(opener.weight) && opener.weight > 0) {
+                            out += `(${innerText}:${formatWeight(opener.weight)})`;
+                        }
+                        pos = inner.end;
+                        continue;
+                    }
+                    if (depth > 0) {
+                        out += source.slice(pos, closeIdx);
+                        return { text: out, end: closeIdx + 2, closed: true };
+                    }
+                    out += source.slice(pos, closeIdx + 2);
+                    pos = closeIdx + 2;
+                    continue;
+                }
+                if (depth > 0) {
+                    out += source.slice(pos, closeIdx);
+                    return { text: out, end: closeIdx + 2, closed: true };
+                }
+                out += source.slice(pos, closeIdx + 2);
+                pos = closeIdx + 2;
+            }
+            return { text: out, end: source.length, closed: false };
+        };
+
+        return parseSegment(0, 0).text
+            .replace(/\s+,/g, ',')
+            .replace(/,\s*,+/g, ', ')
+            .replace(/^\s*,\s*|\s*,\s*$/g, '')
+            .replace(/[ \t]{2,}/g, ' ')
+            .trim();
+    };
+
     const resolveSizeToDimensions = (size) => {
         const normalized = normalizeSize(size);
         if (normalized === '横图') {
@@ -501,6 +665,8 @@
         DRIVER_LABELS,
         IMAGE_STYLE_OPTIONS,
         AUTH_TYPE_OPTIONS,
+        V5_UNSUPPORTED_IMAGE_STYLES,
+        NATURAL_STYLE_PRESETS,
         normalizeBaseUrl,
         redactSecret,
         createDefaultProviderConfig,
@@ -508,8 +674,12 @@
         createDefaultSettingsFragment,
         migrateLegacyImageSettings,
         migrateLegacyBackupPreferences,
+        resolveImageSlotCustomArtists,
         sanitizeImageRecord,
         resolveSizeToDimensions,
+        normalizeNaiStyleKey,
+        resolveNaiStyleArtists,
+        convertNaiWeightsToSd,
         getResolvedRequestOrigin,
         sanitizeEndpointOverride,
         resolveValidatedEndpoint
