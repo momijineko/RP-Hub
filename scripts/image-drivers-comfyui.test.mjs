@@ -509,3 +509,21 @@ test('parseWorkflowJson 拒绝数组上的非索引自有属性与访问器且�
     wf2['3'].inputs.model = arr2;
     assert.throws(() => comfyuiDriver.parseWorkflowJson(wf2), /非索引自有属性/);
 });
+
+test('submit 未传显式 mapping 时自动使用 inspectWorkflowNodes 建议映射写入提示词与尺寸', async () => {
+    let sentBody = null;
+    const fetchImpl = async (_url, init) => {
+        sentBody = JSON.parse(init.body);
+        return jsonResponse({ prompt_id: 'auto-map-1' });
+    };
+    const res = await comfyuiDriver.submit(
+        { workflow: JSON.stringify(sampleWorkflow()), prompt: 'sunset ocean', negativePrompt: 'blurry', size: '横图', model: 'auto.safetensors' },
+        { baseUrl: 'http://127.0.0.1:8188', fetchImpl }
+    );
+    assert.equal(res.promptId, 'auto-map-1');
+    assert.equal(sentBody.prompt['2'].inputs.text, 'sunset ocean');
+    assert.equal(sentBody.prompt['3'].inputs.text, 'blurry');
+    assert.equal(sentBody.prompt['4'].inputs.width, 1216);
+    assert.equal(sentBody.prompt['4'].inputs.height, 832);
+    assert.equal(sentBody.prompt['1'].inputs.ckpt_name, 'auto.safetensors');
+});

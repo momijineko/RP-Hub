@@ -746,9 +746,13 @@
             };
         }
 
-        const workflow = mapping
-            ? applyWorkflowMapping(template, mapping, values)
-            : parseWorkflowJson(template);
+        const parsedTemplate = parseWorkflowJson(template);
+        const effectiveMapping = (mapping && Object.keys(mapping).length > 0)
+            ? mapping
+            : inspectWorkflowNodes(parsedTemplate).suggestions;
+        const workflow = (effectiveMapping && Object.keys(effectiveMapping).length > 0)
+            ? applyWorkflowMapping(parsedTemplate, effectiveMapping, values)
+            : parsedTemplate;
 
         const clientId = String(
             request.client_id ?? request.clientId
