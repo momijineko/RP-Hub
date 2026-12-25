@@ -463,7 +463,7 @@
         webp: 'image/webp', gif: 'image/gif'
     };
     const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
-    const ZIP_LIMITS = Object.freeze({ maxFiles: 4096, maxFileSize: 128 * 1024 * 1024, maxTotalSize: 1024 * 1024 * 1024 });
+    const ZIP_LIMITS = Object.freeze({ maxFiles: 4096, maxFileSize: 128 * 1024 * 1024, maxTotalSize: 256 * 1024 * 1024 });
     const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
     const isValidAssetId = id => typeof id === 'string' && ASSET_ID_RE.test(id);
     // Pure-JS SHA-256 fallback so integrity checks never silently pass without crypto.subtle.
@@ -718,6 +718,7 @@
         if (!manifestFile) throw new Error('ZIP 备份中缺少 backup.json 清单文件');
         let snapshot;
         try { snapshot = JSON.parse(manifestFile.text()); } catch (_) { throw new Error('backup.json 不是有效的 JSON 文件'); }
+        byName.delete('backup.json');
         validate(snapshot);
 
         const manifestEntries = Array.isArray(snapshot.mediaBundle?.assets) ? snapshot.mediaBundle.assets : null;
@@ -741,7 +742,7 @@
         const byId = new Map();
         const seenPaths = new Set();
         for (const file of files) {
-            if (file.name === 'backup.json') continue;
+            if (file.name === 'backup.json') { byName.delete(file.name); continue; }
             const parsed = parseAssetPath(file.name);
             if (!parsed || !isValidAssetId(parsed.assetId)) throw new Error(`ZIP 备份包含非法文件路径或 assetId：${file.name}`);
             if (seenPaths.has(file.name)) throw new Error(`ZIP 备份中路径重复：${file.name}`);
@@ -773,7 +774,12 @@
                 byteLength: file.data.byteLength,
                 blob: new Blob([file.data], { type: parsed.mime })
             });
+            // Drop per-entry references (and zero-copy views into the ZIP buffer) as soon as copied to Blob.
+            byName.delete(file.name);
+            file.data = null;
         }
+        byName.clear();
+        files.length = 0;
         // One-to-one correspondence: manifest must not declare entries missing from ZIP assets/*.
         for (const [manifestPath, entry] of manifestByPath) {
             if (!seenPaths.has(manifestPath)) throw new Error(`清单中登记的图片在 ZIP 中缺失：${manifestPath}`);
@@ -887,10 +893,32 @@
     // Shared exclusive lock for image asset mutations (cleanup / import / export / save) to
     // serialize writers and prevent deleting an asset a concurrent write has just referenced.
     const imageAssetLocks = globalThis.__RPHubImageAssetLocks || (globalThis.__RPHubImageAssetLocks = new Map());
+    const imageAssetSyncScopes = new Map();
+    const runImageAssetLocked = (lockKey, fn) => {
+        // Track the synchronous call frame so directly nested same-key calls bypass re-acquiring
+        // the non-reentrant Web Lock, while concurrent async callers still queue via `imageAssetLocks`.
+        imageAssetSyncScopes.set(lockKey, (imageAssetSyncScopes.get(lockKey) || 0) + 1);
+        let result;
+        try { result = fn(); } finally {
+            Promise.resolve().then(() => {
+                const count = (imageAssetSyncScopes.get(lockKey) || 1) - 1;
+                if (count <= 0) imageAssetSyncScopes.delete(lockKey);
+                else imageAssetSyncScopes.set(lockKey, count);
+            });
+        }
+        return Promise.resolve(result);
+    };
     const withImageAssetLock = (key, fn) => {
         const lockKey = key || 'default';
+        if (imageAssetSyncScopes.has(lockKey)) return runImageAssetLocked(lockKey, fn);
         const prev = imageAssetLocks.get(lockKey) || Promise.resolve();
-        const run = prev.catch(() => { }).then(fn);
+        const run = prev.catch(() => { }).then(() => {
+            const locks = globalThis.navigator?.locks || root?.navigator?.locks;
+            if (typeof locks?.request === 'function') {
+                return locks.request(`rphub-media:${lockKey}`, () => runImageAssetLocked(lockKey, fn));
+            }
+            return runImageAssetLocked(lockKey, fn);
+        });
         const tail = run.catch(() => { });
         imageAssetLocks.set(lockKey, tail);
         return run.finally(() => {

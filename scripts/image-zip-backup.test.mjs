@@ -787,3 +787,63 @@ test('previewBackup allows ZIP container overhead and rejects oversized ZIP befo
     assert.equal(overheadProbeCalled, true, 'ZIP container overhead within maxInputSize should reach readZip');
     assert.match(ui.backup.error, /reached readZip/);
 });
+
+test('image-zip: default maxTotalSize is 256 MiB and STORE entries are zero-copy subarray views', async () => {
+    assert.equal(zipApi.LIMITS.maxTotalSize, 256 * 1024 * 1024);
+    const built = await zipApi.createZip([{ name: 'a.bin', data: PNG_BYTES }], { compress: false });
+    const buf = Uint8Array.from(built).buffer;
+    const view = new Uint8Array(buf);
+    const idx = view.findIndex((_, i) => i + PNG_BYTES.length <= view.length
+        && PNG_BYTES.every((b, j) => view[i + j] === b));
+    assert.ok(idx >= 0);
+    const entries = await zipApi.readZip(buf);
+    assert.equal(entries.length, 1);
+    assert.equal(entries[0].method, 0);
+    assert.equal(entries[0].data.buffer, buf, 'STORE entry must share the input ArrayBuffer');
+    assert.equal(entries[0].data.byteOffset, idx, 'STORE entry must be a view at the data offset');
+
+    const { api } = loadCloudBackup();
+    assert.equal(api.ZIP_LIMITS.maxTotalSize, 256 * 1024 * 1024);
+});
+
+test('local-backup: withImageAssetLock uses cross-tab Web Locks API and is reentrant-safe', async () => {
+    const calls = [];
+    const held = new Set();
+    const mockLocks = {
+        request: async (name, cb) => {
+            calls.push(name);
+            assert.equal(held.has(name), false, `lock ${name} must not be re-acquired while held`);
+            held.add(name);
+            try { return await cb(); } finally { held.delete(name); }
+        }
+    };
+    const { localApi } = loadCloudBackup({ sandbox: { navigator: { locks: mockLocks } } });
+    let concurrent = 0;
+    let maxConcurrent = 0;
+    const results = await Promise.all([
+        localApi.withImageAssetLock('media', async () => {
+            concurrent++;
+            maxConcurrent = Math.max(maxConcurrent, concurrent);
+            // Reentrant acquisition on the same key must not deadlock on navigator.locks.
+            const innerPromise = localApi.withImageAssetLock('media', async () => {
+                await new Promise(r => setTimeout(r, 5));
+                return 'inner';
+            });
+            const inner = await innerPromise;
+            await new Promise(r => setTimeout(r, 5));
+            concurrent--;
+            return `outer:${inner}`;
+        }),
+        localApi.withImageAssetLock('media', async () => {
+            concurrent++;
+            maxConcurrent = Math.max(maxConcurrent, concurrent);
+            await new Promise(r => setTimeout(r, 5));
+            concurrent--;
+            return 'second';
+        })
+    ]);
+    assert.deepEqual(results, ['outer:inner', 'second']);
+    assert.equal(maxConcurrent, 1, 'tasks for the same key must run serially');
+    assert.deepEqual(calls, ['rphub-media:media', 'rphub-media:media'], 'each non-reentrant task requests rphub-media:<key> once');
+    assert.equal(held.size, 0);
+});

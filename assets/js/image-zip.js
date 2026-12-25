@@ -11,7 +11,7 @@
     const LIMITS = Object.freeze({
         maxFiles: 4096,
         maxFileSize: 128 * 1024 * 1024, // 128 MiB per uncompressed file
-        maxTotalSize: 1024 * 1024 * 1024 // 1 GiB total uncompressed bytes
+        maxTotalSize: 256 * 1024 * 1024 // 256 MiB total uncompressed bytes
     });
 
     const SIG_LOCAL = 0x04034b50;
@@ -367,8 +367,8 @@
             let data;
             if (method === 0) {
                 if (compSize !== uncompSize) throw new Error(`ZIP STORE 条目大小不一致：${name}`);
-                data = new Uint8Array(compSize);
-                data.set(compressed);
+                // Zero-copy view into the input buffer; entries are released promptly by callers.
+                data = compressed;
             } else {
                 // Bound stream by both declared per-entry size and remaining total budget.
                 data = await inflateRawBounded(compressed, Math.min(maxFileSize, uncompSize, maxTotalSize - actualTotal));
