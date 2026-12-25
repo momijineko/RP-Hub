@@ -2566,6 +2566,11 @@ const app = createApp({
                         for (const [pid, keyValue] of Object.entries(migrated.keys)) {
                             if (keyValue || !(pid in imageProviderKeys)) imageProviderKeys[pid] = String(keyValue || '');
                         }
+                        for (const pid of Object.keys(imageProviderKeys)) {
+                            if (isImageKeyOriginBoundProvider(pid)) {
+                                rememberCustomKeyBindingOrigin(pid, settings.imageProviders[pid]);
+                            }
+                        }
                             // Sync legacy mirror fields from the sta1n-nai slot for old templates/references.
                         const sta1nSlot = settings.imageProviders['sta1n-nai'];
                         settings.imageModel = sta1nSlot.model || settings.imageModel;
