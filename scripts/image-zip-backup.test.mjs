@@ -755,3 +755,21 @@ test('concurrent orphan cleanup cannot delete snapshot-referenced images mid ZIP
     await hold;
     await cloudCleanup;
 });
+
+test('previewBackup rejects oversized ZIP before calling file.arrayBuffer()', async () => {
+    const { api } = loadCloudBackup({ window: { RPHubStorage: makeStoredDb(baseStored()), rebindTavernBooks: async () => {} } });
+    const ui = api.useBackup({ saveAll: async () => {}, toast: () => {} });
+    let arrayBufferCalled = false;
+    const hugeZip = {
+        name: 'huge.zip',
+        type: 'application/zip',
+        size: api.ZIP_LIMITS.maxTotalSize + 1,
+        arrayBuffer: async () => {
+            arrayBufferCalled = true;
+            throw new Error('must not allocate huge zip');
+        }
+    };
+    await ui.previewBackup(hugeZip);
+    assert.equal(arrayBufferCalled, false, 'file.arrayBuffer() must not be called for oversized ZIP');
+    assert.match(ui.backup.error, /超出大小上限/);
+});
