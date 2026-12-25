@@ -320,9 +320,19 @@
             const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
             const placePanel = () => {
                 const anchor = returnFocus !== document.body && returnFocus?.getBoundingClientRect();
+                const rootStyle = getComputedStyle(document.documentElement);
+                const probe = document.createElement('div');
+                probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-top:max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));padding-bottom:max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));';
+                document.body.appendChild(probe);
+                const probeStyle = getComputedStyle(probe);
+                const safeTop = parseFloat(probeStyle.paddingTop) || 0;
+                const safeBottom = parseFloat(probeStyle.paddingBottom) || 0;
+                probe.remove();
+                const minTop = 12 + safeTop;
+                const maxBottom = window.innerHeight - 12 - safeBottom;
                 position.value = {
                     left: Math.max(12, Math.min(anchor?.left || 12, window.innerWidth - panel.value.offsetWidth - 12)) + 'px',
-                    top: Math.max(12, Math.min((anchor?.bottom || 48) + 10, window.innerHeight - panel.value.offsetHeight - 12)) + 'px'
+                    top: Math.max(minTop, Math.min((anchor?.bottom || 48) + 10, maxBottom - panel.value.offsetHeight)) + 'px'
                 };
             };
             watch(() => props.open, async (open, _, onCleanup) => {

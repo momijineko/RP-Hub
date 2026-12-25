@@ -9,6 +9,9 @@
     --app-visual-height: 100vh;
     --keyboard-inset: 0px;
     --chat-bg-height: 100vh;
+    /* Capacitor SystemBars also injects --safe-area-inset-* on :root; keep env() as fallback. */
+    --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 0px);
+    --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px), 0px);
 }
 
 @supports (height: 100dvh) {
@@ -237,9 +240,14 @@ html:-webkit-full-screen #app .app-main {
 
 /* Modals (ModalShell): overlay fades, panel rises and settles. */
 .app-modal-overlay {
+    padding-top: max(1rem, var(--safe-top));
+    padding-bottom: max(1rem, var(--safe-bottom));
     background: var(--overlay);
     -webkit-backdrop-filter: blur(6px) saturate(120%);
     backdrop-filter: blur(6px) saturate(120%);
+}
+@media (max-width: 767px) {
+    .app-modal-overlay { padding-top: var(--safe-top) !important; padding-bottom: var(--safe-bottom) !important; }
 }
 .modal-enter-active { transition: opacity var(--dur-3) var(--ease-out); }
 .modal-leave-active { transition: opacity var(--dur-1) var(--ease-in); }
@@ -327,7 +335,7 @@ html:-webkit-full-screen #app .app-main {
     display: flex;
     flex-direction: column;
     width: min(376px, calc(100vw - 24px));
-    max-height: calc(var(--app-visual-height) - 24px);
+    max-height: calc(var(--app-visual-height) - 24px - var(--safe-top) - var(--safe-bottom));
     overflow: hidden;
     border-radius: var(--r-2xl);
     color: var(--c-text-2);
@@ -500,6 +508,7 @@ html:-webkit-full-screen #app .app-main {
     --management-padding: 1rem;
     height: 100%;
     padding: var(--management-padding);
+    padding-top: calc(var(--management-padding) + var(--safe-top));
     overflow-y: auto;
     scrollbar-gutter: stable;
 }
@@ -1495,12 +1504,38 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
    Chat
    ========================================================================== */
 
+.chat-header-bar {
+    height: calc(3rem + var(--safe-top));
+    padding-top: var(--safe-top);
+}
 .chat-header-scrim {
     position: absolute;
     inset: 0 0 auto;
-    height: 7rem;
+    height: calc(7rem + var(--safe-top));
     pointer-events: none;
     background: linear-gradient(to bottom, rgba(0, 0, 0, 0.48), rgba(0, 0, 0, 0.28) 32%, rgba(0, 0, 0, 0.1) 62%, transparent);
+}
+.chat-messages-scroll {
+    padding-top: calc(3.5rem + var(--safe-top)) !important;
+}
+.chat-messages-scroll.has-tavern-hint {
+    padding-top: calc(0.75rem + var(--safe-top)) !important;
+}
+.desc-panel-floating {
+    top: calc(3.5rem + var(--safe-top));
+}
+.app-nav-trigger--embedded { top: calc(48% + var(--safe-top) / 2); }
+.app-native-fullscreen .chat-header-bar,
+.app-native-fullscreen .chat-header-scrim,
+.app-native-fullscreen .chat-messages-scroll,
+.app-native-fullscreen .desc-panel-floating {
+    --safe-top: 0px;
+}
+.embedded-page-shell { padding-top: var(--safe-top); }
+.input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)); }
+@media (max-width: 767px) {
+    .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)) !important; }
+    .toast-stack-host { top: calc(1.25rem + var(--safe-top)) !important; }
 }
 
 .chat-header-button {
@@ -2264,6 +2299,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     flex-direction: column;
     min-height: 100%;
     padding: var(--management-padding);
+    padding-top: calc(var(--management-padding) + var(--safe-top));
     isolation: isolate;
     container-type: inline-size;
 }

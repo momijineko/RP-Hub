@@ -5,7 +5,7 @@
     <meta charset="UTF-8">
     <script src="assets/js/theme.js"></script>
     <meta name="viewport"
-        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, interactive-widget=resizes-content">
+        content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content">
     <meta name="rphub-update-check" content="github">
     <meta name="rphub-update-api" content="https://rphub-presence.zeabur.app">
     <title>RP Hub</title>
@@ -86,7 +86,7 @@
             }
         </component>
         <!-- Toast Notification Container -->
-        <div class="fixed top-5 left-1/2 -translate-x-1/2 z-[100] pointer-events-none">
+        <div class="toast-stack-host fixed top-5 left-1/2 -translate-x-1/2 z-[100] pointer-events-none">
             <transition-group name="toast" tag="div" class="toast-stack">
                 <div v-for="toast in toasts" :key="toast.id" role="status" :class="'toast-item toast-item--' + toast.type">
                     <span class="toast-icon" aria-hidden="true"><svg viewBox="0 0 24 24" v-html="toast.icon"></svg></span>
@@ -124,7 +124,7 @@
                 <!-- Character Description Panel -->
                 <transition name="dropdown">
                     <div v-if="showDescriptionPanel && currentCharacter"
-                        class="absolute top-14 left-3 right-3 md:w-[420px] md:left-[60px] md:right-auto md:top-[60px] md:ml-0 max-h-[calc(100dvh-5rem)] md:max-h-[calc(100dvh-7rem)] bg-white border border-gray-200/90 shadow-[0_18px_48px_-26px_rgba(15,23,42,0.5)] rounded-2xl z-40 overflow-hidden ring-1 ring-black/5 origin-top-left transform-gpu flex flex-col desc-panel">
+                        class="desc-panel-floating absolute top-14 left-3 right-3 md:w-[420px] md:left-[60px] md:right-auto md:top-[60px] md:ml-0 max-h-[calc(100dvh-5rem)] md:max-h-[calc(100dvh-7rem)] bg-white border border-gray-200/90 shadow-[0_18px_48px_-26px_rgba(15,23,42,0.5)] rounded-2xl z-40 overflow-hidden ring-1 ring-black/5 origin-top-left transform-gpu flex flex-col desc-panel">
                         <div class="flex items-center gap-3 p-3.5 pr-12 border-b border-gray-100/80 bg-white flex-shrink-0">
                             <button type="button" @click="editCharacter(currentCharacterIndex)"
                                 class="group flex-shrink-0 rounded-xl focus:outline-none focus:ring-2 focus:ring-primary-300"
@@ -212,7 +212,7 @@
                 <div class="absolute top-0 left-0 right-0 z-10 pointer-events-none">
                     <div class="chat-header-scrim"></div>
                     <!-- 实际内容容器 -->
-                    <div class="relative h-12 flex items-center justify-between px-4 pointer-events-auto">
+                    <div class="chat-header-bar relative h-12 flex items-center justify-between px-4 pointer-events-auto">
                         <div class="flex items-center min-w-0">
                             <button v-if="!isChatFullscreen" @click="toggleNavigation"
                                 class="app-nav-trigger app-nav-trigger--chat" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
@@ -275,9 +275,9 @@
                 <!-- Chat Messages -->
                 <div ref="chatContainer" @click="showChatModelSelector = false"
                     @scroll="handleChatScroll"
-                    class="flex-1 overflow-y-auto overflow-x-hidden px-2 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
+                    class="chat-messages-scroll flex-1 overflow-y-auto overflow-x-hidden px-2 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="[!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : '',
-                        tavernHint ? 'pt-3' : 'pt-14 md:pt-16']">
+                        tavernHint ? 'pt-3 has-tavern-hint' : 'pt-14 md:pt-16']">
                     <div v-if="!currentCharacter" class="chat-empty">
                         <div class="chat-empty__icon">
                             <svg fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -1147,21 +1147,21 @@
             </div>
 
             <!-- Generator View -->
-            <div v-if="currentView === 'generator'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'generator'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="generatorUrl" :loading="isGeneratorLoading"
                     loading-text="加载角色卡工坊中..." @menu="toggleNavigation" @load="onGeneratorLoad">
                 </embedded-view-content>
             </div>
 
             <!-- Square View -->
-            <div v-if="currentView === 'square'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'square'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="squareUrl" :loading="isSquareLoading"
                     loading-text="加载万相广场中..." @menu="toggleNavigation" @load="onSquareLoad">
                 </embedded-view-content>
             </div>
 
             <!-- Novel View -->
-            <div v-if="currentView === 'novel'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'novel'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="novelUrl" :loading="isNovelLoading"
                     loading-text="加载小说生成中..." @menu="toggleNavigation" @load="onNovelLoad">
                 </embedded-view-content>
