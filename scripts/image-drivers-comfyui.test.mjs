@@ -526,4 +526,13 @@ test('submit 未传显式 mapping 时自动使用 inspectWorkflowNodes 建议映
     assert.equal(sentBody.prompt['4'].inputs.width, 1216);
     assert.equal(sentBody.prompt['4'].inputs.height, 832);
     assert.equal(sentBody.prompt['1'].inputs.ckpt_name, 'auto.safetensors');
+
+    // Empty optional model / negative keep workflow defaults during auto-mapping
+    await comfyuiDriver.submit(
+        { workflow: JSON.stringify(sampleWorkflow()), prompt: 'keep defaults', size: '竖图' },
+        { baseUrl: 'http://127.0.0.1:8188', fetchImpl }
+    );
+    assert.equal(sentBody.prompt['2'].inputs.text, 'keep defaults');
+    assert.equal(sentBody.prompt['3'].inputs.text, 'lowres');
+    assert.equal(sentBody.prompt['1'].inputs.ckpt_name, 'default.safetensors');
 });

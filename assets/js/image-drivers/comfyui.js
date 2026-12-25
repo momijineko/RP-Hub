@@ -747,9 +747,20 @@
         }
 
         const parsedTemplate = parseWorkflowJson(template);
-        const effectiveMapping = (mapping && Object.keys(mapping).length > 0)
-            ? mapping
-            : inspectWorkflowNodes(parsedTemplate).suggestions;
+        let effectiveMapping;
+        if (mapping && Object.keys(mapping).length > 0) {
+            effectiveMapping = mapping;
+        } else {
+            effectiveMapping = { ...inspectWorkflowNodes(parsedTemplate).suggestions };
+            if (!values.model) {
+                delete effectiveMapping.modelNodeId;
+                delete effectiveMapping.modelField;
+            }
+            if (!values.negative) {
+                delete effectiveMapping.negativeNodeId;
+                delete effectiveMapping.negativeField;
+            }
+        }
         const workflow = (effectiveMapping && Object.keys(effectiveMapping).length > 0)
             ? applyWorkflowMapping(parsedTemplate, effectiveMapping, values)
             : parsedTemplate;
