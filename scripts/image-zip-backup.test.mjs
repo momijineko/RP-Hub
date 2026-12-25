@@ -175,6 +175,7 @@ test('image-assets: getStats, exportAsset, and deduplicated importAsset', async 
 });
 
 const loadCloudBackup = (overrides = {}) => {
+    const localCode = readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8');
     const code = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
     let reloads = 0;
     let generatedUuid = 0;
@@ -207,8 +208,14 @@ const loadCloudBackup = (overrides = {}) => {
         ...overrides.sandbox
     };
     sandbox.globalThis = sandbox;
+    vm.runInNewContext(localCode, sandbox);
     vm.runInNewContext(code, sandbox);
-    return { sandbox, api: sandbox.window.RPHubCloudBackup, getReloads: () => reloads };
+    return {
+        sandbox,
+        api: sandbox.window.RPHubCloudBackup,
+        localApi: sandbox.window.RPHubLocalBackup,
+        getReloads: () => reloads
+    };
 };
 
 const makeStoredDb = (stored) => {
@@ -418,6 +425,7 @@ test('index.html and app.js wire image-zip, ZIP export/import and image cache ro
     assert.ok(appJs.includes('imageCacheStats'));
     assert.ok(appJs.includes('assetStore: imageAssetStore'));
     assert.doesNotThrow(() => new vm.Script(appJs));
+    assert.doesNotThrow(() => new vm.Script(readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8')));
     assert.doesNotThrow(() => new vm.Script(readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8')));
 });
 
@@ -686,4 +694,64 @@ test('orphan cleanup skips candidates that gain in-memory references during clea
     const remaining = await store.listAssetIds();
     assert.ok(remaining.includes('img_newref'), 'newly referenced asset kept');
     assert.ok(!remaining.includes('img_true_orphan'));
+});
+
+test('concurrent orphan cleanup cannot delete snapshot-referenced images mid ZIP export', async () => {
+    const store = assetsApi.createAssetStore({ storageAdapter: makeMemoryAdapter() });
+    await store.saveBlob(new Blob([PNG_BYTES], { type: 'image/png' }), { assetId: 'img_keep_export' });
+    await store.saveBlob(new Blob([PNG_BYTES], { type: 'image/png' }), { assetId: 'img_real_orphan' });
+    const stored = baseStored();
+    stored.characters = [{ uuid: 'c-conc', name: 'Conc' }];
+    stored['chat_c-conc'] = [{ role: 'assistant', content: '', generatedImages: [{ assetId: 'img_keep_export' }, { assetId: 'img_keep_2' }] }];
+    const db = makeStoredDb(stored);
+    // Delay the second exportAsset read to widen the race window: an unserialized cleanup would
+    // run while the export is paused between reading its first and second referenced asset.
+    await store.saveBlob(new Blob([JPEG_BYTES], { type: 'image/jpeg' }), { assetId: 'img_keep_2' });
+    const origExport = store.exportAsset.bind(store);
+    let releaseFirst;
+    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    let markFirstStarted;
+    const firstStarted = new Promise(resolve => { markFirstStarted = resolve; });
+    let reads = 0;
+    store.exportAsset = async (id) => {
+        reads++;
+        if (reads === 1) {
+            markFirstStarted();
+            await firstGate;
+        }
+        return origExport(id);
+    };
+    const { api, localApi } = loadCloudBackup({ window: { RPHubStorage: db } });
+    const exportPromise = api.buildZipBackup({ assetStore: store });
+    await firstStarted;
+    // While export is paused holding the media lock, orphan cleanup must NOT proceed to delete.
+    let cleanupFinished = false;
+    const cleanupPromise = api.executeOrphanCleanup({ assetStore: store, db }).then(r => { cleanupFinished = true; return r; });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(cleanupFinished, false, 'orphan cleanup must wait for in-flight ZIP export lock');
+    assert.ok((await store.listAssetIds()).includes('img_keep_export'), 'referenced asset not deleted during export');
+    releaseFirst();
+    const [built, cleaned] = await Promise.all([exportPromise, cleanupPromise]);
+    assert.equal(built.assetCount, 2, 'all referenced images exported');
+    const inspected = await api.inspectZipBackup(await built.blob.arrayBuffer());
+    assert.equal(inspected.assets.length, 2);
+    assert.equal(inspected.missingAssetIds.length, 0);
+    assert.ok(inspected.assets.every(a => a.assetId === 'img_keep_export' || a.assetId === 'img_keep_2'));
+    assert.ok(cleaned.deleted >= 1, 'queued cleanup runs after export releases lock');
+    assert.ok(!(await store.listAssetIds()).includes('img_real_orphan'), 'true orphan removed after export');
+
+    // Also verify localApi exposes the direct programmatic interface and shares the same lock map.
+    assert.equal(typeof localApi.buildZipBackup, 'function');
+    assert.equal(typeof localApi.withImageAssetLock, 'function');
+    // Cross-module lock sharing: a lock held via RPHubLocalBackup blocks RPHubCloudBackup cleanup.
+    let releaseLocal;
+    const hold = localApi.withImageAssetLock('media', () => new Promise(r => { releaseLocal = r; }));
+    await new Promise(resolve => setTimeout(resolve, 5));
+    let cloudCleaned = false;
+    const cloudCleanup = api.executeOrphanCleanup({ assetStore: store, db }).then(() => { cloudCleaned = true; });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(cloudCleaned, false, 'cloud-backup cleanup shares lock with local-backup');
+    releaseLocal();
+    await hold;
+    await cloudCleanup;
 });

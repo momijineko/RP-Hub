@@ -3056,9 +3056,10 @@
     <script src="assets/tavern-helper/enhanced.js"></script>
     <script>
         (function (stamp) {
-            ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
+            ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
+                'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-providers', 'image-assets', 'image-zip', 'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-generation',
+                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-generation',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });
