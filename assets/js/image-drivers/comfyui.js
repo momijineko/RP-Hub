@@ -598,6 +598,9 @@
             } else if (size === '横图' || size === '横') {
                 width = width ?? 1216;
                 height = height ?? 832;
+            } else if (size === '方图' || size === '方' || size.toLowerCase() === 'square') {
+                width = width ?? 1024;
+                height = height ?? 1024;
             }
         }
         return { width, height };

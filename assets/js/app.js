@@ -725,8 +725,8 @@ const app = createApp({
         });
         const showImageAuthFields = computed(() => {
             const driver = activeImageProtocolDriver.value;
-            return driver === 'openai-images' || driver === 'aihubmix' || settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'
-                || (isCustomImageProvider.value && (activeImageProviderConfig.value.supportedAuthTypes || driver === 'novelai'));
+            if (driver === 'sta1n-nai') return false;
+            return driver === 'openai-images' || driver === 'aihubmix' || driver === 'sd-webui' || driver === 'comfyui' || driver === 'novelai';
         });
         const imageProviderSelectOptions = computed(() => {
             const presets = RPHubImageProviders.PRESETS || {};
