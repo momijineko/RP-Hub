@@ -16,6 +16,10 @@
         '方': '1024x1024'
     };
     const DEFAULT_SIZE = '1024x1024';
+    // Internal NAI preset keys must never leak into OpenAI Images' native `style` field.
+    const NAI_INTERNAL_STYLE_KEYS = new Set([
+        'vertical', 'comicDoujin', 'r18', 'lolita25d', 'anime', 'galgame', 'custom', 'default', 'hentai'
+    ]);
 
     function isPlainObject(value) {
         if (!value || typeof value !== 'object') return false;
@@ -464,11 +468,17 @@
         if (responseFormat) body.response_format = String(responseFormat);
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
-        const style = request.style || params.style;
-        if (style) body.style = style;
+        const styleCandidates = [request.style, params.style];
+        const style = styleCandidates.find(value => {
+            if (typeof value !== 'string') return false;
+            const trimmed = value.trim();
+            return trimmed !== '' && !NAI_INTERNAL_STYLE_KEYS.has(trimmed);
+        });
+        if (style) body.style = style.trim();
         if (isPlainObject(params.extraBody)) {
             for (const [k, v] of Object.entries(params.extraBody)) {
                 if (k === 'model' || k === 'prompt' || k === 'n') continue;
+                if (k === 'style' && typeof v === 'string' && NAI_INTERNAL_STYLE_KEYS.has(v.trim())) continue;
                 body[k] = v;
             }
         }

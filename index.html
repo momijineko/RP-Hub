@@ -1817,10 +1817,22 @@
                                                     button-class="settings-control"
                                                     menu-class="text-sm">
                                                 </custom-select>
-                                                <textarea v-if="settings.imageStyle === 'custom'"
-                                                    v-model="settings.customImageArtists" rows="3"
-                                                    class="settings-control mt-3 resize-y custom-scrollbar"
-                                                    placeholder="输入自定义画师串"></textarea>
+                                                <div v-if="settings.imageStyle === 'custom'" class="mt-3">
+                                                    <div class="flex flex-wrap gap-1.5 mb-1.5">
+                                                        <button v-for="preset in naturalStylePresets" :key="preset.id" type="button"
+                                                            @click="settings.customImageArtists = preset.prompt"
+                                                            class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-gray-50 hover:bg-primary-50 hover:border-primary-200 hover:text-primary-700 text-gray-600 transition-colors">
+                                                            {{ preset.label }}
+                                                        </button>
+                                                        <button type="button" @click="settings.customImageArtists = ''"
+                                                            class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-white hover:bg-gray-100 text-gray-500 transition-colors">
+                                                            清空
+                                                        </button>
+                                                    </div>
+                                                    <textarea v-model="settings.customImageArtists" rows="3"
+                                                        class="settings-control resize-y custom-scrollbar"
+                                                        placeholder="输入自定义画师串或点选上方默认风格预设"></textarea>
+                                                </div>
                                             </div>
                                         </template>
 
@@ -1865,12 +1877,61 @@
                                                     @input="updateImageProviderParam('seed', $event.target.value)"
                                                     type="text" class="settings-control font-mono" placeholder="留空随机">
                                             </div>
+                                        </template>
+
+                                        <!-- Shared style presets for NovelAI direct & SD WebUI / Forge & custom sta1n-nai -->
+                                        <template v-if="(isCustomImageProvider && activeImageProviderConfig.driver === 'sta1n-nai') || activeImageProtocolDriver === 'novelai' || activeImageProtocolDriver === 'sd-webui'">
                                             <div class="min-w-0">
-                                                <label class="settings-label">自定义画师串（可选）</label>
-                                                <input v-model="activeImageProviderConfig.customImageArtists" type="text"
-                                                    class="settings-control" placeholder="如 artist:foo, masterpiece">
+                                                <label class="settings-label">
+                                                    生图风格
+                                                    <span v-if="activeImageProtocolDriver === 'sd-webui'" class="text-[11px] font-normal text-gray-400">（复用 NAI 预设，自动转换权重）</span>
+                                                </label>
+                                                <custom-select :model-value="activeImageProviderConfig.style"
+                                                    @update:model-value="onActiveProtocolStyleChange"
+                                                    :options="activeProtocolImageStyleOptions"
+                                                    button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            </div>
+                                            <div v-if="activeImageProviderConfig.style === 'custom'" class="min-w-0 md:col-span-2">
+                                                <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                                    <label class="settings-label !mb-0">自定义画师串 / 风格描述</label>
+                                                    <div class="flex flex-wrap gap-1.5">
+                                                        <button v-for="preset in naturalStylePresets" :key="preset.id" type="button"
+                                                            @click="applyNaturalStylePreset(preset.prompt)"
+                                                            class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-gray-50 hover:bg-primary-50 hover:border-primary-200 hover:text-primary-700 text-gray-600 transition-colors">
+                                                            {{ preset.label }}
+                                                        </button>
+                                                        <button type="button" @click="applyNaturalStylePreset('')"
+                                                            class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-white hover:bg-gray-100 text-gray-500 transition-colors">
+                                                            清空
+                                                        </button>
+                                                    </div>
+                                                </div>
+                                                <textarea v-model="activeImageProviderConfig.customImageArtists" rows="2"
+                                                    class="settings-control resize-y custom-scrollbar"
+                                                    placeholder="输入自定义画师串或点选上方默认风格预设"></textarea>
                                             </div>
                                         </template>
+
+                                        <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
+                                            <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+                                                <label class="settings-label !mb-0">自定义风格描述 / 画师串（可选）</label>
+                                                <div class="flex flex-wrap gap-1.5">
+                                                    <button v-for="preset in naturalStylePresets" :key="preset.id" type="button"
+                                                        @click="applyNaturalStylePreset(preset.prompt)"
+                                                        class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-gray-50 hover:bg-primary-50 hover:border-primary-200 hover:text-primary-700 text-gray-600 transition-colors">
+                                                        {{ preset.label }}
+                                                    </button>
+                                                    <button type="button" @click="applyNaturalStylePreset('')"
+                                                        class="px-2 py-0.5 text-[11px] rounded-md border border-gray-200 bg-white hover:bg-gray-100 text-gray-500 transition-colors">
+                                                        清空
+                                                    </button>
+                                                </div>
+                                            </div>
+                                            <textarea v-model="activeImageProviderConfig.customImageArtists" rows="2"
+                                                class="settings-control resize-y custom-scrollbar"
+                                                placeholder="可点选上方默认风格预设，或手动输入风格描述"></textarea>
+                                        </div>
 
                                         <!-- Size for non-NAI (and custom sta1n-nai protocol) -->
                                         <div v-if="settings.imageProviderId !== 'sta1n-nai'" class="min-w-0">
@@ -1878,15 +1939,6 @@
                                             <custom-select v-model="activeImageProviderConfig.size" :options="imageSizeOptions"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
                                         </div>
-
-                                        <!-- Custom sta1n-nai protocol styles -->
-                                        <template v-if="isCustomImageProvider && activeImageProviderConfig.driver === 'sta1n-nai'">
-                                            <div class="min-w-0">
-                                                <label class="settings-label">生图风格</label>
-                                                <custom-select v-model="activeImageProviderConfig.style" :options="imageStyleOptions"
-                                                    button-class="settings-control" menu-class="text-sm"></custom-select>
-                                            </div>
-                                        </template>
 
                                         <!-- Image Size for sta1n-nai (original position/look) -->
                                         <div v-if="settings.imageProviderId === 'sta1n-nai'" class="min-w-0">

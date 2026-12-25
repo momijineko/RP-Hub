@@ -212,7 +212,17 @@
             ?? (typeof request.customImageArtists === 'string' ? request.customImageArtists : undefined)
             ?? params.customArtists ?? context.customArtists
             ?? config.customArtists ?? config.customImageArtists ?? '';
-        const artists = Array.isArray(artistsRaw) ? artistsRaw.join(', ') : String(artistsRaw || '');
+        const customArtists = Array.isArray(artistsRaw) ? artistsRaw.join(', ') : String(artistsRaw || '').trim();
+        const styleKey = String(request.style ?? params.style ?? context.style ?? config.style ?? '').trim();
+        const model = String(request.model || params.model || config.model || context.model || BUILTIN_MODELS[0] || '');
+        const providersApi = (typeof root !== 'undefined' && root.RPHubImageProviders) || globalThis.RPHubImageProviders;
+        let artists = customArtists;
+        if (styleKey && styleKey !== 'custom' && providersApi?.resolveNaiStyleArtists) {
+            const presetArtists = providersApi.resolveNaiStyleArtists(styleKey, customArtists, model);
+            artists = presetArtists || customArtists;
+        } else if (styleKey === 'custom') {
+            artists = customArtists;
+        }
         if (artists.trim()) return rawPrompt ? `${artists.trim()}, ${rawPrompt}` : artists.trim();
         return rawPrompt;
     }

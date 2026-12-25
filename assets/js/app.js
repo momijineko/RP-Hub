@@ -636,6 +636,26 @@ const app = createApp({
         const availableImageStyleOptions = computed(() => settings.imageModel === 'nai-diffusion-5-full'
             ? imageStyleOptions.filter(option => !v5UnsupportedImageStyles.has(option.value))
             : imageStyleOptions);
+        const naturalStylePresets = RPHubImageProviders.NATURAL_STYLE_PRESETS || [];
+        const applyNaturalStylePreset = (prompt) => {
+            const slot = activeImageProviderConfig.value;
+            if (slot) slot.customImageArtists = String(prompt || '');
+        };
+        const onActiveProtocolStyleChange = (style) => {
+            const slot = activeImageProviderConfig.value;
+            if (!slot) return;
+            slot.style = style;
+            slot.stylePresetExplicit = true;
+        };
+        const activeProtocolImageStyleOptions = computed(() => {
+            const driver = activeImageProtocolDriver.value;
+            const model = String(activeImageProviderConfig.value?.model || '');
+            const isCustomSta1nSlot = String(settings.imageProviderId || '').startsWith('custom-') && driver === 'sta1n-nai';
+            if ((driver === 'novelai' || driver === 'sd-webui' || isCustomSta1nSlot) && model.includes('nai-diffusion-5')) {
+                return imageStyleOptions.filter(option => !v5UnsupportedImageStyles.has(option.value));
+            }
+            return imageStyleOptions;
+        });
         const getImageModelName = (value) => (imageModelOptions.find(option => option.value === value)?.label
             || imageModelOptions[0].label).replace(/（[^）]*）$/, '');
 
@@ -1046,7 +1066,7 @@ const app = createApp({
                     size: slot.size || slot.defaultSize,
                     negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
                     seed: slot.params?.seed,
-                    customArtists: slot.customImageArtists || settings.customImageArtists || '',
+                    customArtists: RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists),
                     signal: controller.signal,
                     fresh: true,
                     pollIntervalMs: 150
@@ -1281,11 +1301,18 @@ const app = createApp({
             const controller = new AbortController();
             workshopImageControllers.set(requestId, controller);
             try {
-                const slot = settings.imageProviders[settings.imageProviderId] || {};
+                const providerId = settings.imageProviderId;
+                const slot = settings.imageProviders[providerId] || {};
                 const isSta1nNai = slot.driver === 'sta1n-nai';
+                const customArtists = providerId === 'sta1n-nai'
+                    ? (slot.customImageArtists ?? settings.customImageArtists ?? '')
+                    : (slot.customImageArtists ?? '');
+                const style = providerId === 'sta1n-nai'
+                    ? (slot.style ?? settings.imageStyle ?? 'vertical')
+                    : (slot.style ?? '');
                 const record = await imageGenerationService.generate({
                     purpose: 'avatar',
-                    providerId: settings.imageProviderId,
+                    providerId,
                     // Workshop avatars are saved as data URLs on the character card; do not leave orphan IDB blobs.
                     persistAsset: false,
                     prompt: String(event.data.tag || ''),
@@ -1293,12 +1320,12 @@ const app = createApp({
                     model: slot.model,
                     // Workshop avatar keeps fixed portrait dimensions instead of following chat image size.
                     size: isSta1nNai ? '竖图' : (slot.size || slot.defaultSize || '竖图'),
-                    style: slot.style || settings.imageStyle,
-                    customArtists: isSta1nNai ? (slot.customImageArtists || settings.customImageArtists || '') : '',
-                    customImageArtists: slot.customImageArtists || settings.customImageArtists || '',
+                    style,
+                    customArtists,
+                    customImageArtists: customArtists,
                     negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
                     seed: slot.params?.seed,
-                    snapshot: buildImageSnapshot(settings.imageProviderId),
+                    snapshot: buildImageSnapshot(providerId),
                     fresh: Boolean(event.data.fresh),
                     signal: controller.signal
                 });
@@ -2924,6 +2951,7 @@ const app = createApp({
             if (key && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
 
             const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
+            const customArtists = RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
             const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '' };
             const publish = job => {
                 task.job = { ...job, providerId };
@@ -2953,8 +2981,8 @@ const app = createApp({
                 model: slot.model,
                 size,
                 style: slot.style,
-                customImageArtists: slot.customImageArtists || settings.customImageArtists || '',
-                customArtists: slot.customImageArtists || settings.customImageArtists || '',
+                customImageArtists: customArtists,
+                customArtists,
                 negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
                 seed: slot.params?.seed,
                 snapshot,
@@ -3149,7 +3177,9 @@ const app = createApp({
         });
 
         const normalizeV5ImageStyle = (model, style) =>
-            (model === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(style)) ? 'vertical' : style;
+            (model === 'nai-diffusion-5-full' && style)
+                ? RPHubImageProviders.normalizeNaiStyleKey(style, model)
+                : style;
         // Keep legacy mirror fields (imageModel/imageStyle/customImageArtists/imageSize) compatible with the sta1n-nai slot.
         let syncingSta1nMirror = false;
         watch(() => [settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageSize], ([model, style, artists, size]) => {
@@ -3182,6 +3212,23 @@ const app = createApp({
             } finally { syncingSta1nMirror = false; }
         });
 
+        // Normalize unsupported V5 preset styles on the active slot so the dropdown and request match.
+        watch(() => [
+            activeImageProviderConfig.value?.model,
+            activeImageProviderConfig.value?.driver,
+            activeImageProviderConfig.value?.style
+        ], ([model, driver, style]) => {
+            const slot = activeImageProviderConfig.value;
+            if (!slot) return;
+            if (!String(model || '').includes('nai-diffusion-5')) return;
+            if (!style) return;
+            const normalizedStyle = RPHubImageProviders.normalizeNaiStyleKey(slot.style, slot.model || model);
+            if (normalizedStyle !== slot.style) {
+                slot.style = normalizedStyle;
+                slot.stylePresetExplicit = true;
+            }
+        }, { flush: 'sync' });
+
         watch(imageProviderKeys, () => {
             scheduleImageProviderKeysSave();
         }, { deep: true });
@@ -3194,12 +3241,12 @@ const app = createApp({
         });
 
         watch(() => settings.imageModel, imageModel => {
-            if (imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(settings.imageStyle)) {
-                settings.imageStyle = 'vertical';
+            if (imageModel === 'nai-diffusion-5-full' && normalizeV5ImageStyle(imageModel, settings.imageStyle) !== settings.imageStyle) {
+                settings.imageStyle = normalizeV5ImageStyle(imageModel, settings.imageStyle);
             }
             const sta1nSlot = settings.imageProviders['sta1n-nai'];
-            if (sta1nSlot && imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(sta1nSlot.style)) {
-                sta1nSlot.style = 'vertical';
+            if (sta1nSlot && imageModel === 'nai-diffusion-5-full' && normalizeV5ImageStyle(imageModel, sta1nSlot.style) !== sta1nSlot.style) {
+                sta1nSlot.style = normalizeV5ImageStyle(imageModel, sta1nSlot.style);
             }
             if (isAutoImageGenEnabled.value) showToast('生图版本已切换：' + getImageModelName(imageModel), 'success');
         }, { flush: 'sync' });
@@ -9750,7 +9797,7 @@ const app = createApp({
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
             onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
-            apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, activeProtocolImageStyleOptions, naturalStylePresets, applyNaturalStylePreset, onActiveProtocolStyleChange, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
