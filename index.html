@@ -1729,16 +1729,25 @@
                                             </div>
                                         </template>
 
-                                        <!-- Editable Base URL for SD WebUI / Forge (credential origin-bound) -->
+                                        <!-- Editable Base URL for SD WebUI / Forge & ComfyUI (credential origin-bound) -->
                                         <div v-if="settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'" class="min-w-0 md:col-span-2">
-                                            <label class="settings-label">SD WebUI / Forge Base URL</label>
+                                            <label class="settings-label">{{ settings.imageProviderId === 'comfyui' ? 'ComfyUI Base URL' : 'SD WebUI / Forge Base URL' }}</label>
                                             <input v-model="activeImageProviderConfig.baseUrl" type="url"
                                                 @change="onCustomBaseUrlChange" class="settings-control font-mono"
-                                                placeholder="http://127.0.0.1:7860">
+                                                :placeholder="settings.imageProviderId === 'comfyui' ? 'http://127.0.0.1:8188' : 'http://127.0.0.1:7860'">
                                             <p v-if="customDomainKeyWarning"
                                                 class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 border border-amber-200">
                                                 检测到站点域名已修改，已停用旧凭据，请为新地址重新输入密钥。
                                             </p>
+                                        </div>
+
+                                        <!-- ComfyUI API Workflow JSON -->
+                                        <div v-if="activeImageProtocolDriver === 'comfyui'" class="min-w-0 md:col-span-2">
+                                            <label class="settings-label">ComfyUI 工作流 JSON（API 格式）</label>
+                                            <textarea v-model="activeImageProviderConfig.params.workflow" rows="5"
+                                                class="settings-control font-mono text-xs resize-y custom-scrollbar"
+                                                placeholder="粘贴从 ComfyUI 导出的 API 格式工作流 JSON（Save (API Format)）"></textarea>
+                                            <p class="mt-1 text-xs text-gray-500">提交前会做纯 JSON 安全校验，并自动识别 CLIPTextEncode、EmptyLatentImage、KSampler 与 CheckpointLoaderSimple 节点。</p>
                                         </div>
 
                                         <!-- Non-NAI preset base URL display/edit for aihubmix -->

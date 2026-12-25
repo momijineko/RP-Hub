@@ -703,7 +703,11 @@
         // Unified context: preserve outer providerId/baseUrl/key even when config is nested.
         const ctx = resolveContext(context, request);
         const config = ctx.config;
-        if (!ctx.key && String(config.authType || 'bearer').toLowerCase() !== 'none') {
+        const authType = String(config.authType || 'bearer').toLowerCase();
+        if (authType !== 'bearer') {
+            throw new Error('NovelAI 驱动仅支持 bearer 鉴权方式');
+        }
+        if (!ctx.key) {
             throw new Error('NovelAI API Token 不能为空');
         }
         const { endpoint } = resolveEndpoint(config);
