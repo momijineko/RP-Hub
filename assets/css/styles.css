@@ -335,7 +335,7 @@ html:-webkit-full-screen #app .app-main {
     display: flex;
     flex-direction: column;
     width: min(376px, calc(100vw - 24px));
-    max-height: calc(var(--app-visual-height) - 24px - var(--safe-top));
+    max-height: calc(var(--app-visual-height) - 24px - var(--safe-top) - var(--safe-bottom));
     overflow: hidden;
     border-radius: var(--r-2xl);
     color: var(--c-text-2);
@@ -1535,7 +1535,6 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)); }
 @media (max-width: 767px) {
     .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)) !important; }
-    .app-modal-overlay > .app-modal-panel.h-full { height: calc(100% - var(--safe-top) - var(--safe-bottom)); }
     .toast-stack-host { top: calc(1.25rem + var(--safe-top)) !important; }
 }
 
