@@ -1147,21 +1147,21 @@
             </div>
 
             <!-- Generator View -->
-            <div v-if="currentView === 'generator'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'generator'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="generatorUrl" :loading="isGeneratorLoading"
                     loading-text="加载角色卡工坊中..." @menu="toggleNavigation" @load="onGeneratorLoad">
                 </embedded-view-content>
             </div>
 
             <!-- Square View -->
-            <div v-if="currentView === 'square'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'square'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="squareUrl" :loading="isSquareLoading"
                     loading-text="加载万相广场中..." @menu="toggleNavigation" @load="onSquareLoad">
                 </embedded-view-content>
             </div>
 
             <!-- Novel View -->
-            <div v-if="currentView === 'novel'" class="h-full overflow-hidden flex flex-col bg-gray-50 relative">
+            <div v-if="currentView === 'novel'" class="embedded-page-shell h-full overflow-hidden flex flex-col bg-gray-50 relative">
                 <embedded-view-content :src="novelUrl" :loading="isNovelLoading"
                     loading-text="加载小说生成中..." @menu="toggleNavigation" @load="onNovelLoad">
                 </embedded-view-content>

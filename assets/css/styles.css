@@ -503,6 +503,7 @@ html:-webkit-full-screen #app .app-main {
     --management-padding: 1rem;
     height: 100%;
     padding: var(--management-padding);
+    padding-top: calc(var(--management-padding) + var(--safe-top));
     overflow-y: auto;
     scrollbar-gutter: stable;
 }
@@ -1527,6 +1528,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     --safe-top: 0px;
 }
 @media (max-width: 767px) {
+    .embedded-page-shell { padding-top: var(--safe-top); }
     .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)) !important; }
     .toast-stack-host { top: calc(1.25rem + var(--safe-top)) !important; }
 }
@@ -2292,6 +2294,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     flex-direction: column;
     min-height: 100%;
     padding: var(--management-padding);
+    padding-top: calc(var(--management-padding) + var(--safe-top));
     isolation: isolate;
     container-type: inline-size;
 }
