@@ -321,8 +321,13 @@
             const placePanel = () => {
                 const anchor = returnFocus !== document.body && returnFocus?.getBoundingClientRect();
                 const rootStyle = getComputedStyle(document.documentElement);
-                const safeTop = parseFloat(rootStyle.getPropertyValue('--safe-area-inset-top')) || 0;
-                const safeBottom = parseFloat(rootStyle.getPropertyValue('--safe-area-inset-bottom')) || 0;
+                const probe = document.createElement('div');
+                probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-top:max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));padding-bottom:max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));';
+                document.body.appendChild(probe);
+                const probeStyle = getComputedStyle(probe);
+                const safeTop = parseFloat(probeStyle.paddingTop) || 0;
+                const safeBottom = parseFloat(probeStyle.paddingBottom) || 0;
+                probe.remove();
                 const minTop = 12 + safeTop;
                 const maxBottom = window.innerHeight - 12 - safeBottom;
                 position.value = {
