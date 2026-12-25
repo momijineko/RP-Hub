@@ -140,7 +140,11 @@ test('main app.js wiring, script order and workshop message bridge meet security
     const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
     const appJs = readFileSync(new URL('../assets/js/app.js', import.meta.url), 'utf8');
     const charHtml = readFileSync(new URL('../character/index.html', import.meta.url), 'utf8');
-    const backupJs = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
+    const backupJs = readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8');
+    const cloudJs = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
+    assert.ok(cloudJs.includes('getLocal().'));
+    assert.ok(indexHtml.indexOf("'image-zip'") < indexHtml.indexOf("'local-backup'"));
+    assert.ok(indexHtml.indexOf("'local-backup'") < indexHtml.indexOf("'cloud-backup'"));
 
     const order = [
         'image-providers', 'image-assets', 'image-drivers/sta1n-nai',
@@ -169,7 +173,7 @@ test('cloud-backup readCloud fetches original cloud blobs verbatim without touch
     const src = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
     // Keep the original structural contract: cloud read path never touches imageProviders or local keys.
     const start = src.indexOf('const readCloud = async');
-    const end = src.indexOf('// Copy conflicts under a fresh ID');
+    const end = src.indexOf('const useBackup =');
     assert.ok(start !== -1 && end > start);
     const readCloudBody = src.slice(start, end);
     assert.ok(!readCloudBody.includes('imageProvider'));
@@ -228,6 +232,7 @@ test('cloud-backup readCloud fetches original cloud blobs verbatim without touch
     };
     sandbox.location = { reload() {} };
     sandbox.window.RPHubUtils = { generateUUID: () => 'uuid-x' };
+    vm.runInNewContext(readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8'), sandbox);
     vm.runInNewContext(src, sandbox);
     // Trigger previewBackup without a file so readCloud runs end-to-end.
     const api = sandbox.window.RPHubCloudBackup.useBackup({ saveAll: async () => {}, toast: () => {} });
@@ -265,7 +270,8 @@ test('extracted app.js parses as valid JS and cloud-backup applySnapshot logic r
     assert.doesNotThrow(() => new vm.Script(appJs));
 
     // Execute cloud-backup IIFE against a minimal mocked window to verify local JSON export whitelist + import isolation.
-    const code = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
+    const code = readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8')
+        + '\n' + readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
     const writes = new Map();
     const committed = [];
     const stored = {
@@ -380,7 +386,8 @@ test('extracted app.js parses as valid JS and cloud-backup applySnapshot logic r
 
 
 test('regression 1: cloud-backup custom-* origin pair must match per field and require valid baseUrl', async () => {
-    const code = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
+    const code = readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8')
+        + '\n' + readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
     const makeStored = localProviders => ({
         characters: [],
         settings: { imageProviderId: 'custom-local', imageProviderVersion: 1, imageProviders: localProviders },
@@ -456,7 +463,8 @@ test('regression 1: cloud-backup custom-* origin pair must match per field and r
 });
 
 test('regression 2: cloud-backup relative image URLs keep trailing slash and parent dirs', async () => {
-    const code = readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
+    const code = readFileSync(new URL('../assets/js/local-backup.js', import.meta.url), 'utf8')
+        + '\n' + readFileSync(new URL('../assets/js/cloud-backup.js', import.meta.url), 'utf8');
     let downloadedBlob = null;
     const stored = {
         characters: [{ uuid: 'owner-rel', name: 'Rel', avatar: 'render/#preview' }],
