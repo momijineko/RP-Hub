@@ -320,9 +320,14 @@
             const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
             const placePanel = () => {
                 const anchor = returnFocus !== document.body && returnFocus?.getBoundingClientRect();
+                const rootStyle = getComputedStyle(document.documentElement);
+                const safeTop = parseFloat(rootStyle.getPropertyValue('--safe-area-inset-top')) || 0;
+                const safeBottom = parseFloat(rootStyle.getPropertyValue('--safe-area-inset-bottom')) || 0;
+                const minTop = 12 + safeTop;
+                const maxBottom = window.innerHeight - 12 - safeBottom;
                 position.value = {
                     left: Math.max(12, Math.min(anchor?.left || 12, window.innerWidth - panel.value.offsetWidth - 12)) + 'px',
-                    top: Math.max(12, Math.min((anchor?.bottom || 48) + 10, window.innerHeight - panel.value.offsetHeight - 12)) + 'px'
+                    top: Math.max(minTop, Math.min((anchor?.bottom || 48) + 10, maxBottom - panel.value.offsetHeight)) + 'px'
                 };
             };
             watch(() => props.open, async (open, _, onCleanup) => {
