@@ -1527,10 +1527,12 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .app-native-fullscreen .desc-panel-floating {
     --safe-top: 0px;
 }
+.embedded-page-shell { padding-top: var(--safe-top); }
+.input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)); }
 @media (max-width: 767px) {
-    .embedded-page-shell { padding-top: var(--safe-top); }
     .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)) !important; }
     .toast-stack-host { top: calc(1.25rem + var(--safe-top)) !important; }
+}
 }
 
 .chat-header-button {
