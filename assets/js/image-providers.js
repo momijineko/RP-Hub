@@ -86,12 +86,25 @@
             defaultModel: '',
             defaultSize: '竖图'
         }),
+        'comfyui': Object.freeze({
+            id: 'comfyui',
+            name: 'ComfyUI 工作流',
+            driver: 'comfyui',
+            baseUrl: '',
+            authType: 'none',
+            supportedAuthTypes: Object.freeze(['none', 'bearer', 'api-key']),
+            supportsBalance: false,
+            supportsStyles: false,
+            supportsModelsFetch: true,
+            defaultModel: '',
+            defaultSize: '竖图'
+        }),
         'custom': Object.freeze({
             id: 'custom',
             name: '自定义提供商',
             isTemplate: true,
             driver: 'openai-images',
-            supportedDrivers: Object.freeze(['openai-images', 'aihubmix', 'sta1n-nai', 'novelai', 'sd-webui']),
+            supportedDrivers: Object.freeze(['openai-images', 'aihubmix', 'sta1n-nai', 'novelai', 'sd-webui', 'comfyui']),
             baseUrl: '',
             authType: 'bearer',
             supportedAuthTypes: Object.freeze(['bearer', 'api-key', 'none']),
@@ -140,6 +153,12 @@
             name: 'SD WebUI / Forge 协议',
             description: '连接本地或远程 Stable Diffusion WebUI / Forge（/sdapi/v1/txt2img），支持多种鉴权方式与模型列表拉取。',
             capabilities: 'txt2img 直连 · 模型/采样器列表 · 四种鉴权'
+        }),
+        'comfyui': Object.freeze({
+            label: 'ComfyUI 工作流协议',
+            name: 'ComfyUI 工作流协议',
+            description: '连接本地或远程 ComfyUI（/prompt + /history + /view），支持纯 JSON API 工作流校验与节点映射。',
+            capabilities: '异步工作流 · 节点映射 · 模型列表拉取'
         })
     });
 

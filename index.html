@@ -1730,7 +1730,7 @@
                                         </template>
 
                                         <!-- Editable Base URL for SD WebUI / Forge (credential origin-bound) -->
-                                        <div v-if="settings.imageProviderId === 'sd-webui'" class="min-w-0 md:col-span-2">
+                                        <div v-if="settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'" class="min-w-0 md:col-span-2">
                                             <label class="settings-label">SD WebUI / Forge Base URL</label>
                                             <input v-model="activeImageProviderConfig.baseUrl" type="url"
                                                 @change="onCustomBaseUrlChange" class="settings-control font-mono"
@@ -3072,7 +3072,7 @@
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
                 'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-generation',
+                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-generation',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });

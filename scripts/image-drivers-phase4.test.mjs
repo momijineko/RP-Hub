@@ -725,9 +725,10 @@ test('settings page wires provider/driver/auth options from registry and loads d
     assert.ok(indexHtml.includes(':options="imageDriverOptions"'));
     assert.ok(indexHtml.includes(':options="imageAuthTypeOptions"'));
 
-    // sd-webui baseUrl input present and wired to credential origin revocation
-    assert.ok(indexHtml.includes("settings.imageProviderId === 'sd-webui'"));
-    const sdBlockStart = indexHtml.indexOf("v-if=\"settings.imageProviderId === 'sd-webui'\"");
+    // sd-webui & comfyui baseUrl input present and wired to credential origin revocation
+    assert.ok(indexHtml.includes("image-drivers/comfyui"));
+    assert.ok(indexHtml.includes("settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'"));
+    const sdBlockStart = indexHtml.indexOf("v-if=\"settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'\"");
     const sdBlock = indexHtml.slice(sdBlockStart, sdBlockStart + 900);
     assert.ok(sdBlock.includes('v-model="activeImageProviderConfig.baseUrl"'));
     assert.ok(sdBlock.includes('@change="onCustomBaseUrlChange"'));

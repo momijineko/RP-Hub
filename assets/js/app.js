@@ -725,7 +725,7 @@ const app = createApp({
         });
         const showImageAuthFields = computed(() => {
             const driver = activeImageProtocolDriver.value;
-            return driver === 'openai-images' || driver === 'aihubmix' || settings.imageProviderId === 'sd-webui'
+            return driver === 'openai-images' || driver === 'aihubmix' || settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'
                 || (isCustomImageProvider.value && (activeImageProviderConfig.value.supportedAuthTypes || driver === 'novelai'));
         });
         const imageProviderSelectOptions = computed(() => {
@@ -753,7 +753,7 @@ const app = createApp({
             return allImageAuthTypeOptions.filter(opt => allowed.includes(opt.value));
         });
         const showImageBaseUrlInput = computed(() => isCustomImageProvider.value
-            || settings.imageProviderId === 'sd-webui'
+            || settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'
             || activeImagePreset.value?.editableBaseUrl === true);
         const aihubmixEndpointModeOptions = [
             { value: 'unified', label: '统一接口 /ai/v1（默认）' },
@@ -807,7 +807,7 @@ const app = createApp({
         };
         const isSameOriginSet = (a, b) => a.size === b.size && [...a].every(value => b.has(value));
         const isImageKeyOriginBoundProvider = (providerId) => String(providerId || '').startsWith('custom-')
-            || providerId === 'sd-webui';
+            || providerId === 'sd-webui' || providerId === 'comfyui';
         const rememberCustomKeyBindingOrigin = (providerId, slot) => {
             if (!isImageKeyOriginBoundProvider(providerId)) return;
             const key = String(imageProviderKeys[providerId] || '').trim();
@@ -1480,7 +1480,7 @@ const app = createApp({
             () => {
                 // If a custom provider's baseUrl or endpointOverride origin changes while a key is bound, drop the old key.
                 for (const id of Object.keys(settings.imageProviders || {})) {
-                    if (String(id).startsWith('custom-') || id === 'sd-webui') revokeCustomKeyIfDomainChanged(id);
+                    if (String(id).startsWith('custom-') || id === 'sd-webui' || id === 'comfyui') revokeCustomKeyIfDomainChanged(id);
                 }
                 const iframe = getGeneratorIframe();
                 if (!iframe?.contentWindow) return;
