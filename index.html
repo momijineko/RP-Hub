@@ -1908,6 +1908,19 @@
                                             </custom-select>
                                         </div>
                                     </div>
+
+                                    <!-- Image cache management -->
+                                    <div class="mt-4 pt-4 border-t border-gray-100 flex flex-wrap items-center justify-between gap-3 text-xs text-gray-600">
+                                        <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+                                            <span class="font-medium text-gray-700">图片缓存</span>
+                                            <span role="status">已存 {{ imageCacheStats.count }} 张图片，占用 {{ formatImageCacheBytes(imageCacheStats.totalBytes) }}</span>
+                                            <span v-if="imageCacheStats.orphanCount" class="text-amber-600">（含 {{ imageCacheStats.orphanCount }} 张未引用）</span>
+                                        </div>
+                                        <button type="button" @click="cleanupOrphanImageCache" :disabled="imageCacheBusy"
+                                            class="settings-action text-red-500 disabled:opacity-50">
+                                            {{ imageCacheBusy ? '处理中…' : '清理未引用图片' }}
+                                        </button>
+                                    </div>
                                 </div>
 
                             </div>
@@ -2217,6 +2230,10 @@
                                     <button type="button" @click="openBackup('local')" class="settings-action gap-2 min-h-[2.875rem]">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
                                         本地导入
+                                    </button>
+                                    <button type="button" @click="exportFullBackup" :disabled="backup.busy" class="settings-action gap-2 min-h-[2.875rem] disabled:opacity-60">
+                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m-6 3V3h6m4 13v1a3 3 0 01-3 3H7a3 3 0 01-3-3v-1"></path></svg>
+                                        导出完整备份（ZIP）
                                     </button>
                                     <button type="button" disabled title="暂不支持新建云备份" class="settings-action gap-2 min-h-[2.875rem]">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18a5 5 0 01-1-9.9A7 7 0 0118 9a4.5 4.5 0 010 9M12 21V11m-4 4 4-4 4 4"></path></svg>
@@ -3003,7 +3020,7 @@
             overlay-class="z-[90] p-4" panel-class="compact-modal-panel">
             <div class="choice-modal">
                 <div class="choice-modal__head">
-                    <h3>{{ backup.mode === 'export' ? '本地导出' : backup.mode === 'local' ? '本地导入' : '导入原版备份' }}</h3>
+                    <h3>{{ backup.mode === 'export' || backup.mode === 'export-zip' ? '本地导出' : backup.mode === 'local' ? '本地导入' : '导入原版备份' }}</h3>
                     <button type="button" @click="openBackup('')" :disabled="backup.busy" class="modal-close-button disabled:opacity-40" aria-label="关闭">
                         <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path></svg>
                     </button>
@@ -3013,11 +3030,13 @@
                         <p>将所有角色卡、会话、剧情分支、聊天和总结记忆保存为一个 JSON 文件。</p>
                         <p>包含个人资料、预设、世界书、正则、界面模板和偏好设置。接口地址和 API 密钥不随文件导出。</p>
                         <p>备份文件未加密，请妥善保管。</p>
-                        <button type="button" @click="exportLocalBackup" :disabled="backup.busy" class="modal-primary-button w-full justify-center disabled:opacity-60">导出 JSON 文件</button>
+                        <button type="button" @click="exportLocalBackup" :disabled="backup.busy" class="modal-primary-button w-full justify-center disabled:opacity-60">导出 JSON 文件（轻量，不含图片）</button>
+                        <button type="button" @click="exportFullBackup" :disabled="backup.busy" class="modal-primary-button w-full justify-center disabled:opacity-60">导出完整备份（ZIP，含本地图片）</button>
                     </template>
                     <template v-else-if="backup.preview">
                         <p v-if="backup.preview.filename" class="break-all text-xs">{{ backup.preview.filename }}</p>
                         <p>共 {{ backup.preview.count }} 张角色卡，{{ backup.preview.chats }} 份聊天记录。导入完成后页面将刷新。</p>
+                        <p v-if="backup.preview.isZip">包含 {{ backup.preview.assetCount }} 张图片资源，导入时会写入本地图片库并跳过已存在的图片。<span v-if="backup.preview.missingAssetCount">另有 {{ backup.preview.missingAssetCount }} 个图片引用未包含在此备份中。</span></p>
                         <p v-if="backup.preview.copies">其中 {{ backup.preview.copies }} 张卡已存在，将另存为副本，保留本机聊天。</p>
                         <label v-if="backup.preview.hasConfig" class="flex items-start gap-2">
                             <input type="checkbox" class="mt-1" v-model="backup.includeConfig" :disabled="backup.busy">
@@ -3026,8 +3045,8 @@
                         <button type="button" @click="importBackup" :disabled="backup.busy || (!backup.preview.count && !backup.includeConfig)" class="modal-primary-button w-full justify-center disabled:opacity-60">确认导入</button>
                     </template>
                     <template v-else-if="backup.mode === 'local'">
-                        <p>选择由「本地导出」生成的 JSON 备份。确认前不会写入数据。</p>
-                        <input type="file" accept=".json,application/json" aria-label="选择本地备份" :disabled="backup.busy"
+                        <p>选择由「本地导出」生成的 JSON 轻量备份或 ZIP 完整备份。确认前不会写入数据。</p>
+                        <input type="file" accept=".json,.zip,application/json,application/zip" aria-label="选择本地备份" :disabled="backup.busy"
                             @change="if ($event.target.files.length) previewBackup($event.target.files[0]); $event.target.value = ''"
                             class="block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:px-3 file:py-2 file:cursor-pointer">
                     </template>
@@ -3050,9 +3069,10 @@
     <script src="assets/tavern-helper/enhanced.js"></script>
     <script>
         (function (stamp) {
-            ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services', 'cloud-backup',
+            ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
+                'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-providers', 'image-assets', 'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-generation',
+                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-generation',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });

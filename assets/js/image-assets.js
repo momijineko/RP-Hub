@@ -268,13 +268,71 @@
             return deleted;
         };
 
+        const getStats = async () => {
+            const allIds = await listAssetIds();
+            let totalBytes = 0;
+            for (const assetId of allIds) {
+                const record = await getRecord(keyOf(assetId));
+                if (!record) continue;
+                const size = Number(record.byteLength ?? record.blob?.size);
+                if (Number.isFinite(size) && size > 0) totalBytes += size;
+            }
+            return { count: allIds.length, totalBytes };
+        };
+
+        const exportAsset = async (assetId) => {
+            if (!assetId) return null;
+            const id = String(assetId);
+            const record = await getRecord(keyOf(id));
+            if (!record || !record.blob) return null;
+            return {
+                assetId: id,
+                blob: record.blob,
+                mimeType: record.mimeType || record.blob.type || 'image/png',
+                width: record.width ?? null,
+                height: record.height ?? null,
+                byteLength: Number(record.byteLength ?? record.blob.size ?? 0),
+                createdAt: record.createdAt || Date.now()
+            };
+        };
+
+        // Import a Blob record under a specific assetId. Existing IDs are kept unless overwrite=true.
+        const importAsset = async (assetId, blobOrRecord, meta = {}, options = {}) => {
+            const id = String(assetId || meta.assetId || '').trim();
+            if (!id || id.length > 200 || /[\\/\0]/.test(id)) throw new Error('无效的 assetId');
+            const isRecord = blobOrRecord && typeof blobOrRecord === 'object' && blobOrRecord.blob;
+            const blob = isRecord ? blobOrRecord.blob : blobOrRecord;
+            if (!blob || typeof blob.size !== 'number') throw new Error('importAsset 需要有效的 Blob 或 Blob 记录');
+            if (!options.overwrite) {
+                const existing = await getRecord(keyOf(id));
+                if (existing) return { assetId: id, imported: false, skipped: true, byteLength: Number(existing.byteLength || 0) };
+            }
+            const recordMeta = isRecord ? blobOrRecord : {};
+            const saved = await saveBlob(blob, {
+                ...recordMeta,
+                ...meta,
+                assetId: id,
+                mimeType: meta.mimeType || recordMeta.mimeType || blob.type || 'image/png',
+                createdAt: meta.createdAt || recordMeta.createdAt || Date.now()
+            });
+            if (saved?.code === 'QUOTA_EXCEEDED') {
+                throw Object.assign(new Error(saved.message), { code: saved.code });
+            }
+            return { ...saved, imported: true, skipped: false };
+        };
+
         return {
             saveBlob,
             saveBase64,
             getAsset,
             deleteAsset,
             listAssetIds,
-            cleanupOrphanAssets
+            cleanupOrphanAssets,
+            getStats,
+            exportAsset,
+            exportBlob: exportAsset,
+            importAsset,
+            importBlob: importAsset
         };
     };
 
