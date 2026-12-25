@@ -668,31 +668,58 @@ const app = createApp({
         });
         const activeImageProvider = computed(() => activeImageProviderConfig.value);
         const isCustomImageProvider = computed(() => String(settings.imageProviderId || '').startsWith('custom-'));
+        const activeImagePreset = computed(() => {
+            const id = settings.imageProviderId || '';
+            if (isCustomImageProvider.value) return RPHubImageProviders.PRESETS.custom;
+            return RPHubImageProviders.PRESETS[id] || null;
+        });
+        const activeImageProtocolDriver = computed(() => isCustomImageProvider.value
+            ? activeImageProviderConfig.value.driver
+            : (activeImagePreset.value?.driver || settings.imageProviderId));
+        const activeImageAllowedAuthTypes = computed(() => {
+            const preset = activeImagePreset.value || {};
+            const driverPreset = RPHubImageProviders.PRESETS[activeImageProtocolDriver.value] || {};
+            if (Array.isArray(driverPreset.supportedAuthTypes) && driverPreset.supportedAuthTypes.length) return driverPreset.supportedAuthTypes;
+            const slotAuth = activeImageProviderConfig.value?.supportedAuthTypes;
+            if (Array.isArray(slotAuth) && slotAuth.length) return slotAuth;
+            if (Array.isArray(preset.supportedAuthTypes) && preset.supportedAuthTypes.length) return preset.supportedAuthTypes;
+            if (isCustomImageProvider.value || preset.driver === 'openai-images' || preset.driver === 'aihubmix') {
+                return RPHubImageProviders.PRESETS.custom.supportedAuthTypes;
+            }
+            return ['none', 'bearer', 'api-key', 'basic'];
+        });
         const showImageAuthFields = computed(() => {
-            const driver = isCustomImageProvider.value ? activeImageProviderConfig.value.driver : settings.imageProviderId;
-            return driver === 'openai-images' || driver === 'aihubmix';
+            const driver = activeImageProtocolDriver.value;
+            return driver === 'openai-images' || driver === 'aihubmix' || settings.imageProviderId === 'sd-webui'
+                || (isCustomImageProvider.value && (activeImageProviderConfig.value.supportedAuthTypes || driver === 'novelai'));
         });
         const imageProviderSelectOptions = computed(() => {
-            const opts = [
-                { value: 'sta1n-nai', label: 'STA1N NAI' },
-                { value: 'sta1n-ai', label: 'STA1N.AI' },
-                { value: 'aihubmix', label: 'AIHubMix' }
-            ];
+            const presets = RPHubImageProviders.PRESETS || {};
+            const opts = Object.values(presets)
+                .filter(preset => preset && !preset.isTemplate)
+                .map(preset => ({ value: preset.id, label: preset.name || preset.id }));
             for (const [id, cfg] of Object.entries(settings.imageProviders)) {
                 if (String(id).startsWith('custom-')) opts.push({ value: id, label: cfg.name ? `${cfg.name}（自定义）` : '自定义' });
             }
             return opts;
         });
-        const imageDriverOptions = [
-            { value: 'openai-images', label: 'OpenAI Images 兼容（openai-images）' },
-            { value: 'aihubmix', label: 'AIHubMix（aihubmix）' },
-            { value: 'sta1n-nai', label: 'STA1N NAI（sta1n-nai）' }
+        const imageDriverOptions = Object.entries(RPHubImageProviders.DRIVER_LABELS || {})
+            .map(([driverId, info]) => ({ value: driverId, label: `${info.label}（${driverId}）` }));
+        const allImageAuthTypeOptions = [
+            ...(RPHubImageProviders.AUTH_TYPE_OPTIONS || [
+                { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
+                { value: 'api-key', label: 'API Key（X-API-Key）' },
+                { value: 'basic', label: 'Basic Auth（用户名:密码）' },
+                { value: 'none', label: '无鉴权（none）' }
+            ])
         ];
-        const imageAuthTypeOptions = [
-            { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
-            { value: 'api-key', label: 'API Key（X-API-Key）' },
-            { value: 'none', label: '无鉴权（none）' }
-        ];
+        const imageAuthTypeOptions = computed(() => {
+            const allowed = activeImageAllowedAuthTypes.value;
+            return allImageAuthTypeOptions.filter(opt => allowed.includes(opt.value));
+        });
+        const showImageBaseUrlInput = computed(() => isCustomImageProvider.value
+            || settings.imageProviderId === 'sd-webui'
+            || activeImagePreset.value?.editableBaseUrl === true);
         const aihubmixEndpointModeOptions = [
             { value: 'unified', label: '统一接口 /ai/v1（默认）' },
             { value: 'openai-legacy', label: '兼容接口 /v1' }
@@ -744,14 +771,16 @@ const app = createApp({
             return origins;
         };
         const isSameOriginSet = (a, b) => a.size === b.size && [...a].every(value => b.has(value));
+        const isImageKeyOriginBoundProvider = (providerId) => String(providerId || '').startsWith('custom-')
+            || providerId === 'sd-webui';
         const rememberCustomKeyBindingOrigin = (providerId, slot) => {
-            if (!String(providerId || '').startsWith('custom-')) return;
+            if (!isImageKeyOriginBoundProvider(providerId)) return;
             const key = String(imageProviderKeys[providerId] || '').trim();
             if (key) customKeyBindingOrigins.set(providerId, { key, origins: getImageProviderRequestOrigins(slot) });
             else customKeyBindingOrigins.delete(providerId);
         };
         const revokeCustomKeyIfDomainChanged = (providerId) => {
-            if (!String(providerId || '').startsWith('custom-')) return false;
+            if (!isImageKeyOriginBoundProvider(providerId)) return false;
             const bound = customKeyBindingOrigins.get(providerId);
             const currentKey = String(imageProviderKeys[providerId] || '').trim();
             if (!bound || !currentKey || bound.key !== currentKey) {
@@ -900,18 +929,24 @@ const app = createApp({
                 && !controller.signal.aborted && settings.imageProviderId === providerId;
             imageGenStatus.value = 'checking';
             const startTime = performance.now();
+            let probeAuthUnverified = false;
             try {
                 const result = await imageGenerationService.probe(providerId, { snapshot, signal: controller.signal });
                 if (!isCurrent()) return;
                 if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
-                imageGenStatus.value = 'connected';
+                probeAuthUnverified = Boolean(result && result.authVerified === false);
+                imageGenStatus.value = probeAuthUnverified ? 'reachable' : 'connected';
                 imageGenLatency.value = Math.round(performance.now() - startTime);
             } catch (error) {
                 if (!isCurrent()) return;
                 imageGenStatus.value = 'error';
             }
             if (isCurrent() && notifyToast) {
-                showToast(imageGenStatus.value === 'connected' ? '生图服务连接正常' : '生图服务连接失败', imageGenStatus.value === 'connected' ? 'success' : 'error');
+                if (imageGenStatus.value === 'reachable') {
+                    showToast('生图服务可达，但鉴权尚未验证', 'warning');
+                } else {
+                    showToast(imageGenStatus.value === 'connected' ? '生图服务连接正常' : '生图服务连接失败', imageGenStatus.value === 'connected' ? 'success' : 'error');
+                }
             }
         };
 
@@ -1410,7 +1445,7 @@ const app = createApp({
             () => {
                 // If a custom provider's baseUrl or endpointOverride origin changes while a key is bound, drop the old key.
                 for (const id of Object.keys(settings.imageProviders || {})) {
-                    if (String(id).startsWith('custom-')) revokeCustomKeyIfDomainChanged(id);
+                    if (String(id).startsWith('custom-') || id === 'sd-webui') revokeCustomKeyIfDomainChanged(id);
                 }
                 const iframe = getGeneratorIframe();
                 if (!iframe?.contentWindow) return;
@@ -4382,7 +4417,7 @@ const app = createApp({
                 });
                 if (!isCurrent()) return;
                 if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
-                imageGenStatus.value = 'connected';
+                imageGenStatus.value = (result && result.authVerified === false) ? 'reachable' : 'connected';
                 imageGenLatency.value = Math.round(performance.now() - startTime);
             } catch (error) {
                 if (isCurrent()) imageGenStatus.value = 'error';
@@ -9611,7 +9646,7 @@ const app = createApp({
             aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
-            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam,
+            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
             apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
