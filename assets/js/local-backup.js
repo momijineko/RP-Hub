@@ -682,17 +682,21 @@
             throw new Error('备份总解压体积（含清单）超出安全上限');
         }
         zipEntries.unshift({ name: 'backup.json', data: backupJsonBytes });
-        const bytes = await getZipApi().createZip(zipEntries, {
+        const zipApi = getZipApi();
+        const zipOpts = {
             maxFiles: effectiveLimits.maxFiles,
             maxFileSize: effectiveLimits.maxFileSize,
             maxTotalSize: effectiveLimits.maxTotalSize
-        });
+        };
+        const blob = typeof zipApi.createZipBlob === 'function'
+            ? await zipApi.createZipBlob(zipEntries, zipOpts)
+            : new Blob([await zipApi.createZip(zipEntries, zipOpts)], { type: 'application/zip' });
         const stamp = fullSnapshot.createdAt.slice(0, 19).replaceAll(':', '-');
         return {
-            blob: new Blob([bytes], { type: 'application/zip' }),
+            blob,
             filename: `RP-Hub-Full-${stamp}.zip`,
             assetCount: manifestAssets.length,
-            bytes: bytes.byteLength,
+            bytes: blob.size,
             imageBytes,
             snapshot: fullSnapshot
         };

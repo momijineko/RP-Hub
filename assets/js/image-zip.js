@@ -95,7 +95,7 @@
         };
     };
 
-    const createZip = async (entries, options = {}) => {
+    const buildZipParts = async (entries, options = {}) => {
         if (!Array.isArray(entries)) throw new Error('createZip 需要文件条目数组');
         const maxFiles = Number.isFinite(options.maxFiles) ? options.maxFiles : 65535;
         const maxFileSize = Number.isFinite(options.maxFileSize) ? options.maxFileSize : Infinity;
@@ -105,6 +105,7 @@
         const prepared = [];
         const seen = new Set();
         const utf8Flag = 0x0800;
+        const encoder = new TextEncoder();
         for (const item of entries) {
             const rawName = item?.name ?? item?.path;
             const name = assertSafePath(String(rawName || ''));
@@ -117,60 +118,75 @@
             const data = await toUint8Array(rawData, maxFileSize);
             totalBytes += data.byteLength;
             if (totalBytes > maxTotalSize) throw new Error('ZIP 总写入体积超出安全上限');
-            prepared.push({ name, nameBytes: new TextEncoder().encode(name), data, crc: crc32(data), ...dosDateTime(item.mtime || item.date) });
+            prepared.push({ name, nameBytes: encoder.encode(name), data, crc: crc32(data), ...dosDateTime(item.mtime || item.date) });
         }
-        let localTotal = 0;
+        const parts = [];
+        let offset = 0;
         let centralTotal = 0;
         for (const entry of prepared) {
-            localTotal += 30 + entry.nameBytes.length + entry.data.byteLength;
+            entry.localOffset = offset;
+            const header = new Uint8Array(30);
+            const view = new DataView(header.buffer);
+            view.setUint32(0, SIG_LOCAL, true);
+            view.setUint16(4, 20, true); // version needed
+            view.setUint16(6, utf8Flag, true);
+            view.setUint16(8, 0, true); // STORE
+            view.setUint16(10, entry.time, true);
+            view.setUint16(12, entry.date, true);
+            view.setUint32(14, entry.crc, true);
+            view.setUint32(18, entry.data.byteLength, true);
+            view.setUint32(22, entry.data.byteLength, true);
+            view.setUint16(26, entry.nameBytes.length, true);
+            view.setUint16(28, 0, true);
+            parts.push(header, entry.nameBytes, entry.data);
+            offset += 30 + entry.nameBytes.length + entry.data.byteLength;
             centralTotal += 46 + entry.nameBytes.length;
         }
-        const out = new Uint8Array(localTotal + centralTotal + 22);
-        const view = new DataView(out.buffer);
-        let offset = 0;
-        for (const entry of prepared) {
-            entry.localOffset = offset;
-            view.setUint32(offset, SIG_LOCAL, true);
-            view.setUint16(offset + 4, 20, true); // version needed
-            view.setUint16(offset + 6, utf8Flag, true);
-            view.setUint16(offset + 8, 0, true); // STORE
-            view.setUint16(offset + 10, entry.time, true);
-            view.setUint16(offset + 12, entry.date, true);
-            view.setUint32(offset + 14, entry.crc, true);
-            view.setUint32(offset + 18, entry.data.byteLength, true);
-            view.setUint32(offset + 22, entry.data.byteLength, true);
-            view.setUint16(offset + 26, entry.nameBytes.length, true);
-            view.setUint16(offset + 28, 0, true);
-            out.set(entry.nameBytes, offset + 30);
-            out.set(entry.data, offset + 30 + entry.nameBytes.length);
-            offset += 30 + entry.nameBytes.length + entry.data.byteLength;
-        }
         const centralStart = offset;
+        const centralBuf = new Uint8Array(centralTotal + 22);
+        const cView = new DataView(centralBuf.buffer);
+        let cOffset = 0;
         for (const entry of prepared) {
-            view.setUint32(offset, SIG_CENTRAL, true);
-            view.setUint16(offset + 4, 20, true); // version made by
-            view.setUint16(offset + 6, 20, true); // version needed
-            view.setUint16(offset + 8, utf8Flag, true);
-            view.setUint16(offset + 10, 0, true); // STORE
-            view.setUint16(offset + 12, entry.time, true);
-            view.setUint16(offset + 14, entry.date, true);
-            view.setUint32(offset + 16, entry.crc, true);
-            view.setUint32(offset + 20, entry.data.byteLength, true);
-            view.setUint32(offset + 24, entry.data.byteLength, true);
-            view.setUint16(offset + 28, entry.nameBytes.length, true);
-            // extra len (30), comment len (32), disk start (34), internal attr (36), external attr (38), local offset (42) all 0
-            view.setUint32(offset + 42, entry.localOffset, true);
-            out.set(entry.nameBytes, offset + 46);
-            offset += 46 + entry.nameBytes.length;
+            cView.setUint32(cOffset, SIG_CENTRAL, true);
+            cView.setUint16(cOffset + 4, 20, true); // version made by
+            cView.setUint16(cOffset + 6, 20, true); // version needed
+            cView.setUint16(cOffset + 8, utf8Flag, true);
+            cView.setUint16(cOffset + 10, 0, true); // STORE
+            cView.setUint16(cOffset + 12, entry.time, true);
+            cView.setUint16(cOffset + 14, entry.date, true);
+            cView.setUint32(cOffset + 16, entry.crc, true);
+            cView.setUint32(cOffset + 20, entry.data.byteLength, true);
+            cView.setUint32(cOffset + 24, entry.data.byteLength, true);
+            cView.setUint16(cOffset + 28, entry.nameBytes.length, true);
+            cView.setUint32(cOffset + 42, entry.localOffset, true);
+            centralBuf.set(entry.nameBytes, cOffset + 46);
+            cOffset += 46 + entry.nameBytes.length;
         }
-        view.setUint32(offset, SIG_EOCD, true);
-        view.setUint16(offset + 4, 0, true);
-        view.setUint16(offset + 6, 0, true);
-        view.setUint16(offset + 8, prepared.length, true);
-        view.setUint16(offset + 10, prepared.length, true);
-        view.setUint32(offset + 12, offset - centralStart, true);
-        view.setUint32(offset + 16, centralStart, true);
-        view.setUint16(offset + 20, 0, true);
+        cView.setUint32(cOffset, SIG_EOCD, true);
+        cView.setUint16(cOffset + 4, 0, true);
+        cView.setUint16(cOffset + 6, 0, true);
+        cView.setUint16(cOffset + 8, prepared.length, true);
+        cView.setUint16(cOffset + 10, prepared.length, true);
+        cView.setUint32(cOffset + 12, centralTotal, true);
+        cView.setUint32(cOffset + 16, centralStart, true);
+        cView.setUint16(cOffset + 20, 0, true);
+        parts.push(centralBuf);
+        return { parts, size: offset + centralBuf.byteLength };
+    };
+
+    const createZipBlob = async (entries, options = {}) => {
+        const { parts } = await buildZipParts(entries, options);
+        return new Blob(parts, { type: 'application/zip' });
+    };
+
+    const createZip = async (entries, options = {}) => {
+        const { parts, size } = await buildZipParts(entries, options);
+        const out = new Uint8Array(size);
+        let pos = 0;
+        for (const part of parts) {
+            out.set(part, pos);
+            pos += part.byteLength;
+        }
         return out;
     };
 
@@ -382,6 +398,7 @@
         crc32,
         assertSafePath,
         createZip,
+        createZipBlob,
         writeZip: createZip,
         readZip,
         parseZip: readZip
