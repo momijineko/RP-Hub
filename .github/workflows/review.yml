@@ -11,7 +11,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   verify:
-    name: ${{ github.event.pull_request.draft && 'draft-awaiting-review' || 'codex-review' }}
+    name: codex-review
     if: github.event.pull_request.draft == false && github.event.pull_request.number != 20
     runs-on: ubuntu-latest
     timeout-minutes: 20
