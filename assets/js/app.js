@@ -2772,9 +2772,15 @@ const app = createApp({
                             settings[key] = savedSettings[key];
                         }
                     });
-                    // Prefer the synchronous localStorage choice if a previous IndexedDB write was interrupted.
+                    // Prefer synchronous localStorage choices if a previous IndexedDB write was interrupted.
                     const persistedNotifyChannel = readStoredNotifyChannel();
                     if (persistedNotifyChannel) settings.updateNotifyChannel = persistedNotifyChannel;
+                    try {
+                        const persistedChannel = localStorage.getItem(UPDATE_CHANNEL_SELECTED_KEY);
+                        if (persistedChannel === 'stable' || persistedChannel === 'dev' || persistedChannel === 'off') {
+                            settings.updateChannel = persistedChannel;
+                        }
+                    } catch { /* Ignore storage errors. */ }
                     // Lossless migration of legacy imageGenKey/imageModel/imageStyle/customImageArtists/imageSize
                     // into the sta1n-nai slot + isolated rp_hub_image_provider_keys BEFORE legacy whitelist checks.
                     try {

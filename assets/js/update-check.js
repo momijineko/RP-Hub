@@ -394,7 +394,12 @@
                     // channel: drop it instead of asking native with outdated preferences.
                     await settingsQueue;
                     if (isEntryStale(entry)) return null;
-                    const result = await plugin.checkForUpdate({ force, triggerNotification: shouldTriggerNotification });
+                    // Re-read the notification mode after waiting on queued settings writes.
+                    const currentNotifyMode = resolveNotifyChannel();
+                    const resolvedTriggerNotification = typeof triggerNotification === 'boolean'
+                        ? triggerNotification
+                        : (!force && (currentNotifyMode === 'both' || currentNotifyMode === 'system'));
+                    const result = await plugin.checkForUpdate({ force, triggerNotification: resolvedTriggerNotification });
                     if (isEntryStale(entry)) return null;
                     if (!result || typeof result !== 'object') return result || null;
                     if (typeof result.currentVersion === 'string' && result.currentVersion) {
