@@ -1,6 +1,6 @@
 {
   "name": "rp-hub",
-  "version": "0.9.5",
+  "version": "0.9.6",
   "private": true,
   "upstreamVersion": "2.0.7"
 }
