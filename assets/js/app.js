@@ -638,6 +638,17 @@ const app = createApp({
         // --- App Update Settings ---
         const UPDATE_CHANNEL_SELECTED_KEY = window.RPHubUpdateCheck?.UPDATE_CHANNEL_SELECTED_KEY
             || 'rphub:update-channel-selected:momijineko';
+        const UPDATE_NOTIFY_CHANNEL_KEY = 'rphub:update-notify-channel:momijineko';
+        const readStoredNotifyChannel = () => {
+            try {
+                const value = localStorage.getItem(UPDATE_NOTIFY_CHANNEL_KEY);
+                return value === 'both' || value === 'in-app' || value === 'system' ? value : '';
+            } catch {
+                return '';
+            }
+        };
+        const storedNotifyChannel = readStoredNotifyChannel();
+        if (storedNotifyChannel) settings.updateNotifyChannel = storedNotifyChannel;
         const getNativeUpdaterPlugin = () => (window.RPHubUpdateCheck?.getNativeUpdater?.() || null);
         const isNativeApp = ref(Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.()));
         const updateAppInfo = ref(null);
@@ -800,6 +811,12 @@ const app = createApp({
             if (view === 'settings') refreshNotificationPermission();
         });
         watch(() => settings.updateNotifyChannel, notifyChannel => {
+            if (notifyChannel === 'both' || notifyChannel === 'in-app' || notifyChannel === 'system') {
+                try { localStorage.setItem(UPDATE_NOTIFY_CHANNEL_KEY, notifyChannel); } catch { /* Ignore storage errors. */ }
+            }
+            if (typeof saveData === 'function') {
+                saveData({ saveChat: false, saveCharacters: false, saveMemories: false }).catch(() => {});
+            }
             updateModalRef.value?.syncNativeSettings({ channel: settings.updateChannel, notifyChannel });
         });
         if (isNativeApp.value) {
