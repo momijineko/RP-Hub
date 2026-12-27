@@ -12,7 +12,7 @@ concurrency:
 jobs:
   verify:
     name: ${{ github.event.pull_request.draft && 'draft-awaiting-review' || 'codex-review' }}
-    if: false
+    if: github.event.pull_request.draft == false && github.event.pull_request.number != 20
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
