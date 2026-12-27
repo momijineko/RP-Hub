@@ -2292,10 +2292,6 @@
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12"></path></svg>
                                         本地导入
                                     </button>
-                                    <button type="button" @click="exportFullBackup" :disabled="backup.busy" class="settings-action gap-2 min-h-[2.875rem] disabled:opacity-60">
-                                        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 10v6m0 0l-3-3m3 3l3-3m-6 3V3h6m4 13v1a3 3 0 01-3 3H7a3 3 0 01-3-3v-1"></path></svg>
-                                        导出完整备份（ZIP）
-                                    </button>
                                     <button type="button" disabled title="暂不支持新建云备份" class="settings-action gap-2 min-h-[2.875rem]">
                                         <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18a5 5 0 01-1-9.9A7 7 0 0118 9a4.5 4.5 0 010 9M12 21V11m-4 4 4-4 4 4"></path></svg>
                                         新建云备份
@@ -3088,7 +3084,7 @@
                 </div>
                 <div class="mt-4 space-y-3 text-sm leading-relaxed text-gray-600">
                     <template v-if="backup.mode === 'export'">
-                        <p>将所有角色卡、会话、剧情分支、聊天和总结记忆保存为一个 JSON 文件。</p>
+                        <p>将所有角色卡、会话、剧情分支、聊天和总结记忆导出为备份文件，可按需选择轻量 JSON 或含本地图片的完整 ZIP。</p>
                         <p>包含个人资料、预设、世界书、正则、界面模板和偏好设置。接口地址和 API 密钥不随文件导出。</p>
                         <p>备份文件未加密，请妥善保管。</p>
                         <button type="button" @click="exportLocalBackup" :disabled="backup.busy" class="modal-primary-button w-full justify-center disabled:opacity-60">导出 JSON 文件（轻量，不含图片）</button>
