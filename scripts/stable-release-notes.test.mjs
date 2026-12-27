@@ -170,7 +170,7 @@ test('buildStablePopupUpdate produces user-friendly categorized popup distinct f
             {
                 tagName: 'momijineko-v0.9.1-dev',
                 name: 'RP-Hub 2.0.7 · 二开 0.9.1-dev · 开发版',
-                body: '## fix(mobile): 修复状态栏适配\n\n## 更新公告\n- 修复顶部状态栏遮挡。\n\n## 原因与改动\n- 技术细节不应出现在弹窗。\n\nMerged into develop by pull request #15.'
+                body: '## fix(mobile): 修复状态栏适配\n\n## 更新公告\n- 修复顶部状态栏遮挡，兼容 \\negative_prompt。\n\n## 原因与改动\n- 技术细节不应出现在弹窗。\n\nMerged into develop by pull request #15.'
             }
         ]
     });
@@ -178,7 +178,7 @@ test('buildStablePopupUpdate produces user-friendly categorized popup distinct f
     assert.match(js, /forkVersion: '0\.9\.2',/);
     assert.match(js, /RP-Hub 2\.0\.7 · 二开 0\.9\.2（正式版）/);
     assert.match(js, /自 \\`0\.9\.0\\` 正式版以来的主要更新：/);
-    assert.match(js, /#### 问题修复\n- \*\*修复状态栏适配\*\*\n  - 修复顶部状态栏遮挡。/);
+    assert.match(js, /#### 问题修复\n- \*\*修复状态栏适配\*\*\n  - 修复顶部状态栏遮挡，兼容 \\\\negative_prompt。/);
     assert.match(js, /#### 工程与优化\n- \*\*增加原生更新检查\*\*\n  - 安卓新增后台更新提醒。/);
     assert.match(js, /完整变更记录请前往 GitHub Release 查看。/);
     assert.doesNotMatch(js, /…|#15|#16|<details>|compare\/|技术细节不应出现在弹窗/);
@@ -193,7 +193,7 @@ test('stable aggregation round-trips dev releases produced by buildDevReleaseNot
             '## 变更说明',
             '- 回到前台时自动刷新 POST_NOTIFICATIONS 状态。',
             '## 更新公告',
-            '- 修复通知权限状态刷新问题。'
+            '- 修复通知权限状态刷新问题，支持 \\negative_prompt 等转义文本。'
         ].join('\n'),
         prNumber: '19',
         previousRelease: { tagName: 'momijineko-v0.9.2-dev' }
@@ -217,6 +217,7 @@ test('stable aggregation round-trips dev releases produced by buildDevReleaseNot
     assert.match(stableNotes, /### 问题修复\n- \*\*mobile\*\*：修复通知权限状态刷新（`0\.9\.3-dev` · #19）/);
     assert.match(stableNotes, /#### 0\.9\.3-dev（#19） — 修复通知权限状态刷新\n- 回到前台时自动刷新 POST_NOTIFICATIONS 状态。/);
     assert.doesNotMatch(stableNotes, /v0\.9\.3-dev · 开发版（/);
+    assert.doesNotMatch(stableNotes, /- \*\*完整对比\*\*：/);
 
     const popup = buildStablePopupUpdate({
         targetTag: 'momijineko-v0.9.3',

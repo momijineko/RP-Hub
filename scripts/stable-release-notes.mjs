@@ -106,7 +106,12 @@ const extractSectionBullets = (text, headingPattern) => {
     if (!slice) return [];
     return slice.split('\n')
         .map(line => line.trim())
-        .filter(line => line && !/^#{1,6}\s/.test(line) && !/^Merged into (?:develop|main) by pull request #/i.test(line))
+        .filter(line => (
+            line
+            && !/^#{1,6}\s/.test(line)
+            && !/^Merged into (?:develop|main) by pull request #/i.test(line)
+            && !/^\*\*完整对比\*\*[:：]/.test(line)
+        ))
         .map(line => line.replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim())
         .filter(Boolean);
 };
@@ -345,7 +350,10 @@ export const buildStablePopupUpdate = ({
     }).format(new Date());
     lines.push('', '完整变更记录请前往 GitHub Release 查看。', '', `#### 更新时间：${resolvedDate}`);
 
-    const safeContent = lines.join('\n').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+    const safeContent = lines.join('\n')
+        .replace(/\\/g, '\\\\')
+        .replace(/`/g, '\\`')
+        .replace(/\$\{/g, '\\${');
     return [
         '// Keep the bundled upstream notice before installing the fork release metadata.',
         'window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;',
@@ -353,7 +361,7 @@ export const buildStablePopupUpdate = ({
         'window.RPHubLatestUpdate = Object.freeze({',
         `    id: ${updateId},`,
         `    forkVersion: '${version}',`,
-        `    title: '${title.replace(/'/g, "\\'")}',`,
+        `    title: '${title.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}',`,
         '    content: `',
         safeContent,
         '    `',
