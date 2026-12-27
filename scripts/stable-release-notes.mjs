@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 
 const REPO_URL = 'https://github.com/momijineko/RP-Hub';
@@ -258,11 +259,87 @@ export const buildStableReleaseNotes = ({
     return `${parts.join('\n\n')}\n`;
 };
 
+export const buildStablePopupUpdate = ({
+    targetTag,
+    upstreamVersion = '',
+    updateId = 0,
+    dateText = '',
+    previousStable = null,
+    devReleases = []
+}) => {
+    const version = formatVersionLabel(targetTag).replace(/^v/, '');
+    const title = upstreamVersion
+        ? `RP-Hub ${upstreamVersion} · 二开 ${version}（正式版）`
+        : `二开 ${version}（正式版）`;
+
+    const grouped = new Map(SECTION_ORDER.map(item => [item.id, []]));
+    for (const release of devReleases) {
+        const rawTitle = extractDevTitle(release);
+        const meta = parseConventionalTitle(rawTitle, release.body);
+        const entries = extractAnnouncementEntries(release.body);
+        const items = entries.length > 0 ? entries : [meta.summary];
+        for (const item of items) {
+            const trimmed = String(item || '').trim();
+            if (trimmed) grouped.get(meta.section).push(`- ${trimmed}`);
+        }
+    }
+
+    const lines = [`### ${title}`];
+    if (previousStable?.tagName) {
+        lines.push('', `自 \`${formatVersionLabel(previousStable.tagName).replace(/^v/, '')}\` 正式版以来的主要更新：`);
+    } else if (devReleases.length > 0) {
+        lines.push('', '本次正式版主要更新：');
+    }
+
+    let hasAnySection = false;
+    for (const section of SECTION_ORDER) {
+        const items = grouped.get(section.id);
+        if (items.length > 0) {
+            hasAnySection = true;
+            lines.push('', `#### ${section.title}`, ...items);
+        }
+    }
+    if (!hasAnySection) {
+        lines.push('', '- 本次正式版已同步最新开发版改动。');
+    }
+
+    const resolvedDate = dateText || new Intl.DateTimeFormat('zh-CN', {
+        timeZone: 'Asia/Shanghai',
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit'
+    }).format(new Date());
+    lines.push('', `#### 更新时间：${resolvedDate}`);
+
+    const safeContent = lines.join('\n').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
+    return [
+        '// Keep the bundled upstream notice before installing the fork release metadata.',
+        'window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;',
+        '',
+        'window.RPHubLatestUpdate = Object.freeze({',
+        `    id: ${updateId},`,
+        `    forkVersion: '${version}',`,
+        `    title: '${title.replace(/'/g, "\\'")}',`,
+        '    content: `',
+        safeContent,
+        '    `',
+        '});',
+        ''
+    ].join('\n');
+};
+
 const readGhJson = args => JSON.parse(
     execFileSync('gh', args, { encoding: 'utf8', maxBuffer: 10 * 1024 * 1024 })
 );
 
+const readArgValue = name => {
+    const prefix = `--${name}=`;
+    const found = process.argv.find(arg => arg.startsWith(prefix));
+    return found ? found.slice(prefix.length) : '';
+};
+
 const main = () => {
+    const mode = readArgValue('mode') || 'release';
     const channel = process.env.CHANNEL || 'main';
     const targetTag = process.env.TAG || '';
     const prTitle = process.env.PR_TITLE || '';
@@ -274,6 +351,31 @@ const main = () => {
         '--limit', '100',
         '--json', 'tagName,name,isPrerelease,isDraft,publishedAt'
     ]);
+
+    if (mode === 'popup') {
+        const forkUpdatePath = readArgValue('output') || 'assets/js/fork-update.js';
+        const existing = readFileSync(forkUpdatePath, 'utf8');
+        const idMatch = /id:\s*(\d+)/.exec(existing);
+        const updateId = idMatch ? Number(idMatch[1]) : 10000;
+        const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+        const { previousStable, devReleases } = selectDevReleasesSinceLastStable(listed, targetTag);
+        const enriched = devReleases.map(release => {
+            const detail = readGhJson(['release', 'view', release.tagName, '--json', 'tagName,name,body']);
+            return {
+                tagName: detail.tagName || release.tagName,
+                name: detail.name || release.name,
+                body: detail.body || ''
+            };
+        });
+        writeFileSync(forkUpdatePath, buildStablePopupUpdate({
+            targetTag,
+            upstreamVersion: pkg.upstreamVersion || '',
+            updateId,
+            previousStable,
+            devReleases: enriched
+        }), 'utf8');
+        return;
+    }
 
     if (channel === 'develop') {
         const previousRelease = selectPreviousDevRelease(listed, targetTag);

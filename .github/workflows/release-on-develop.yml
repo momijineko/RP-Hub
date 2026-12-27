@@ -50,6 +50,12 @@ jobs:
             test "$(gh release view "${tag}-dev" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Summarize stable in-app update notice
+        if: env.CHANNEL == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node scripts/stable-release-notes.mjs --mode=popup --output=assets/js/fork-update.js
       - name: Build signed APK
         id: android
         uses: ./.github/actions/android-release
