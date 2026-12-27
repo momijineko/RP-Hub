@@ -411,7 +411,8 @@ const main = () => {
         const forkUpdatePath = readArgValue('output') || 'assets/js/fork-update.js';
         const existing = readFileSync(forkUpdatePath, 'utf8');
         const idMatch = /id:\s*(\d+)/.exec(existing);
-        const updateId = idMatch ? Number(idMatch[1]) : 10000;
+        // Bump past the matching dev release's announcement id so users who dismissed -dev still see the stable summary.
+        const updateId = idMatch ? Number(idMatch[1]) + 1 : 10001;
         const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
         const { previousStable, devReleases } = selectDevReleasesSinceLastStable(listed, targetTag);
         writeFileSync(forkUpdatePath, buildStablePopupUpdate({
