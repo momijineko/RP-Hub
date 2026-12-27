@@ -68,17 +68,18 @@ jobs:
         run: |
           notes_file=$(mktemp)
           upstream=$(node -p "require('./package.json').upstreamVersion")
-          {
-            printf '## %s\n\n' "$PR_TITLE"
-            if [[ -n "$PR_BODY" ]]; then
-              printf '%s\n\n' "$PR_BODY"
-            fi
-            printf 'Merged into %s by pull request #%s.\n' "$CHANNEL" "$PR_NUMBER"
-          } > "$notes_file"
           if [[ "$CHANNEL" == develop ]]; then
+            {
+              printf '## %s\n\n' "$PR_TITLE"
+              if [[ -n "$PR_BODY" ]]; then
+                printf '%s\n\n' "$PR_BODY"
+              fi
+              printf 'Merged into %s by pull request #%s.\n' "$CHANNEL" "$PR_NUMBER"
+            } > "$notes_file"
             flags=(--prerelease --latest=false)
             label=开发版
           else
+            node scripts/stable-release-notes.mjs > "$notes_file"
             flags=(--latest)
             label=正式版
           fi
