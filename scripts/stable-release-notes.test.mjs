@@ -177,9 +177,9 @@ test('buildStablePopupUpdate produces user-friendly categorized popup distinct f
     assert.match(js, /forkVersion: '0\.9\.2',/);
     assert.match(js, /RP-Hub 2\.0\.7 · 二开 0\.9\.2（正式版）/);
     assert.match(js, /自 \\`0\.9\.0\\` 正式版以来的主要更新：/);
-    assert.match(js, /#### 问题修复\n- 修复状态栏适配/);
-    assert.match(js, /#### 工程与优化\n- 增加原生更新检查/);
+    assert.match(js, /#### 问题修复\n- \*\*修复状态栏适配\*\*\n  - 修复顶部状态栏遮挡。/);
+    assert.match(js, /#### 工程与优化\n- \*\*增加原生更新检查\*\*\n  - 安卓新增后台更新提醒。/);
     assert.match(js, /完整变更记录请前往 GitHub Release 查看。/);
-    assert.doesNotMatch(js, /#15|#16|<details>|compare\/|技术细节不应出现在弹窗|安卓新增后台更新提醒/);
+    assert.doesNotMatch(js, /#15|#16|<details>|compare\/|技术细节不应出现在弹窗/);
     assert.match(js, /#### 更新时间：2026\/12\/27/);
 });
