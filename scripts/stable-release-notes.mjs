@@ -259,21 +259,6 @@ export const buildStableReleaseNotes = ({
     return `${parts.join('\n\n')}\n`;
 };
 
-const condensePopupBullet = (text, maxLen = 64) => {
-    const cleaned = String(text || '')
-        .replace(/`([^`]+)`/g, '$1')
-        .replace(/\s+/g, ' ')
-        .trim();
-    if (!cleaned) return '';
-    // Keep the first full Chinese sentence when it's already concise.
-    const sentenceEnd = cleaned.search(/[。；;]/);
-    let result = sentenceEnd > 0 && sentenceEnd <= maxLen ? cleaned.slice(0, sentenceEnd + 1) : cleaned;
-    if (result.length > maxLen) {
-        result = `${result.slice(0, maxLen).replace(/[，,、：:(\s]+$/, '')}…`;
-    }
-    return result;
-};
-
 export const buildStablePopupUpdate = ({
     targetTag,
     upstreamVersion = '',
@@ -295,9 +280,8 @@ export const buildStablePopupUpdate = ({
         if (!summary) continue;
 
         const subBullets = extractAnnouncementEntries(release.body)
-            .map(entry => condensePopupBullet(entry))
-            .filter(entry => entry && entry !== summary)
-            .slice(0, 2);
+            .map(entry => String(entry || '').trim())
+            .filter(entry => entry && entry !== summary);
 
         const block = [`- **${summary}**`, ...subBullets.map(item => `  - ${item}`)].join('\n');
         grouped.get(meta.section).push(block);
