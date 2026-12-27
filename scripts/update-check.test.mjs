@@ -4,9 +4,12 @@ import test from 'node:test';
 
 const require = createRequire(import.meta.url);
 const {
+    UPDATE_CHANNEL_SELECTED_KEY,
     buildReleaseUrl,
     compareVersions,
     getDefaultChannelForVersion,
+    getNativeUpdater,
+    isNativeUpdaterAvailable,
     isNewer,
     isSafeReleaseUrl,
     normalizeDismissedTag,
@@ -813,5 +816,81 @@ test('visibilitychange before the startup sync never starts a native check', asy
         check.stop();
         restore();
         delete globalThis.document;
+    }
+});
+
+test('getNativeUpdater lazily registers RPHubUpdater via Capacitor.registerPlugin when Plugins entry is absent', () => {
+    const prevWindow = globalThis.window;
+    let registerCalls = 0;
+    const proxy = { getAppInfo: async () => ({}) };
+    globalThis.window = {
+        Capacitor: {
+            isNativePlatform: () => true,
+            Plugins: {},
+            registerPlugin(name) {
+                assert.equal(name, 'RPHubUpdater');
+                registerCalls += 1;
+                return proxy;
+            }
+        }
+    };
+    try {
+        assert.equal(isNativeUpdaterAvailable(), true);
+        assert.equal(getNativeUpdater(), proxy);
+        assert.equal(getNativeUpdater(), proxy);
+        assert.equal(registerCalls, 1);
+    } finally {
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
+    }
+});
+
+test('useUpdateCheck prefers explicit stored channel value in UPDATE_CHANNEL_SELECTED_KEY', async () => {
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevFetch = globalThis.fetch;
+    const storage = new Map([[UPDATE_CHANNEL_SELECTED_KEY, 'off']]);
+    const localStorageMock = {
+        getItem: key => (storage.has(key) ? storage.get(key) : null),
+        setItem: (key, value) => storage.set(key, String(value)),
+        removeItem: key => storage.delete(key)
+    };
+    let fetchCalls = 0;
+    globalThis.localStorage = localStorageMock;
+    globalThis.window = {
+        RPHubLatestUpdate: { forkVersion: '0.9.1' },
+        localStorage: localStorageMock
+    };
+    globalThis.document = {
+        hidden: false,
+        querySelector: () => ({ content: 'github' }),
+        addEventListener: () => {},
+        removeEventListener: () => {}
+    };
+    globalThis.fetch = async () => {
+        fetchCalls += 1;
+        throw new Error('fetch should not run when stored channel is off');
+    };
+    const states = [];
+    const check = useUpdateCheck(() => {}, {
+        getChannel: () => 'stable',
+        onStateChange: state => states.push(state)
+    });
+    try {
+        check();
+        await delay(10);
+        assert.equal(fetchCalls, 0);
+        assert.equal(states.at(-1)?.status, 'disabled');
+    } finally {
+        check.stop();
+        if (prevWindow === undefined) delete globalThis.window;
+        else globalThis.window = prevWindow;
+        if (prevDocument === undefined) delete globalThis.document;
+        else globalThis.document = prevDocument;
+        if (prevLocalStorage === undefined) delete globalThis.localStorage;
+        else globalThis.localStorage = prevLocalStorage;
+        if (prevFetch === undefined) delete globalThis.fetch;
+        else globalThis.fetch = prevFetch;
     }
 });

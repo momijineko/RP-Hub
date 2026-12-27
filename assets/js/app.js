@@ -733,7 +733,10 @@ const app = createApp({
             if (!updateChannelOptions.some(option => option.value === value)) return;
             settings.updateChannel = value;
             updateCheckState.value = null;
-            try { localStorage.setItem(UPDATE_CHANNEL_SELECTED_KEY, '1'); } catch { /* Ignore storage errors. */ }
+            try { localStorage.setItem(UPDATE_CHANNEL_SELECTED_KEY, value); } catch { /* Ignore storage errors. */ }
+            if (typeof saveData === 'function') {
+                saveData({ saveChat: false, saveCharacters: false, saveMemories: false }).catch(() => {});
+            }
             updateModalRef.value?.invalidateChannel?.(value);
             updateModalRef.value?.syncNativeSettings({
                 channel: value, notifyChannel: settings.updateNotifyChannel

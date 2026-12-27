@@ -151,16 +151,31 @@
         return best;
     };
 
-    const isNativeUpdaterAvailable = () => {
+    let cachedRegisteredPlugin = null;
+    let cachedCapacitorRef = null;
+
+    const resolveNativeUpdater = () => {
         try {
             const w = typeof window !== 'undefined' ? window : undefined;
-            return Boolean(w && w.Capacitor?.isNativePlatform?.() && w.Capacitor?.Plugins?.RPHubUpdater);
+            const cap = w?.Capacitor;
+            if (!cap?.isNativePlatform?.()) return null;
+            if (cap.Plugins?.RPHubUpdater) return cap.Plugins.RPHubUpdater;
+            if (typeof cap.registerPlugin === 'function') {
+                if (cachedCapacitorRef !== cap || !cachedRegisteredPlugin) {
+                    cachedCapacitorRef = cap;
+                    cachedRegisteredPlugin = cap.registerPlugin('RPHubUpdater') || null;
+                }
+                return cachedRegisteredPlugin;
+            }
+            return null;
         } catch {
-            return false;
+            return null;
         }
     };
 
-    const getNativeUpdater = () => (isNativeUpdaterAvailable() ? window.Capacitor.Plugins.RPHubUpdater : null);
+    const isNativeUpdaterAvailable = () => Boolean(resolveNativeUpdater());
+
+    const getNativeUpdater = () => resolveNativeUpdater();
 
     const useUpdateCheck = (notify, options = {}) => {
         const opts = options && typeof options === 'object' ? options : {};
@@ -200,6 +215,15 @@
             return getNativeUpdater() ? 'both' : 'in-app';
         };
 
+        const readStoredChannel = () => {
+            try {
+                const value = getStorage()?.getItem(UPDATE_CHANNEL_SELECTED_KEY) || '';
+                return VALID_CHANNELS.has(value) ? value : '';
+            } catch {
+                return '';
+            }
+        };
+
         const readChannelSelection = () => {
             try {
                 return Boolean(getStorage()?.getItem(UPDATE_CHANNEL_SELECTED_KEY));
@@ -227,7 +251,10 @@
 
         const resolveInitialChannel = () => {
             const candidate = typeof opts.getChannel === 'function' ? opts.getChannel() : undefined;
+            const storedChannel = readStoredChannel();
             const version = appInfo?.versionName || currentVersion;
+            // Prefer an explicitly stored channel value (survives reloads before IndexedDB catches up).
+            if (storedChannel) return storedChannel;
             // Only infer the default while the user has never picked a channel explicitly.
             if (!readChannelSelection() && version) return getDefaultChannelForVersion(version);
             if (VALID_CHANNELS.has(candidate)) return candidate;
@@ -400,11 +427,11 @@
             return entry.promise;
         };
 
-        const runWebCheck = async ({ force = false } = {}) => {
+        const runWebCheck = async ({ force = false, channel: explicitChannel } = {}) => {
             if (disposed) return null;
             const doc = getDocument();
             if (doc?.querySelector('meta[name="rphub-update-check"]')?.content !== 'github') return null;
-            const channel = resolveCheckChannel();
+            const channel = VALID_CHANNELS.has(explicitChannel) ? explicitChannel : resolveCheckChannel();
             const checkedAt = Date.now();
             if (channel === 'off') {
                 return reportState({ status: 'disabled', currentVersion, checkedAt });
@@ -619,7 +646,7 @@
                 } catch { /* A UI listener must not block startup. */ }
                 initializationPromise = Promise.resolve();
                 startupReady = true;
-                runWebCheck({ force: false }).catch(() => {});
+                runWebCheck({ force: false, channel }).catch(() => {});
             }
             return start;
         };
