@@ -16,7 +16,9 @@ android {
 }
 
 dependencies {
+    def appCompatVersion = rootProject.ext.has('androidxAppCompatVersion') ? rootProject.ext.androidxAppCompatVersion : '1.7.0'
     implementation project(':capacitor-android')
+    implementation "androidx.appcompat:appcompat:${appCompatVersion}"
     implementation "androidx.core:core:1.15.0"
     implementation "androidx.work:work-runtime:2.10.1"
 }
