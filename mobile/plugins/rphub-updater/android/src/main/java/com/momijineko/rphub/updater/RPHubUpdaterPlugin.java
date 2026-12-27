@@ -143,11 +143,14 @@ public class RPHubUpdaterPlugin extends Plugin {
 
     @PermissionCallback
     private void notificationPermissionCallback(PluginCall call) {
-        // Resolve the state before recording the request. The first dialog can be swiped away
-        // without a decision, which some ROMs report as rationale == false; marking the attempt
-        // first would turn that dismissal into a permanent "denied" and hide the retry button.
+        // Resolve the state before recording the request. Only mark the permission as asked once
+        // the system confirms a real denial (rationale == true); if the first dialog is simply
+        // dismissed with rationale == false on some ROMs, later refreshes must remain "prompt".
         String state = getNotificationPermissionState();
-        if (!"granted".equals(state) && !"not_required".equals(state)) {
+        boolean rationale = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && getActivity() != null
+            && getActivity().shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS);
+        if (!"granted".equals(state) && !"not_required".equals(state) && rationale) {
             UpdatePreferences.markNotificationPermissionAsked(getContext());
         }
         JSObject result = new JSObject();
