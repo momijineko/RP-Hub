@@ -315,7 +315,8 @@ export const buildStablePopupUpdate = ({
         const summary = meta.summary.trim();
         if (!summary) continue;
 
-        const subBullets = extractAnnouncementEntries(release.body)
+        const announcementEntries = extractAnnouncementEntries(release.body);
+        const subBullets = (announcementEntries.length > 0 ? announcementEntries : extractReleaseBullets(release.body))
             .map(entry => String(entry || '').trim())
             .filter(entry => entry && entry !== summary);
 
@@ -380,6 +381,22 @@ const readArgValue = name => {
     return found ? found.slice(prefix.length) : '';
 };
 
+const listAllReleases = () => {
+    const repo = process.env.GITHUB_REPOSITORY || 'momijineko/RP-Hub';
+    const pages = readGhJson([
+        'api', '--paginate', '--slurp',
+        `repos/${repo}/releases?per_page=100`
+    ]);
+    return (Array.isArray(pages) ? pages.flat() : []).map(item => ({
+        tagName: item.tag_name || '',
+        name: item.name || '',
+        body: item.body || '',
+        isPrerelease: Boolean(item.prerelease),
+        isDraft: Boolean(item.draft),
+        publishedAt: item.published_at || ''
+    }));
+};
+
 const main = () => {
     const mode = readArgValue('mode') || 'release';
     const channel = process.env.CHANNEL || 'main';
@@ -388,11 +405,7 @@ const main = () => {
     const prBody = process.env.PR_BODY || '';
     const prNumber = process.env.PR_NUMBER || '';
 
-    const listed = readGhJson([
-        'release', 'list',
-        '--limit', '100',
-        '--json', 'tagName,name,isPrerelease,isDraft,publishedAt'
-    ]);
+    const listed = listAllReleases();
 
     if (mode === 'popup') {
         const forkUpdatePath = readArgValue('output') || 'assets/js/fork-update.js';
@@ -401,20 +414,12 @@ const main = () => {
         const updateId = idMatch ? Number(idMatch[1]) : 10000;
         const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
         const { previousStable, devReleases } = selectDevReleasesSinceLastStable(listed, targetTag);
-        const enriched = devReleases.map(release => {
-            const detail = readGhJson(['release', 'view', release.tagName, '--json', 'tagName,name,body']);
-            return {
-                tagName: detail.tagName || release.tagName,
-                name: detail.name || release.name,
-                body: detail.body || ''
-            };
-        });
         writeFileSync(forkUpdatePath, buildStablePopupUpdate({
             targetTag,
             upstreamVersion: pkg.upstreamVersion || '',
             updateId,
             previousStable,
-            devReleases: enriched
+            devReleases
         }), 'utf8');
         return;
     }
@@ -432,22 +437,13 @@ const main = () => {
     }
 
     const { previousStable, devReleases } = selectDevReleasesSinceLastStable(listed, targetTag);
-    const enriched = devReleases.map(release => {
-        const detail = readGhJson(['release', 'view', release.tagName, '--json', 'tagName,name,body']);
-        return {
-            tagName: detail.tagName || release.tagName,
-            name: detail.name || release.name,
-            body: detail.body || ''
-        };
-    });
-
     process.stdout.write(buildStableReleaseNotes({
         targetTag,
         prTitle,
         prBody,
         prNumber,
         previousStable,
-        devReleases: enriched
+        devReleases
     }));
 };
 

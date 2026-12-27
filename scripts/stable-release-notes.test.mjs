@@ -227,6 +227,6 @@ test('stable aggregation round-trips dev releases produced by buildDevReleaseNot
         previousStable: { tagName: 'momijineko-v0.9.0' },
         devReleases: [devRelease]
     });
-    assert.match(popup, /#### 问题修复\n- \*\*修复通知权限状态刷新\*\*/);
+    assert.match(popup, /#### 问题修复\n- \*\*修复通知权限状态刷新\*\*\n  - 回到前台时自动刷新 POST_NOTIFICATIONS 状态。/);
     assert.doesNotMatch(popup, /v0\.9\.3-dev · 开发版/);
 });
