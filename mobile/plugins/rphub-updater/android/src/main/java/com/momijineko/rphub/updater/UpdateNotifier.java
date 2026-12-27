@@ -54,7 +54,7 @@ final class UpdateNotifier {
     }
 
     static void maybeNotify(Context context, JSObject result) {
-        if (result == null || !"update_available".equals(result.optString("status", null))) return;
+        if (result == null) return;
         Context appContext = context.getApplicationContext();
         synchronized (NOTIFY_LOCK) {
             try {
@@ -87,6 +87,8 @@ final class UpdateNotifier {
         // Trust the tag, not the strings the caller forwards: the tag is what we persist.
         ReleaseChecker.ParsedTag parsed = ReleaseChecker.parseTag(result.optString("latestTag", null));
         if (parsed == null || currentRank < 0 || parsed.rank <= currentRank) return;
+        // Re-check channel eligibility under the lock in case the user switched dev -> stable mid-flight.
+        if ("stable".equals(channel) && (parsed.isDev || result.optBoolean("isPrerelease", false))) return;
 
         String tag = parsed.tag;
         if (tag.equals(UpdatePreferences.getDismissedTag(appContext))) return;
