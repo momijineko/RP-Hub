@@ -50,6 +50,12 @@ jobs:
             test "$(gh release view "${tag}-dev" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Summarize stable in-app update notice
+        if: env.CHANNEL == 'main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.version.outputs.tag }}
+        run: node scripts/stable-release-notes.mjs --mode=popup --output=assets/js/fork-update.js
       - name: Build signed APK
         id: android
         uses: ./.github/actions/android-release
@@ -68,13 +74,7 @@ jobs:
         run: |
           notes_file=$(mktemp)
           upstream=$(node -p "require('./package.json').upstreamVersion")
-          {
-            printf '## %s\n\n' "$PR_TITLE"
-            if [[ -n "$PR_BODY" ]]; then
-              printf '%s\n\n' "$PR_BODY"
-            fi
-            printf 'Merged into %s by pull request #%s.\n' "$CHANNEL" "$PR_NUMBER"
-          } > "$notes_file"
+          node scripts/stable-release-notes.mjs > "$notes_file"
           if [[ "$CHANNEL" == develop ]]; then
             flags=(--prerelease --latest=false)
             label=开发版
