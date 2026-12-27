@@ -670,10 +670,13 @@
                                 :aria-expanded="String(!isTavernPanelCollapsed)"
                                 aria-controls="tavern-helper-panel"
                                 @click.stop="isTavernPanelCollapsed = !isTavernPanelCollapsed">
-                                <span>{{ isTavernPanelCollapsed ? '展开面板' : '收起面板' }}</span>
-                                <svg class="tavern-panel-toggle__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
-                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
-                                </svg>
+                                <span class="tavern-panel-toggle__label">自定义面板</span>
+                                <span class="tavern-panel-toggle__action">
+                                    <span>{{ isTavernPanelCollapsed ? '展开' : '收起' }}</span>
+                                    <svg class="tavern-panel-toggle__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                    </svg>
+                                </span>
                             </button>
                             <div id="tavern-helper-panel" ref="tavernMount" class="tavern-mount" @click.stop></div>
                         </div>
