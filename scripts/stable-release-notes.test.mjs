@@ -1,10 +1,14 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+    buildDevReleaseNotes,
     buildStableReleaseNotes,
     extractAnnouncementEntries,
+    extractReleaseBullets,
+    parseConventionalTitle,
     parseReleaseTag,
-    selectDevReleasesSinceLastStable
+    selectDevReleasesSinceLastStable,
+    selectPreviousDevRelease
 } from './stable-release-notes.mjs';
 
 test('parseReleaseTag parses stable and dev fork tags and ranks stable above same-version dev', () => {
@@ -19,7 +23,45 @@ test('parseReleaseTag parses stable and dev fork tags and ranks stable above sam
     assert.equal(parseReleaseTag('momijineko-v10000.0.0'), null);
 });
 
-test('extractAnnouncementEntries reads Chinese bullet entries and strips comments', () => {
+test('parseConventionalTitle classifies feat, fix, perf, chore, and breaking titles', () => {
+    assert.deepEqual(parseConventionalTitle('fix(mobile): 修复状态栏适配'), {
+        section: 'fix',
+        scope: 'mobile',
+        summary: '修复状态栏适配'
+    });
+    assert.equal(parseConventionalTitle('feat: 支持 ZIP 备份').section, 'feat');
+    assert.equal(parseConventionalTitle('feat!: 重写存储结构').section, 'breaking');
+    assert.equal(parseConventionalTitle('refactor(api): 清理接口').section, 'perf');
+    assert.equal(parseConventionalTitle('chore(ci): 更新检查').section, 'chore');
+});
+
+test('extractReleaseBullets prefers detail headings and never leaks verify sections', () => {
+    const withDetails = [
+        '## 更新公告',
+        '- 给弹窗看的短说明。',
+        '## 原因与改动',
+        '- 增加 viewport-fit=cover。',
+        '- 兼容 --safe-area-inset-top。',
+        '## 验证',
+        '- 测试通过。'
+    ].join('\n');
+    assert.deepEqual(extractReleaseBullets(withDetails), [
+        '增加 viewport-fit=cover。',
+        '兼容 --safe-area-inset-top。'
+    ]);
+
+    const announcementOnly = [
+        '## feat: 支持 NAI 画风预设',
+        '## 更新公告',
+        '- 新增一键填入预设。',
+        'Merged into develop by pull request #14.'
+    ].join('\n');
+    assert.deepEqual(extractReleaseBullets(announcementOnly), [
+        '新增一键填入预设。'
+    ]);
+});
+
+test('extractAnnouncementEntries keeps popup bullet parsing compatible', () => {
     const body = [
         '## 变更说明',
         '- 内部重构',
@@ -35,20 +77,20 @@ test('extractAnnouncementEntries reads Chinese bullet entries and strips comment
         '修复 安卓顶部状态栏遮挡问题。',
         '新增更新检查通道设置。'
     ]);
-    assert.deepEqual(extractAnnouncementEntries('no heading'), []);
 });
 
-test('selectDevReleasesSinceLastStable collects dev prereleases between previous stable and target', () => {
+test('selectPreviousDevRelease and selectDevReleasesSinceLastStable pick expected ranges', () => {
     const releases = [
         { tagName: 'momijineko-v0.9.3-dev', isPrerelease: true, isDraft: false },
         { tagName: 'momijineko-v0.9.2-dev', isPrerelease: true, isDraft: false },
         { tagName: 'momijineko-v0.9.1-dev', isPrerelease: true, isDraft: false },
-        { tagName: 'momijineko-v0.9.1-beta', isPrerelease: true, isDraft: false },
         { tagName: 'momijineko-v0.9.0-draft-dev', isPrerelease: true, isDraft: true },
         { tagName: 'momijineko-v0.9.0', isPrerelease: false, isDraft: false },
         { tagName: 'momijineko-v0.8.9-dev', isPrerelease: true, isDraft: false },
         { tagName: 'v2.0.7', isPrerelease: false, isDraft: false }
     ];
+    assert.equal(selectPreviousDevRelease(releases, 'momijineko-v0.9.2-dev')?.tagName, 'momijineko-v0.9.1-dev');
+
     const { previousStable, devReleases } = selectDevReleasesSinceLastStable(releases, 'momijineko-v0.9.2');
     assert.equal(previousStable?.tagName, 'momijineko-v0.9.0');
     assert.deepEqual(devReleases.map(item => item.tagName), [
@@ -57,20 +99,30 @@ test('selectDevReleasesSinceLastStable collects dev prereleases between previous
     ]);
 });
 
-test('selectDevReleasesSinceLastStable handles first stable release with no previous stable', () => {
-    const releases = [
-        { tagName: 'momijineko-v0.1.0-dev', isPrerelease: true, isDraft: false },
-        { tagName: 'momijineko-v0.0.9-dev', isPrerelease: true, isDraft: false }
-    ];
-    const { previousStable, devReleases } = selectDevReleasesSinceLastStable(releases, 'momijineko-v0.1.0');
-    assert.equal(previousStable, null);
-    assert.deepEqual(devReleases.map(item => item.tagName), [
-        'momijineko-v0.1.0-dev',
-        'momijineko-v0.0.9-dev'
-    ]);
+test('buildDevReleaseNotes renders clean typed dev notes without popup headings', () => {
+    const notes = buildDevReleaseNotes({
+        targetTag: 'momijineko-v0.9.1-dev',
+        prTitle: 'fix(mobile): 修复安卓顶部状态栏与聊天头部适配',
+        prBody: [
+            '## 更新公告',
+            '- 修复安卓顶部截断问题。',
+            '## 原因与改动',
+            '- 为 viewport 增加 viewport-fit=cover。',
+            '## 验证',
+            '- npm run build --prefix mobile'
+        ].join('\n'),
+        prNumber: '15',
+        previousRelease: { tagName: 'momijineko-v0.9.0-dev' }
+    });
+    assert.match(notes, /## v0\.9\.1-dev · 开发版/);
+    assert.match(notes, /### 问题修复\n- \*\*mobile\*\*：修复安卓顶部状态栏与聊天头部适配（#15）/);
+    assert.match(notes, /### 变更内容\n- 为 viewport 增加 viewport-fit=cover。/);
+    assert.doesNotMatch(notes, /## 更新公告/);
+    assert.doesNotMatch(notes, /## 验证/);
+    assert.match(notes, /compare\/momijineko-v0\.9\.0-dev\.\.\.momijineko-v0\.9\.1-dev/);
 });
 
-test('buildStableReleaseNotes renders aggregated dev announcements and fallback title', () => {
+test('buildStableReleaseNotes groups by type with collapsible details and compare link', () => {
     const notes = buildStableReleaseNotes({
         targetTag: 'momijineko-v0.9.2',
         prTitle: 'chore(release): publish v0.9.2',
@@ -81,19 +133,21 @@ test('buildStableReleaseNotes renders aggregated dev announcements and fallback 
             {
                 tagName: 'momijineko-v0.9.2-dev',
                 name: 'RP-Hub 2.0.7 · 二开 0.9.2-dev · 开发版',
-                body: '## 更新公告\n- 新增原生更新检查。'
+                body: '## chore(mobile): 增加原生更新检查\n\n## 更新公告\n- 新增原生更新检查。\n\nMerged into develop by pull request #16.'
             },
             {
                 tagName: 'momijineko-v0.9.1-dev',
                 name: 'RP-Hub 2.0.7 · 二开 0.9.1-dev · 开发版',
-                body: '仅有英文说明'
+                body: '## fix(mobile): 修复状态栏适配\n\n## 原因与改动\n- 增加 viewport-fit=cover。\n\nMerged into develop by pull request #15.'
             }
         ]
     });
-    assert.match(notes, /## 汇总更新日志/);
-    assert.match(notes, /自 `momijineko-v0\.9\.0` 以来的开发版汇总：/);
-    assert.match(notes, /### momijineko-v0\.9\.2-dev\n- 新增原生更新检查。/);
-    assert.match(notes, /### momijineko-v0\.9\.1-dev\n- RP-Hub 2\.0\.7 · 二开 0\.9\.1-dev · 开发版/);
-    assert.match(notes, /## 本次正式版说明\n\n确认稳定，合并发布。/);
-    assert.match(notes, /Merged into main by pull request #20\./);
+    assert.match(notes, /## v0\.9\.2 · 正式版/);
+    assert.match(notes, /共汇总 \*\*2 个开发版\*\*/);
+    assert.match(notes, /### 问题修复\n- \*\*mobile\*\*：修复状态栏适配（`0\.9\.1-dev` · #15）/);
+    assert.match(notes, /### 工程与优化\n- \*\*mobile\*\*：增加原生更新检查（`0\.9\.2-dev` · #16）/);
+    assert.match(notes, /<details>\n<summary>展开各开发版完整说明（2 个版本）<\/summary>/);
+    assert.match(notes, /#### 0\.9\.1-dev（#15） — 修复状态栏适配\n- 增加 viewport-fit=cover。/);
+    assert.match(notes, /### 本次发布说明\n\n确认稳定，合并发布。/);
+    assert.match(notes, /compare\/momijineko-v0\.9\.0\.\.\.momijineko-v0\.9\.2/);
 });

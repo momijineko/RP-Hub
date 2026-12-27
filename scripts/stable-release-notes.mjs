@@ -1,8 +1,17 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-const TAG_PREFIX = 'momijineko-v';
+const REPO_URL = 'https://github.com/momijineko/RP-Hub';
 const TAG_PATTERN = /^momijineko-v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-dev)?$/;
+const CONVENTIONAL_TITLE = /^([a-z]+)(?:\(([^)]+)\))?(!)?:\s*(.+)$/i;
+
+const SECTION_ORDER = [
+    { id: 'breaking', title: '破坏性变更' },
+    { id: 'feat', title: '新增功能' },
+    { id: 'fix', title: '问题修复' },
+    { id: 'perf', title: '性能优化与重构' },
+    { id: 'chore', title: '工程与优化' }
+];
 
 export const parseReleaseTag = tag => {
     if (typeof tag !== 'string') return null;
@@ -18,6 +27,71 @@ export const parseReleaseTag = tag => {
     return { tag: tag.trim(), major, minor, patch, isDev, rank };
 };
 
+export const parseConventionalTitle = (rawTitle = '', body = '') => {
+    const title = String(rawTitle || '').trim().replace(/^##\s+/, '');
+    const match = CONVENTIONAL_TITLE.exec(title);
+    const hasBreakingBody = /(?:^|\n)BREAKING CHANGE(?::|\s)/i.test(String(body || ''));
+    if (!match) {
+        return {
+            section: hasBreakingBody ? 'breaking' : 'chore',
+            scope: '',
+            summary: title || '版本更新'
+        };
+    }
+    const type = match[1].toLowerCase();
+    const scope = (match[2] || '').trim();
+    const isBreaking = Boolean(match[3]) || hasBreakingBody;
+    const summary = match[4].trim();
+    let section = 'chore';
+    if (isBreaking) section = 'breaking';
+    else if (type === 'feat') section = 'feat';
+    else if (type === 'fix') section = 'fix';
+    else if (type === 'perf' || type === 'refactor') section = 'perf';
+    return { section, scope, summary };
+};
+
+export const extractPrNumber = (body = '', fallback = '') => {
+    if (fallback) return String(fallback).replace(/^#/, '').trim();
+    const match = /Merged into (?:develop|main) by pull request #(\d+)\.?/i.exec(String(body || ''));
+    return match ? match[1] : '';
+};
+
+const extractSectionBullets = (text, headingPattern) => {
+    const match = headingPattern.exec(text);
+    if (!match) return [];
+    const slice = text.slice(match.index + match[0].length).split(/^#{1,2}[ \t]+/m, 1)[0].trim();
+    if (!slice) return [];
+    return slice.split('\n')
+        .map(line => line.trim())
+        .filter(line => line && !/^#{1,6}\s/.test(line) && !/^Merged into (?:develop|main) by pull request #/i.test(line))
+        .map(line => line.replace(/^(?:[-*+]|\d+[.)])\s+/, '').trim())
+        .filter(Boolean);
+};
+
+export const extractReleaseBullets = body => {
+    if (typeof body !== 'string') return [];
+    const cleaned = body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n?/g, '\n');
+
+    // Prefer dedicated changelog/detail headings when present (never leak ## 验证).
+    const detail = extractSectionBullets(cleaned, /^##[ \t]+(?:变更说明|变更内容|原因与改动|改动内容)[ \t]*$/m);
+    if (detail.length > 0) return detail;
+
+    // Many historical PRs only wrote ## 更新公告; lift its bullets without the popup heading.
+    const announcement = extractSectionBullets(cleaned, /^##[ \t]+更新公告[ \t]*$/m);
+    if (announcement.length > 0) return announcement;
+
+    // Fallback: collect non-heading bullets outside ## 验证 / ## 测试 / footer.
+    const withoutVerify = cleaned
+        .replace(/^##[ \t]+(?:验证|测试)[ \t]*$[\s\S]*?(?=^##[ \t]+|\s*$)/gm, '')
+        .replace(/^Merged into (?:develop|main) by pull request #\d+\.?$/gim, '')
+        .replace(/^##[ \t]+.*$/gm, '');
+    return withoutVerify.split('\n')
+        .map(line => line.trim())
+        .filter(line => /^[-*+]\s+/.test(line))
+        .map(line => line.replace(/^[-*+]\s+/, '').trim())
+        .filter(Boolean);
+};
+
 export const extractAnnouncementEntries = body => {
     if (typeof body !== 'string') return [];
     const cleaned = body.replace(/<!--[\s\S]*?-->/g, '').replace(/\r\n?/g, '\n');
@@ -29,6 +103,17 @@ export const extractAnnouncementEntries = body => {
         .map(line => line.trim())
         .filter(line => line && !/^#{1,6}\s/.test(line) && /\p{Script=Han}/u.test(line))
         .map(line => line.replace(/^(?:[-*+]|\d+[.)])\s+/, '').replace(/\*\*(.+?)\*\*/g, '$1'));
+};
+
+export const selectPreviousDevRelease = (releases, targetTag) => {
+    const target = parseReleaseTag(targetTag);
+    if (!target || !target.isDev) return null;
+    const items = Array.isArray(releases) ? releases : [];
+    const previous = items
+        .map(release => ({ release, parsed: parseReleaseTag(release?.tagName) }))
+        .filter(item => item.parsed && !item.release.isDraft && item.parsed.rank < target.rank)
+        .sort((a, b) => b.parsed.rank - a.parsed.rank)[0];
+    return previous ? previous.release : null;
 };
 
 export const selectDevReleasesSinceLastStable = (releases, targetTag) => {
@@ -57,6 +142,47 @@ export const selectDevReleasesSinceLastStable = (releases, targetTag) => {
     };
 };
 
+const formatVersionLabel = tag => tag.replace(/^momijineko-/, '');
+
+const extractDevTitle = release => {
+    const body = String(release?.body || '').replace(/\r\n?/g, '\n');
+    const headingMatch = /^##[ \t]+(.+)$/m.exec(body);
+    if (headingMatch && !/^(?:变更说明|更新公告|验证|原因与改动)$/.test(headingMatch[1].trim())) {
+        return headingMatch[1].trim();
+    }
+    return String(release?.name || release?.tagName || '').trim();
+};
+
+export const buildDevReleaseNotes = ({
+    targetTag,
+    prTitle = '',
+    prBody = '',
+    prNumber = '',
+    previousRelease = null
+}) => {
+    const versionLabel = formatVersionLabel(targetTag);
+    const meta = parseConventionalTitle(prTitle, prBody);
+    const sectionTitle = SECTION_ORDER.find(item => item.id === meta.section)?.title || '工程与优化';
+    const bullets = extractReleaseBullets(prBody);
+    const prSuffix = prNumber ? `（#${prNumber}）` : '';
+    const scopePrefix = meta.scope ? `**${meta.scope}**：` : '';
+
+    const parts = [
+        `## ${versionLabel} · 开发版`,
+        `### ${sectionTitle}\n- ${scopePrefix}${meta.summary}${prSuffix}`
+    ];
+
+    if (bullets.length > 0) {
+        parts.push(['### 变更内容', ...bullets.map(line => `- ${line}`)].join('\n'));
+    }
+
+    if (previousRelease?.tagName) {
+        parts.push(`**完整对比**：${REPO_URL}/compare/${previousRelease.tagName}...${targetTag}`);
+    }
+
+    return `${parts.join('\n\n')}\n`;
+};
+
 export const buildStableReleaseNotes = ({
     targetTag,
     prTitle = '',
@@ -65,39 +191,68 @@ export const buildStableReleaseNotes = ({
     previousStable = null,
     devReleases = []
 }) => {
-    const parts = [];
-    if (prTitle.trim()) {
-        parts.push(`## ${prTitle.trim()}`);
-    }
+    const versionLabel = formatVersionLabel(targetTag);
+    const parts = [`## ${versionLabel} · 正式版`];
 
     if (devReleases.length > 0) {
-        const rangeLabel = previousStable?.tagName
-            ? `自 \`${previousStable.tagName}\` 以来的开发版汇总：`
-            : '历史开发版汇总：';
-        const lines = ['## 汇总更新日志', '', rangeLabel];
+        const rangeLead = previousStable?.tagName
+            ? `自 \`${previousStable.tagName}\` 以来，共汇总 **${devReleases.length} 个开发版**：`
+            : `共汇总 **${devReleases.length} 个开发版**：`;
+        parts.push(rangeLead);
+
+        const grouped = new Map(SECTION_ORDER.map(item => [item.id, []]));
+        const details = [];
+
         for (const release of devReleases) {
-            const label = release.tagName;
-            const entries = extractAnnouncementEntries(release.body);
-            lines.push('', `### ${label}`);
-            if (entries.length > 0) {
-                for (const entry of entries) {
-                    lines.push(`- ${entry}`);
+            const devLabel = formatVersionLabel(release.tagName).replace(/^v/, '');
+            const rawTitle = extractDevTitle(release);
+            const meta = parseConventionalTitle(rawTitle, release.body);
+            const num = extractPrNumber(release.body);
+            const scopePrefix = meta.scope ? `**${meta.scope}**：` : '';
+            const ref = num ? `\`${devLabel}\` · #${num}` : `\`${devLabel}\``;
+            grouped.get(meta.section).push(`- ${scopePrefix}${meta.summary}（${ref}）`);
+
+            const bullets = extractReleaseBullets(release.body);
+            const detailLines = [`#### ${devLabel}${num ? `（#${num}）` : ''} — ${meta.summary}`];
+            if (bullets.length > 0) {
+                for (const bullet of bullets) {
+                    detailLines.push(`- ${bullet}`);
                 }
-            } else if (typeof release.name === 'string' && release.name.trim()) {
-                lines.push(`- ${release.name.trim()}`);
-            } else {
-                lines.push(`- 详见 ${label} 发布记录。`);
+            }
+            details.push(detailLines.join('\n'));
+        }
+
+        for (const section of SECTION_ORDER) {
+            const items = grouped.get(section.id);
+            if (items.length > 0) {
+                parts.push([`### ${section.title}`, ...items].join('\n'));
             }
         }
-        parts.push(lines.join('\n'));
+
+        parts.push([
+            '<details>',
+            `<summary>展开各开发版完整说明（${devReleases.length} 个版本）</summary>`,
+            '',
+            details.join('\n\n'),
+            '',
+            '</details>'
+        ].join('\n'));
+    } else if (prTitle.trim()) {
+        parts.push(`### 发布说明\n- ${prTitle.trim()}${prNumber ? `（#${prNumber}）` : ''}`);
     }
 
-    if (prBody.trim()) {
-        parts.push(`## 本次正式版说明\n\n${prBody.trim()}`);
+    const cleanPrBody = String(prBody || '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/^##[ \t]+更新公告[ \t]*$[\s\S]*?(?=^##[ \t]+|\s*$)/gm, '')
+        .trim();
+    if (cleanPrBody) {
+        parts.push(`### 本次发布说明\n\n${cleanPrBody}`);
     }
 
-    if (prNumber) {
-        parts.push(`Merged into main by pull request #${prNumber}.`);
+    if (previousStable?.tagName) {
+        parts.push(`**完整对比**：${REPO_URL}/compare/${previousStable.tagName}...${targetTag}`);
+    } else if (prNumber) {
+        parts.push(`关联 PR：#${prNumber}`);
     }
 
     return `${parts.join('\n\n')}\n`;
@@ -108,6 +263,7 @@ const readGhJson = args => JSON.parse(
 );
 
 const main = () => {
+    const channel = process.env.CHANNEL || 'main';
     const targetTag = process.env.TAG || '';
     const prTitle = process.env.PR_TITLE || '';
     const prBody = process.env.PR_BODY || '';
@@ -118,6 +274,19 @@ const main = () => {
         '--limit', '100',
         '--json', 'tagName,name,isPrerelease,isDraft,publishedAt'
     ]);
+
+    if (channel === 'develop') {
+        const previousRelease = selectPreviousDevRelease(listed, targetTag);
+        process.stdout.write(buildDevReleaseNotes({
+            targetTag,
+            prTitle,
+            prBody,
+            prNumber,
+            previousRelease
+        }));
+        return;
+    }
+
     const { previousStable, devReleases } = selectDevReleasesSinceLastStable(listed, targetTag);
     const enriched = devReleases.map(release => {
         const detail = readGhJson(['release', 'view', release.tagName, '--json', 'tagName,name,body']);
