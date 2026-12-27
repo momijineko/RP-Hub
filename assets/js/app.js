@@ -2772,6 +2772,9 @@ const app = createApp({
                             settings[key] = savedSettings[key];
                         }
                     });
+                    // Prefer the synchronous localStorage choice if a previous IndexedDB write was interrupted.
+                    const persistedNotifyChannel = readStoredNotifyChannel();
+                    if (persistedNotifyChannel) settings.updateNotifyChannel = persistedNotifyChannel;
                     // Lossless migration of legacy imageGenKey/imageModel/imageStyle/customImageArtists/imageSize
                     // into the sta1n-nai slot + isolated rp_hub_image_provider_keys BEFORE legacy whitelist checks.
                     try {
