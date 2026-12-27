@@ -402,7 +402,8 @@
                     }
                     const normalized = normalizeNativeResult(result);
                     reportState(normalized);
-                    if (normalized.status === 'update_available' && notifyMode !== 'system') {
+                    // Re-read the notification mode when the check resolves so switching system -> in-app mid-flight still shows the popup.
+                    if (normalized.status === 'update_available' && resolveNotifyChannel() !== 'system') {
                         const parsed = parseVersionTag(normalized.latestTag ?? normalized.tag);
                         if (parsed) {
                             notifyFn({
