@@ -5,6 +5,7 @@ import {
     buildStablePopupUpdate,
     buildStableReleaseNotes,
     extractAnnouncementEntries,
+    extractDevMetadata,
     extractReleaseBullets,
     parseConventionalTitle,
     parseReleaseTag,
@@ -182,4 +183,49 @@ test('buildStablePopupUpdate produces user-friendly categorized popup distinct f
     assert.match(js, /完整变更记录请前往 GitHub Release 查看。/);
     assert.doesNotMatch(js, /…|#15|#16|<details>|compare\/|技术细节不应出现在弹窗/);
     assert.match(js, /#### 更新时间：2026\/12\/27/);
+});
+
+test('stable aggregation round-trips dev releases produced by buildDevReleaseNotes', () => {
+    const devBody = buildDevReleaseNotes({
+        targetTag: 'momijineko-v0.9.3-dev',
+        prTitle: 'fix(mobile): 修复通知权限状态刷新',
+        prBody: [
+            '## 变更说明',
+            '- 回到前台时自动刷新 POST_NOTIFICATIONS 状态。',
+            '## 更新公告',
+            '- 修复通知权限状态刷新问题。'
+        ].join('\n'),
+        prNumber: '19',
+        previousRelease: { tagName: 'momijineko-v0.9.2-dev' }
+    });
+    const devRelease = {
+        tagName: 'momijineko-v0.9.3-dev',
+        name: 'RP-Hub 2.0.7 · 二开 0.9.3-dev · 开发版',
+        body: devBody
+    };
+    assert.deepEqual(extractDevMetadata(devRelease), {
+        section: 'fix',
+        scope: 'mobile',
+        summary: '修复通知权限状态刷新',
+        prNumber: '19'
+    });
+    const stableNotes = buildStableReleaseNotes({
+        targetTag: 'momijineko-v0.9.3',
+        previousStable: { tagName: 'momijineko-v0.9.0' },
+        devReleases: [devRelease]
+    });
+    assert.match(stableNotes, /### 问题修复\n- \*\*mobile\*\*：修复通知权限状态刷新（`0\.9\.3-dev` · #19）/);
+    assert.match(stableNotes, /#### 0\.9\.3-dev（#19） — 修复通知权限状态刷新\n- 回到前台时自动刷新 POST_NOTIFICATIONS 状态。/);
+    assert.doesNotMatch(stableNotes, /v0\.9\.3-dev · 开发版（/);
+
+    const popup = buildStablePopupUpdate({
+        targetTag: 'momijineko-v0.9.3',
+        upstreamVersion: '2.0.7',
+        updateId: 10242,
+        dateText: '2026/12/27',
+        previousStable: { tagName: 'momijineko-v0.9.0' },
+        devReleases: [devRelease]
+    });
+    assert.match(popup, /#### 问题修复\n- \*\*修复通知权限状态刷新\*\*/);
+    assert.doesNotMatch(popup, /v0\.9\.3-dev · 开发版/);
 });
