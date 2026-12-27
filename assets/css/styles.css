@@ -11,7 +11,10 @@
     --chat-bg-height: 100vh;
     /* Capacitor SystemBars also injects --safe-area-inset-* on :root; keep env() as fallback. */
     --safe-top: max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px), 0px);
+    --safe-right: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px), 0px);
     --safe-bottom: max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px), 0px);
+    --safe-left: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px), 0px);
+    --chat-header-safe-top: calc(var(--safe-top) + clamp(0px, var(--safe-top), 0.375rem));
 }
 
 @supports (height: 100dvh) {
@@ -1505,35 +1508,34 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
    ========================================================================== */
 
 .chat-header-bar {
-    height: calc(3rem + var(--safe-top));
-    padding-top: var(--safe-top);
+    height: calc(3rem + var(--chat-header-safe-top));
+    padding-top: var(--chat-header-safe-top);
+    padding-right: calc(1rem + var(--safe-right));
+    padding-left: calc(1rem + var(--safe-left));
 }
 .chat-header-scrim {
     position: absolute;
     inset: 0 0 auto;
-    height: calc(7rem + var(--safe-top));
+    height: calc(7rem + var(--chat-header-safe-top));
     pointer-events: none;
     background: linear-gradient(to bottom, rgba(0, 0, 0, 0.48), rgba(0, 0, 0, 0.28) 32%, rgba(0, 0, 0, 0.1) 62%, transparent);
 }
 .chat-messages-scroll {
-    padding-top: calc(3.5rem + var(--safe-top)) !important;
+    padding-top: calc(3.5rem + var(--chat-header-safe-top)) !important;
 }
 .chat-messages-scroll.has-tavern-hint {
-    padding-top: calc(0.75rem + var(--safe-top)) !important;
+    padding-top: 0.75rem !important;
 }
 .desc-panel-floating {
-    top: calc(3.5rem + var(--safe-top));
+    top: calc(3.5rem + var(--chat-header-safe-top));
 }
 .app-nav-trigger--embedded { top: calc(48% + var(--safe-top) / 2); }
-.app-native-fullscreen .chat-header-bar,
-.app-native-fullscreen .chat-header-scrim,
-.app-native-fullscreen .chat-messages-scroll,
-.app-native-fullscreen .desc-panel-floating {
-    --safe-top: 0px;
-}
 .embedded-page-shell { padding-top: var(--safe-top); }
 .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)); }
 @media (max-width: 767px) {
+    .chat-messages-scroll { padding-top: calc(3.25rem + var(--chat-header-safe-top)) !important; }
+    .chat-messages-scroll.has-tavern-hint { padding-top: 0.75rem !important; }
+    .desc-panel-floating { top: calc(3.25rem + var(--chat-header-safe-top)); }
     .input-area-mobile { padding-bottom: calc(0.5rem + var(--safe-bottom)) !important; }
     .toast-stack-host { top: calc(1.25rem + var(--safe-top)) !important; }
 }
@@ -2701,6 +2703,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .anko-record[open] > div { margin-top: .35rem; }
 
 .reply-suggestions { display: grid; gap: .4rem; margin-top: .5rem; max-width: 100%; overflow-wrap: anywhere; }
+.reply-suggestions--latest { width: min(100%, 56rem); margin: 0.5rem auto 0; padding-inline: 0.25rem; }
 .island-tools { min-width: 0; }
 .island-actions { flex: none; }
 .island-reply {

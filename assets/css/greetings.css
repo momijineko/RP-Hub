@@ -141,7 +141,7 @@
     align-items: center;
     gap: 6px;
     width: min(30rem, calc(100% - 1rem));
-    margin: 4.25rem auto 0;
+    margin: calc(4.25rem + var(--chat-header-safe-top, 0px)) auto 0;
     padding: 6px;
     border: 1px solid var(--c-border);
     border-radius: var(--r-sm);
