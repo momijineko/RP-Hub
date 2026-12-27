@@ -2306,6 +2306,62 @@
                         </div>
                     </div>
 
+                    <!-- App Update Settings -->
+                    <section class="settings-card" id="app-update-settings" aria-labelledby="app-update-settings-title">
+                        <div class="settings-card__header">
+                            <div class="settings-card__title" id="app-update-settings-title">
+                                <svg class="w-6 h-6 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24"><use href="#icon-settings"></use></svg>
+                                关于与更新
+                            </div>
+                        </div>
+                        <div class="settings-card__body space-y-5">
+                            <div class="flex items-center justify-between gap-4">
+                                <span class="text-sm font-medium text-gray-600">当前版本</span>
+                                <span class="text-sm font-semibold text-gray-900 tabular-nums">{{ currentAppVersionText }}</span>
+                            </div>
+                            <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                <div class="min-w-0">
+                                    <div class="settings-label"><label>更新发布通道</label></div>
+                                    <custom-select :model-value="settings.updateChannel" :options="updateChannelOptions"
+                                        button-class="settings-control" menu-class="text-sm"
+                                        @update:model-value="onUpdateChannelChange"></custom-select>
+                                </div>
+                                <div v-if="isNativeApp" class="min-w-0">
+                                    <div class="settings-label"><label>更新提示方式</label></div>
+                                    <fieldset :disabled="settings.updateChannel === 'off'" class="min-w-0">
+                                        <custom-select v-model="settings.updateNotifyChannel" :options="updateNotifyChannelOptions"
+                                            button-class="settings-control" menu-class="text-sm"
+                                            :class="{ 'opacity-60': settings.updateChannel === 'off' }"></custom-select>
+                                    </fieldset>
+                                </div>
+                            </div>
+                            <div v-if="showNotificationPermissionGuide" class="rounded-xl bg-gray-50 border border-gray-100 p-3.5 space-y-3">
+                                <div class="flex items-center justify-between gap-3 text-sm">
+                                    <span class="text-gray-600">系统通知权限</span>
+                                    <span class="font-medium text-gray-800">{{ notificationPermissionText }}</span>
+                                </div>
+                                <div class="flex flex-wrap gap-2">
+                                    <button v-if="notificationPermissionState === 'prompt'" type="button"
+                                        class="settings-action" @click="requestUpdateNotificationPermission">开启通知权限</button>
+                                    <button v-if="notificationPermissionState === 'denied'" type="button"
+                                        class="settings-action" @click="openUpdateNotificationSettings">前往系统设置</button>
+                                </div>
+                            </div>
+                            <div class="pt-4 border-t border-gray-100 space-y-2">
+                                <div class="flex flex-wrap items-center gap-3">
+                                    <button type="button" class="settings-action min-w-[8rem]"
+                                        :disabled="updateChecking || settings.updateChannel === 'off'"
+                                        @click="checkAppUpdateNow">{{ updateChecking ? '检查中…' : '立即检查更新' }}</button>
+                                    <span class="text-sm text-gray-700">{{ updateStatusText }}</span>
+                                    <a v-if="settings.updateChannel !== 'off' && updateCheckState?.status === 'update_available' && updateReleaseUrl"
+                                        class="text-sm text-primary-600 underline" :href="updateReleaseUrl" target="_blank"
+                                        rel="noopener noreferrer" @click.prevent="openUpdateReleasePage(updateReleaseUrl)">查看更新</a>
+                                </div>
+                                <p v-if="updateLastCheckedText" class="text-xs text-gray-500">{{ updateLastCheckedText }}</p>
+                            </div>
+                        </div>
+                    </section>
+
                 </div>
             </div>
 
@@ -2970,7 +3026,10 @@
             @retry="startBatchMemoryExtraction"></memory-backfill-modal>
 
         <update-notification-modal ref="updateModalRef" :update="latestUpdateConfig"
-            :render-markdown="renderMarkdown"></update-notification-modal>
+            :render-markdown="renderMarkdown" :update-channel="settings.updateChannel"
+            :update-notify-channel="settings.updateNotifyChannel"
+            @app-info="handleUpdateAppInfo" @update-state="handleUpdateCheckState"
+            @channel-init="handleUpdateChannelInit"></update-notification-modal>
 
         <user-setup-modal :show="showUserSetupModal" :name="tempUserSetup.name"
             :description="tempUserSetup.description" :person="tempUserSetup.person"

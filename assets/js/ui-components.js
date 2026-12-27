@@ -666,9 +666,12 @@
     const UpdateNotificationModal = {
         props: {
             update: { type: Object, required: true },
-            renderMarkdown: { type: Function, required: true }
+            renderMarkdown: { type: Function, required: true },
+            updateChannel: { type: String, default: '' },
+            updateNotifyChannel: { type: String, default: '' }
         },
-        setup(props, { expose }) {
+        emits: ['app-info', 'update-state', 'channel-init'],
+        setup(props, { expose, emit }) {
             const show = ref(false);
             const countdown = ref(0);
             const scrolledToBottom = ref(false);
@@ -731,18 +734,77 @@
                 updateCountdown();
                 countdownTimer = setInterval(updateCountdown, 250);
             };
-            const showRemoteUpdate = (version) => {
+            const remoteTag = ref('');
+            const remoteReleaseUrl = ref('');
+            const remoteCurrentVersion = ref('');
+            const DISMISSED_RELEASE_KEY = window.RPHubUpdateCheck?.DISMISSED_RELEASE_KEY
+                || 'rphub:dismissed-release:momijineko';
+            const isNativeUpdater = Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.());
+            const remoteIsDev = computed(() => Boolean(remoteVersion.value && remoteVersion.value.endsWith('-dev')));
+            const currentDisplayVersion = computed(() => remoteCurrentVersion.value || props.update.forkVersion);
+            const normalizeRemoteInfo = (payload) => {
+                const raw = (payload && typeof payload === 'object') ? payload : { version: payload };
+                const checkApi = window.RPHubUpdateCheck;
+                const prefix = checkApi?.TAG_PREFIX || 'momijineko-v';
+                const rawTag = raw.tag || (typeof raw.version === 'string' && raw.version
+                    ? (raw.version.startsWith(prefix) ? raw.version : `${prefix}${raw.version}`) : '');
+                // Rebuild the link from a validated tag so no server payload can drive the URL.
+                const parsed = checkApi?.parseVersionTag?.(rawTag);
+                if (!parsed) return null;
+                const releaseUrl = checkApi?.buildReleaseUrl?.(parsed.tag) || '';
+                if (!releaseUrl) return null;
+                return { version: parsed.version, tag: parsed.tag, releaseUrl, currentVersion: raw.currentVersion || '' };
+            };
+            const normalizeStoredTag = (value) => {
+                if (typeof value !== 'string' || !value) return '';
+                const checkApi = window.RPHubUpdateCheck;
+                return checkApi?.normalizeDismissedTag?.(value) || '';
+            };
+            const isDismissed = tag => {
+                let stored = '';
+                try {
+                    stored = normalizeStoredTag(localStorage.getItem(DISMISSED_RELEASE_KEY));
+                } catch { /* Storage may be disabled; treat as not dismissed. */ }
+                return Boolean(stored) && stored === tag;
+            };
+            const showRemoteUpdate = (payload) => {
+                const info = normalizeRemoteInfo(payload);
+                if (!info) return;
                 clearTimers();
-                remoteVersion.value = version;
+                remoteVersion.value = info.version;
+                remoteTag.value = info.tag;
+                remoteReleaseUrl.value = info.releaseUrl;
+                remoteCurrentVersion.value = info.currentVersion;
                 pendingVersion.value = null;
                 countdown.value = 0;
                 scrolledToBottom.value = true;
                 show.value = true;
             };
-            const startUpdateCheck = window.RPHubUpdateCheck.useUpdateCheck(version => {
-                if (localStorage.getItem('rphub:dismissed-release:momijineko') === version) return;
-                if (show.value && !remoteVersion.value) pendingVersion.value = version;
-                else showRemoteUpdate(version);
+            let channelInitialized = false;
+            const startUpdateCheck = window.RPHubUpdateCheck.useUpdateCheck(payload => {
+                const info = normalizeRemoteInfo(payload);
+                if (!info || isDismissed(info.tag)) return;
+                if (isNativeUpdater && props.updateNotifyChannel === 'system') return;
+                if (show.value && !remoteVersion.value) pendingVersion.value = info;
+                else showRemoteUpdate(info);
+            }, {
+                getChannel: () => props.updateChannel,
+                getNotifyChannel: () => props.updateNotifyChannel,
+                onAppInfo: info => {
+                    if (info?.versionName && !remoteCurrentVersion.value) remoteCurrentVersion.value = info.versionName;
+                    emit('app-info', info);
+                },
+                onInitialChannel: payload => {
+                    // Startup owns the first native write; prop watchers must not add another one.
+                    channelInitialized = true;
+                    emit('channel-init', payload);
+                },
+                onStateChange: state => emit('update-state', state)
+            });
+            watch(() => [props.updateChannel, props.updateNotifyChannel], ([channel, notifyChannel], previous) => {
+                if (!channelInitialized) return;
+                if (!previous || previous[0] !== channel) startUpdateCheck.invalidateChannel(channel);
+                startUpdateCheck.syncNativeSettings({ channel, notifyChannel });
             });
             const checkLocalAnnouncement = () => {
                 if (remoteVersion.value || pendingVersion.value) return;
@@ -759,8 +821,14 @@
                 show.value = false;
                 clearTimers();
                 if (remoteVersion.value) {
-                    localStorage.setItem('rphub:dismissed-release:momijineko', remoteVersion.value);
+                    const tag = normalizeStoredTag(remoteTag.value)
+                        || normalizeStoredTag(`momijineko-v${remoteVersion.value}`);
+                    if (tag) {
+                        localStorage.setItem(DISMISSED_RELEASE_KEY, tag);
+                        startUpdateCheck.syncNativeSettings({ dismissedTag: tag });
+                    }
                     remoteVersion.value = null;
+                    remoteTag.value = '';
                     return;
                 }
                 localStorage.setItem('roleplay_hub_update_id:momijineko', String(props.update.id));
@@ -773,10 +841,20 @@
                 check() {
                     checkLocalAnnouncement();
                     startUpdateCheck();
+                },
+                checkNow(checkOptions) {
+                    return startUpdateCheck.checkNow(checkOptions);
+                },
+                syncNativeSettings(patch) {
+                    return startUpdateCheck.syncNativeSettings(patch);
+                },
+                invalidateChannel(channel) {
+                    return startUpdateCheck.invalidateChannel(channel);
                 }
             });
             onBeforeUnmount(clearTimers);
             return { contentEl, countdown, updateScrollHint, close, remoteVersion, scrolledToBottom, show,
+                remoteIsDev, currentDisplayVersion, remoteReleaseUrl, isNativeUpdater,
                 tabs, activeTab, selectTab, moveTab };
         },
         template: `
@@ -803,10 +881,11 @@
                     <div ref="contentEl" class="min-h-0 p-4 overflow-y-auto custom-scrollbar update-content flex flex-col"
                         :class="!remoteVersion && tabs.length > 1 ? 'h-[min(70vh,36rem)]' : 'max-h-[75vh]'" @scroll="updateScrollHint">
                         <div v-if="remoteVersion" class="py-6 text-center">
-                            <p class="text-lg font-bold text-gray-800">二开 {{ remoteVersion }} 已发布</p>
-                            <p class="mt-2 text-sm text-gray-600">当前版本为 {{ update.forkVersion }}。网页版需等站点部署新版后再刷新。</p>
-                            <a class="inline-block mt-4 text-primary-600 underline" target="_blank" rel="noopener noreferrer"
-                                :href="'https://github.com/momijineko/RP-Hub/releases/tag/momijineko-v' + remoteVersion">在 GitHub 查看更新</a>
+                            <p class="text-lg font-bold text-gray-800">二开 {{ remoteVersion }}{{ remoteIsDev ? '（开发版）' : '' }} 已发布</p>
+                            <p class="mt-2 text-sm text-gray-600">当前版本为 {{ currentDisplayVersion }}。<span v-if="!isNativeUpdater">网页版需等站点部署新版后再刷新。</span></p>
+                            <p v-if="isNativeUpdater" class="mt-2 text-sm text-gray-600">下载最新 APK 后直接覆盖安装即可保留全部本地数据。</p>
+                            <a v-if="remoteReleaseUrl && updateChannel !== 'off'" class="inline-block mt-4 text-primary-600 underline" target="_blank" rel="noopener noreferrer"
+                                :href="remoteReleaseUrl">在 GitHub 查看更新</a>
                         </div>
                         <div v-else id="update-panel" class="shrink-0 prose prose-sm prose-gray max-w-none"
                             :role="tabs.length > 1 ? 'tabpanel' : null" tabindex="0"
