@@ -8298,6 +8298,7 @@ const app = createApp({
         });
 
         const tavernHintDismissed = ref(false);
+        const isTavernPanelCollapsed = ref(false);
         const tavernSettingsFromChat = ref(false);
         watch([currentView, () => currentCharacter.value?.uuid], ([view]) => {
             tavernHintDismissed.value = false;
@@ -10140,7 +10141,7 @@ const app = createApp({
             toggleNavigation, closeNavigation,
             anko, rollAnko: () => anko.toss(generateRandomResultForTool),
             replyAssist, useReplySuggestion, latestReply, latestTurnReply, requestLatestSuggestions,
-            isChatFullscreenTransitioning,
+            isChatFullscreenTransitioning, isTavernPanelCollapsed,
             fetchModels, selectModel, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,

@@ -665,7 +665,18 @@
                     </template>
 
                     <div>
-                        <div ref="tavernMount" class="tavern-mount" @click.stop></div>
+                        <div class="tavern-panel-shell" :class="{ 'is-collapsed': isTavernPanelCollapsed }">
+                            <button type="button" class="tavern-panel-toggle"
+                                :aria-expanded="String(!isTavernPanelCollapsed)"
+                                aria-controls="tavern-helper-panel"
+                                @click.stop="isTavernPanelCollapsed = !isTavernPanelCollapsed">
+                                <span>{{ isTavernPanelCollapsed ? '展开面板' : '收起面板' }}</span>
+                                <svg class="tavern-panel-toggle__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                </svg>
+                            </button>
+                            <div id="tavern-helper-panel" ref="tavernMount" class="tavern-mount" @click.stop></div>
+                        </div>
                         <div v-if="latestTurnReply && (replyAssist.hasOptions(latestTurnReply) || replyAssist.error(latestTurnReply))
                             && !latestTurnReply.isEditing_Message && !latestTurnReply.responseError && !isConversationBusy
                             && !isMessageThinkingOrRunning(latestTurnReply) && parseMessage(latestTurnReply).main.trim()"
