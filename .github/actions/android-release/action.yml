@@ -63,6 +63,14 @@ runs:
         grep -Fq 'certificate SHA-256 digest: c1392da54afdae60d3337874cdb706e9c856e0db090fd29440cf666f6ae7bbe6' "$RUNNER_TEMP/signature.txt"
         "$tools/aapt" dump badging "$file" > "$RUNNER_TEMP/badging.txt"
         grep -F "package: name='com.momijineko.rphub'" "$RUNNER_TEMP/badging.txt" | grep -F "versionName='${TAG#momijineko-v}'"
+        version_code=$(grep -o "versionCode='[0-9]*'" "$RUNNER_TEMP/badging.txt" | head -n 1 | tr -dc '0-9')
+        [[ "$version_code" =~ ^[1-9][0-9]*$ ]]
+        "$tools/aapt" dump permissions "$file" > "$RUNNER_TEMP/permissions.txt"
+        # Only assert the updater permission when the built source actually ships the plugin.
+        if grep -Fq 'android.permission.POST_NOTIFICATIONS' \
+          "$SOURCE/mobile/plugins/rphub-updater/android/src/main/AndroidManifest.xml" 2>/dev/null; then
+          grep -Fq 'android.permission.POST_NOTIFICATIONS' "$RUNNER_TEMP/permissions.txt"
+        fi
         unzip -p "$file" assets/public/assets/js/built-in-content.js | cmp - "$SOURCE/mobile/www/assets/js/built-in-content.js"
         # Older tags bundled both presets and fork notes in built-in-content.js.
         if [[ -f "$SOURCE/assets/js/fork-update.js" ]]; then

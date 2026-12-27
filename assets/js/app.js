@@ -630,8 +630,179 @@ const app = createApp({
             // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
-            fastModel: DEFAULT_API_CONFIG.fastModel
+            fastModel: DEFAULT_API_CONFIG.fastModel,
+            updateChannel: 'stable',
+            updateNotifyChannel: 'both'
         });
+
+        // --- App Update Settings ---
+        const UPDATE_CHANNEL_SELECTED_KEY = window.RPHubUpdateCheck?.UPDATE_CHANNEL_SELECTED_KEY
+            || 'rphub:update-channel-selected:momijineko';
+        const getNativeUpdaterPlugin = () => (window.Capacitor?.Plugins?.RPHubUpdater || null);
+        const isNativeApp = ref(Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.()));
+        const updateAppInfo = ref(null);
+        const updateCheckState = ref(null);
+        const updateChecking = ref(false);
+        const notificationPermissionState = ref('not_required');
+        const updateChannelOptions = [
+            { value: 'stable', label: '仅正式版' },
+            { value: 'dev', label: '包含开发版（含正式版）' },
+            { value: 'off', label: '关闭自动检查' }
+        ];
+        const updateNotifyChannelOptions = [
+            { value: 'both', label: '应用内弹窗 + 系统通知' },
+            { value: 'in-app', label: '仅应用内弹窗' },
+            { value: 'system', label: '仅系统通知' }
+        ];
+        const currentAppVersionText = computed(() => {
+            const info = updateAppInfo.value;
+            if (isNativeApp.value && info?.versionName) {
+                return info.versionCode !== undefined && info.versionCode !== null
+                    ? `${info.versionName} (${info.versionCode})` : info.versionName;
+            }
+            return info?.versionName || latestUpdateConfig.forkVersion || '';
+        });
+        const notificationPermissionText = computed(() => ({
+            granted: '已授权',
+            prompt: '未授权（可请求授权）',
+            denied: '已拒绝（需前往系统设置开启）',
+            not_required: '当前系统无需申请'
+        }[notificationPermissionState.value] || notificationPermissionState.value));
+        const showNotificationPermissionGuide = computed(() => isNativeApp.value
+            && (settings.updateNotifyChannel === 'both' || settings.updateNotifyChannel === 'system'));
+        const updateReleaseUrl = computed(() => {
+            if (settings.updateChannel === 'off') return '';
+            const state = updateCheckState.value;
+            if (!state) return '';
+            const checkApi = window.RPHubUpdateCheck;
+            if (!checkApi) return '';
+            const version = state.latestVersion || state.version;
+            const rawTag = state.latestTag || state.tag
+                || (version ? `${checkApi.TAG_PREFIX || 'momijineko-v'}${version}` : '');
+            const parsed = checkApi.parseVersionTag?.(rawTag);
+            // Only a validated tag may produce a release link.
+            return parsed ? (checkApi.buildReleaseUrl?.(parsed.tag) || '') : '';
+        });
+        const updateStatusText = computed(() => {
+            if (settings.updateChannel === 'off') return '已关闭自动检查，如需检查请先选择发布通道';
+            if (updateChecking.value) return '正在检查更新…';
+            const state = updateCheckState.value;
+            if (!state) return '尚未检查更新';
+            const version = state.latestVersion || state.version || '';
+            switch (state.status) {
+                case 'up_to_date': return '已是最新版本';
+                case 'update_available': return `发现新版本 ${version}`;
+                case 'disabled': return '已关闭自动检查，如需检查请先选择发布通道';
+                case 'rate_limited':
+                case 'error': return `检查失败：${state.message || state.status}`;
+                default: return '';
+            }
+        });
+        const updateLastCheckedText = computed(() => {
+            const checkedAt = Number(updateCheckState.value?.checkedAt);
+            return Number.isFinite(checkedAt) && checkedAt > 0
+                ? `上次检查：${new Date(checkedAt).toLocaleString()}` : '';
+        });
+        const refreshNotificationPermission = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            if (!isNativeApp.value || !plugin?.getNotificationPermission) return;
+            try {
+                const result = await plugin.getNotificationPermission();
+                if (result?.state) notificationPermissionState.value = result.state;
+            } catch { /* Permission query is best-effort. */ }
+        };
+        // Returning from the system settings page must refresh the cached permission state.
+        const refreshNotificationPermissionOnVisible = () => {
+            if (document.hidden || !isNativeApp.value) return;
+            refreshNotificationPermission();
+        };
+        const handleUpdateAppInfo = (info) => {
+            if (!info) return;
+            updateAppInfo.value = info;
+            refreshNotificationPermission();
+        };
+        const handleUpdateChannelInit = (payload) => {
+            const channel = typeof payload === 'string' ? payload : payload?.channel;
+            if (!updateChannelOptions.some(option => option.value === channel)) return;
+            if (settings.updateChannel !== channel) settings.updateChannel = channel;
+        };
+        const handleUpdateCheckState = (state) => {
+            if (state) updateCheckState.value = state;
+        };
+        const onUpdateChannelChange = (value) => {
+            if (!updateChannelOptions.some(option => option.value === value)) return;
+            settings.updateChannel = value;
+            updateCheckState.value = null;
+            try { localStorage.setItem(UPDATE_CHANNEL_SELECTED_KEY, '1'); } catch { /* Ignore storage errors. */ }
+            updateModalRef.value?.invalidateChannel?.(value);
+            updateModalRef.value?.syncNativeSettings({
+                channel: value, notifyChannel: settings.updateNotifyChannel
+            });
+        };
+        const checkAppUpdateNow = async () => {
+            if (updateChecking.value || settings.updateChannel === 'off') return;
+            const requestChannel = settings.updateChannel;
+            updateChecking.value = true;
+            try {
+                await updateModalRef.value?.syncNativeSettings({
+                    channel: requestChannel, notifyChannel: settings.updateNotifyChannel
+                });
+                // The settings write may have waited behind an older one: if the user switched
+                // channels meanwhile, neither the request nor its reply belongs to the current UI.
+                if (settings.updateChannel !== requestChannel) return;
+                const result = await updateModalRef.value?.checkNow({ force: true, triggerNotification: false });
+                if (result && settings.updateChannel === requestChannel) updateCheckState.value = result;
+            } catch (error) {
+                if (settings.updateChannel !== requestChannel) return;
+                updateCheckState.value = {
+                    status: 'error', checkedAt: Date.now(), message: error?.message || String(error)
+                };
+            } finally {
+                updateChecking.value = false;
+                refreshNotificationPermission();
+            }
+        };
+        const requestUpdateNotificationPermission = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            if (!plugin?.requestNotificationPermission) return;
+            try {
+                const result = await plugin.requestNotificationPermission();
+                if (result?.state) notificationPermissionState.value = result.state;
+            } catch (error) {
+                showToast('无法请求通知权限：' + (error?.message || String(error)), 'warning');
+            }
+        };
+        const openUpdateNotificationSettings = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            try {
+                await plugin?.openNotificationSettings?.();
+            } catch (error) {
+                showToast('无法打开通知设置：' + (error?.message || String(error)), 'warning');
+            }
+        };
+        const openUpdateReleasePage = async (url) => {
+            const checkApi = window.RPHubUpdateCheck;
+            const targetUrl = checkApi?.isSafeReleaseUrl?.(url) ? url : updateReleaseUrl.value;
+            if (!targetUrl) return;
+            const plugin = getNativeUpdaterPlugin();
+            if (isNativeApp.value && plugin?.openReleasePage) {
+                try {
+                    await plugin.openReleasePage({ url: targetUrl });
+                    return;
+                } catch { /* Fall back to window.open below. */ }
+            }
+            window.open(targetUrl, '_blank', 'noopener,noreferrer');
+        };
+        watch(currentView, view => {
+            if (view === 'settings') refreshNotificationPermission();
+        });
+        watch(() => settings.updateNotifyChannel, notifyChannel => {
+            updateModalRef.value?.syncNativeSettings({ channel: settings.updateChannel, notifyChannel });
+        });
+        if (isNativeApp.value) {
+            refreshNotificationPermission();
+        }
+
         const v5UnsupportedImageStyles = new Set(['r18', 'lolita25d', 'anime']);
         const availableImageStyleOptions = computed(() => settings.imageModel === 'nai-diffusion-5-full'
             ? imageStyleOptions.filter(option => !v5UnsupportedImageStyles.has(option.value))
@@ -9332,6 +9503,7 @@ const app = createApp({
         // Lifecycle
         onMounted(async () => {
             document.addEventListener('visibilitychange', saveOnHide);
+            document.addEventListener('visibilitychange', refreshNotificationPermissionOnVisible);
             document.addEventListener('fullscreenchange', syncChatFullscreenState);
             document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
 
@@ -9538,6 +9710,7 @@ const app = createApp({
             workshopObjectUrls.clear();
             closeNavigation();
             document.removeEventListener('visibilitychange', saveOnHide);
+            document.removeEventListener('visibilitychange', refreshNotificationPermissionOnVisible);
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
             document.removeEventListener('webkitfullscreenchange', syncChatFullscreenState);
             if (window.visualViewport) {
@@ -9786,6 +9959,12 @@ const app = createApp({
             ...backupActions,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
+            updateAppInfo, updateCheckState, updateChecking, notificationPermissionState, isNativeApp,
+            updateChannelOptions, updateNotifyChannelOptions, currentAppVersionText,
+            notificationPermissionText, showNotificationPermissionGuide, updateStatusText, updateLastCheckedText, updateReleaseUrl,
+            checkAppUpdateNow, requestUpdateNotificationPermission, openUpdateNotificationSettings,
+            openUpdateReleasePage, onUpdateChannelChange,
+            handleUpdateAppInfo, handleUpdateCheckState, handleUpdateChannelInit,
             showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
             modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
