@@ -276,11 +276,9 @@ export const buildStablePopupUpdate = ({
     for (const release of devReleases) {
         const rawTitle = extractDevTitle(release);
         const meta = parseConventionalTitle(rawTitle, release.body);
-        const entries = extractAnnouncementEntries(release.body);
-        const items = entries.length > 0 ? entries : [meta.summary];
-        for (const item of items) {
-            const trimmed = String(item || '').trim();
-            if (trimmed) grouped.get(meta.section).push(`- ${trimmed}`);
+        const summary = meta.summary.trim();
+        if (summary) {
+            grouped.get(meta.section).push(`- ${summary}`);
         }
     }
 
@@ -309,7 +307,7 @@ export const buildStablePopupUpdate = ({
         month: '2-digit',
         day: '2-digit'
     }).format(new Date());
-    lines.push('', `#### 更新时间：${resolvedDate}`);
+    lines.push('', '完整变更记录请前往 GitHub Release 查看。', '', `#### 更新时间：${resolvedDate}`);
 
     const safeContent = lines.join('\n').replace(/`/g, '\\`').replace(/\$\{/g, '\\${');
     return [
