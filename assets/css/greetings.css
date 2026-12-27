@@ -131,6 +131,7 @@
 .markdown-body > .helper-static-html { white-space: normal; }
 .markdown-body > .helper-static-html > p:not(:last-child) { margin-bottom: 0.75em; }
 .tavern-panel-section { margin-top: 2.5rem !important; }
+.tavern-panel-section:not(:has(.tavern-mount iframe:not([hidden]), [data-latest-reply-suggestions])) { display: none; }
 @media (min-width: 768px) {
     .tavern-panel-section { margin-top: 2.75rem !important; }
 }
@@ -164,6 +165,7 @@
     transition: background-color var(--dur-1) ease, color var(--dur-1) ease;
 }
 .tavern-panel-toggle:hover { background: var(--c-raised); color: var(--c-text); }
+.tavern-panel-toggle:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
 .tavern-panel-toggle__action { display: inline-flex; align-items: center; gap: 0.2rem; }
 .tavern-panel-toggle__icon { width: 12px; height: 12px; opacity: 0.75; transition: transform var(--dur-2) var(--ease-out); }
 .tavern-panel-shell.is-collapsed .tavern-panel-toggle { border-bottom-color: transparent; }
