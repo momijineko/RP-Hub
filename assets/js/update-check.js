@@ -160,6 +160,12 @@
             const cap = w?.Capacitor;
             if (!cap?.isNativePlatform?.()) return null;
             if (cap.Plugins?.RPHubUpdater) return cap.Plugins.RPHubUpdater;
+            const platform = typeof cap.getPlatform === 'function' ? cap.getPlatform() : '';
+            const pluginAvailable = typeof cap.isPluginAvailable === 'function'
+                ? cap.isPluginAvailable('RPHubUpdater')
+                : false;
+            // The local plugin only implements Android; keep iOS on the web checker when no native implementation exists.
+            if (platform !== 'android' && !pluginAvailable) return null;
             if (typeof cap.registerPlugin === 'function') {
                 if (cachedCapacitorRef !== cap || !cachedRegisteredPlugin) {
                     cachedCapacitorRef = cap;

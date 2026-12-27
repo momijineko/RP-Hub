@@ -819,13 +819,14 @@ test('visibilitychange before the startup sync never starts a native check', asy
     }
 });
 
-test('getNativeUpdater lazily registers RPHubUpdater via Capacitor.registerPlugin when Plugins entry is absent', () => {
+test('getNativeUpdater lazily registers RPHubUpdater on Android and stays null on iOS without a plugin', () => {
     const prevWindow = globalThis.window;
     let registerCalls = 0;
     const proxy = { getAppInfo: async () => ({}) };
     globalThis.window = {
         Capacitor: {
             isNativePlatform: () => true,
+            getPlatform: () => 'android',
             Plugins: {},
             registerPlugin(name) {
                 assert.equal(name, 'RPHubUpdater');
@@ -839,6 +840,20 @@ test('getNativeUpdater lazily registers RPHubUpdater via Capacitor.registerPlugi
         assert.equal(getNativeUpdater(), proxy);
         assert.equal(getNativeUpdater(), proxy);
         assert.equal(registerCalls, 1);
+
+        globalThis.window = {
+            Capacitor: {
+                isNativePlatform: () => true,
+                getPlatform: () => 'ios',
+                isPluginAvailable: () => false,
+                Plugins: {},
+                registerPlugin() {
+                    throw new Error('registerPlugin must not be called on iOS without a native implementation');
+                }
+            }
+        };
+        assert.equal(isNativeUpdaterAvailable(), false);
+        assert.equal(getNativeUpdater(), null);
     } finally {
         if (prevWindow === undefined) delete globalThis.window;
         else globalThis.window = prevWindow;

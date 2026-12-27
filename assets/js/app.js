@@ -638,7 +638,7 @@ const app = createApp({
         // --- App Update Settings ---
         const UPDATE_CHANNEL_SELECTED_KEY = window.RPHubUpdateCheck?.UPDATE_CHANNEL_SELECTED_KEY
             || 'rphub:update-channel-selected:momijineko';
-        const getNativeUpdaterPlugin = () => (window.Capacitor?.Plugins?.RPHubUpdater || null);
+        const getNativeUpdaterPlugin = () => (window.RPHubUpdateCheck?.getNativeUpdater?.() || null);
         const isNativeApp = ref(Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.()));
         const updateAppInfo = ref(null);
         const updateCheckState = ref(null);
