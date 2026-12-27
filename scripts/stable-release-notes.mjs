@@ -287,10 +287,15 @@ export const buildStableReleaseNotes = ({
         parts.push(`### 本次发布说明\n\n${cleanPrBody}`);
     }
 
+    const footer = [];
     if (previousStable?.tagName) {
-        parts.push(`**完整对比**：${REPO_URL}/compare/${previousStable.tagName}...${targetTag}`);
-    } else if (prNumber) {
-        parts.push(`关联 PR：#${prNumber}`);
+        footer.push(`**完整对比**：${REPO_URL}/compare/${previousStable.tagName}...${targetTag}`);
+    }
+    if (prNumber) {
+        footer.push(`关联 PR：#${prNumber}`);
+    }
+    if (footer.length > 0) {
+        parts.push(footer.join(' · '));
     }
 
     return `${parts.join('\n\n')}\n`;

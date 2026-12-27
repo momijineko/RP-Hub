@@ -152,6 +152,7 @@ test('buildStableReleaseNotes groups by type with collapsible details and compar
     assert.match(notes, /#### 0\.9\.1-dev（#15） — 修复状态栏适配\n- 增加 viewport-fit=cover。/);
     assert.match(notes, /### 本次发布说明\n\n确认稳定，合并发布。/);
     assert.match(notes, /compare\/momijineko-v0\.9\.0\.\.\.momijineko-v0\.9\.2/);
+    assert.match(notes, /关联 PR：#20/);
 });
 
 test('buildStablePopupUpdate produces user-friendly categorized popup distinct from GitHub Release notes', () => {
