@@ -212,7 +212,7 @@
                 <div class="absolute top-0 left-0 right-0 z-10 pointer-events-none">
                     <div class="chat-header-scrim"></div>
                     <!-- 实际内容容器 -->
-                    <div class="chat-header-bar relative h-12 flex items-center justify-between px-4 pointer-events-auto">
+                    <div class="chat-header-bar relative flex items-center justify-between pointer-events-auto">
                         <div class="flex items-center min-w-0">
                             <button v-if="!isChatFullscreen" @click="toggleNavigation"
                                 class="app-nav-trigger app-nav-trigger--chat" aria-label="打开导航" aria-haspopup="dialog" aria-controls="app-navigation-panel">
@@ -239,6 +239,7 @@
                         </div>
                         <div class="flex items-center gap-0">
                             <button @click="toggleChatFullscreen" class="chat-header-button"
+                                :disabled="isChatFullscreenTransitioning"
                                 :title="isChatFullscreen ? '退出全屏' : '全屏聊天'">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path v-if="!isChatFullscreen" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
@@ -557,7 +558,7 @@
                                     </div>
                                     <greeting-switcher v-if="index === 0 && greetingChoice"
                                         v-bind="greetingChoice" @step="switchGreeting"></greeting-switcher>
-                                    <div v-if="msg.role === 'assistant' && (replyAssist.hasOptions(msg) || replyAssist.error(msg))
+                                    <div v-if="msg.role === 'assistant' && msg !== latestTurnReply && (replyAssist.hasOptions(msg) || replyAssist.error(msg))
                                         && !msg.isEditing_Message && !msg.responseError
                                         && !(index === chatHistory.length - 1 && isConversationBusy)
                                         && !isMessageThinkingOrRunning(msg) && parseMessage(msg).main.trim()"
@@ -663,7 +664,34 @@
                     </chat-message-row>
                     </template>
 
-                    <div ref="tavernMount" class="tavern-mount" @click.stop></div>
+                    <div class="tavern-panel-section">
+                        <div class="tavern-panel-shell" :class="{ 'is-collapsed': isTavernPanelCollapsed }">
+                            <button type="button" class="tavern-panel-toggle"
+                                :aria-expanded="String(!isTavernPanelCollapsed)"
+                                aria-controls="tavern-helper-panel"
+                                @click.stop="isTavernPanelCollapsed = !isTavernPanelCollapsed">
+                                <span class="tavern-panel-toggle__label">自定义面板</span>
+                                <span class="tavern-panel-toggle__action">
+                                    <span>{{ isTavernPanelCollapsed ? '展开' : '收起' }}</span>
+                                    <svg class="tavern-panel-toggle__icon" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"></path>
+                                    </svg>
+                                </span>
+                            </button>
+                            <div id="tavern-helper-panel" ref="tavernMount" class="tavern-mount" @click.stop></div>
+                        </div>
+                        <div v-if="latestTurnReply && (replyAssist.hasOptions(latestTurnReply) || replyAssist.error(latestTurnReply))
+                            && !latestTurnReply.isEditing_Message && !latestTurnReply.responseError && !isConversationBusy
+                            && !isMessageThinkingOrRunning(latestTurnReply) && parseMessage(latestTurnReply).main.trim()"
+                            data-latest-reply-suggestions
+                            class="reply-suggestions reply-suggestions--latest" :aria-busy="replyAssist.isLoading(latestTurnReply)">
+                            <div v-if="replyAssist.hasOptions(latestTurnReply)" class="reply-options" aria-live="polite">
+                                <button v-for="suggestion in latestTurnReply.replySuggestions" :key="suggestion" type="button"
+                                    @click="useReplySuggestion(suggestion)" :disabled="isConversationBusy">{{ suggestion }}</button>
+                            </div>
+                            <p v-if="replyAssist.error(latestTurnReply)" class="text-xs text-red-600" role="status">{{ replyAssist.error(latestTurnReply) }}</p>
+                        </div>
+                    </div>
                     <div v-if="tavernHelper.awaitingSend" class="flex flex-wrap items-center justify-center gap-2 text-sm" role="status">
                         <span>面板草稿待确认发送</span>
                         <button type="button" class="settings-action" @click="tavernHelper.cancelRequest()">取消请求</button>

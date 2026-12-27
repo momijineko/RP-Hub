@@ -130,8 +130,49 @@
 .helper-static-html :is(div, p) { white-space: normal; }
 .markdown-body > .helper-static-html { white-space: normal; }
 .markdown-body > .helper-static-html > p:not(:last-child) { margin-bottom: 0.75em; }
+.tavern-panel-section { margin-top: 2.5rem !important; }
+.tavern-panel-section:not(:has(.tavern-mount iframe:not([hidden]), [data-latest-reply-suggestions])) { display: none; }
+@media (min-width: 768px) {
+    .tavern-panel-section { margin-top: 2.75rem !important; }
+}
+.tavern-panel-shell {
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 56rem);
+    margin-inline: auto;
+    border: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
+    border-radius: 14px;
+    background: color-mix(in srgb, var(--c-surface) 90%, transparent);
+    overflow: hidden;
+    box-shadow: var(--shadow-1);
+}
+.tavern-panel-shell:not(:has(.tavern-mount iframe:not([hidden]))) { display: none; }
+.tavern-panel-toggle {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    min-height: 28px;
+    padding: 0.25rem 0.75rem;
+    border: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--c-border) 60%, transparent);
+    background: color-mix(in srgb, var(--c-raised) 70%, transparent);
+    color: var(--c-text-2);
+    font-size: 11px;
+    font-weight: 500;
+    line-height: 1.3;
+    cursor: pointer;
+    transition: background-color var(--dur-1) ease, color var(--dur-1) ease;
+}
+.tavern-panel-toggle:hover { background: var(--c-raised); color: var(--c-text); }
+.tavern-panel-toggle:focus-visible { outline: 2px solid var(--c-accent); outline-offset: -2px; }
+.tavern-panel-toggle__action { display: inline-flex; align-items: center; gap: 0.2rem; }
+.tavern-panel-toggle__icon { width: 12px; height: 12px; opacity: 0.75; transition: transform var(--dur-2) var(--ease-out); }
+.tavern-panel-shell.is-collapsed .tavern-panel-toggle { border-bottom-color: transparent; }
+.tavern-panel-shell.is-collapsed .tavern-panel-toggle__icon { transform: rotate(-90deg); }
+.tavern-panel-shell.is-collapsed .tavern-mount { display: none; }
 .tavern-mount:not(:has(iframe:not([hidden]))) { display: none; }
-.tavern-mount { width: min(100%, 56rem); margin-inline: auto; }
+.tavern-mount { width: 100%; }
 .tavern-frame { width: 100%; height: 20rem; border: 0; vertical-align: top; }
 .tavern-hint {
     position: relative;
@@ -141,7 +182,7 @@
     align-items: center;
     gap: 6px;
     width: min(30rem, calc(100% - 1rem));
-    margin: 4.25rem auto 0;
+    margin: calc(4.25rem + var(--chat-header-safe-top, 0px)) auto 0;
     padding: 6px;
     border: 1px solid var(--c-border);
     border-radius: var(--r-sm);

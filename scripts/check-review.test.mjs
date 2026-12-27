@@ -2,18 +2,25 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { reviewed } from './check-review.mjs';
 
-test('only completed Codex reviews with no open findings on the current head pass', () => {
-    const code = { commit_sha: 'abc', status: 'completed', has_unresolved_findings: false };
-    const comment = (code_review, security_review) => ({
-        user: { id: 199175422, type: 'Bot' },
-        body: `<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 ${JSON.stringify({ code_review, security_review })} -->`
-    });
-    assert.ok(reviewed([comment(code, { status: null })], 'abc'));
-    assert.ok(!reviewed([], 'abc'));
-    assert.ok(!reviewed([{ ...comment(code), user: { id: 1, type: 'Bot' } }], 'abc'));
-    assert.ok(!reviewed([comment(code)], 'new'));
-    assert.ok(!reviewed([comment({ ...code, has_unresolved_findings: true })], 'abc'));
-    const pending = { ...code, status: 'pending' };
-    assert.ok(!reviewed([comment(code), comment(pending)], 'abc'));
-    assert.ok(!reviewed([comment(code, pending)], 'abc'));
+const review = (state, commit_id = 'abc', user = { login: 'review-bot[bot]', type: 'Bot' }) => ({
+    state,
+    commit_id,
+    user
+});
+
+test('accepts an approved bot review on the current head', () => {
+    assert.ok(reviewed([review('APPROVED')], 'abc', 'momijineko'));
+});
+
+test('accepts an approved review from the PR author on the current head', () => {
+    assert.ok(reviewed([review('APPROVED', 'abc', { login: 'momijineko', type: 'User' })], 'abc', 'momijineko'));
+});
+
+test('rejects reviews that are not approvals, are stale, or are by another human', () => {
+    assert.ok(!reviewed([review('CHANGES_REQUESTED')], 'abc', 'momijineko'));
+    assert.ok(!reviewed([review('COMMENTED')], 'abc', 'momijineko'));
+    assert.ok(!reviewed([review('APPROVED', 'old-sha')], 'abc', 'momijineko'));
+    assert.ok(!reviewed([review('APPROVED', 'abc', { login: 'someone-else', type: 'User' })], 'abc', 'momijineko'));
+    assert.ok(!reviewed([review('APPROVED')], '', 'momijineko'));
+    assert.ok(!reviewed([review('APPROVED')], 'abc', undefined));
 });

@@ -5011,6 +5011,14 @@ const app = createApp({
             return chatHistory.value.findLast(message =>
                 message.role === 'assistant' && !message.responseError && parseCot(message.content).main.trim());
         });
+        const latestTurnReply = computed(() => {
+            const candidate = latestReply.value;
+            if (!candidate) return null;
+            const candidateIndex = chatHistory.value.indexOf(candidate);
+            if (candidateIndex < 0) return null;
+            const hasNewerUserTurn = chatHistory.value.slice(candidateIndex + 1).some(message => message.role === 'user');
+            return hasNewerUserTurn ? null : candidate;
+        });
         const requestLatestSuggestions = async () => {
             const target = latestReply.value;
             if (!target) return;
@@ -5020,7 +5028,7 @@ const app = createApp({
             await nextTick();
             if (latestReply.value !== target || isConversationBusy.value) return;
             const index = chatHistory.value.indexOf(target);
-            const options = chatContainer.value?.querySelector(`[data-chat-index="${index}"] .reply-suggestions`);
+            const options = chatContainer.value?.querySelector('[data-latest-reply-suggestions]') || chatContainer.value?.querySelector(`[data-chat-index="${index}"] .reply-suggestions`);
             if (!options || !inputBox.value) return;
             const rect = options.getBoundingClientRect();
             if (rect.top < 0 || rect.bottom > inputBox.value.getBoundingClientRect().top) {
@@ -5074,29 +5082,115 @@ const app = createApp({
             return Promise.resolve();
         };
 
-        const toggleChatFullscreen = async () => {
-            try {
-                if (getNativeFullscreenElement()) {
+        const getNativeSystemBars = () => {
+            if (!window.Capacitor?.isNativePlatform?.()) return null;
+            const systemBars = window.Capacitor?.Plugins?.SystemBars;
+            if (typeof systemBars?.hide !== 'function' || typeof systemBars?.show !== 'function') return null;
+            return systemBars;
+        };
+        const isChatFullscreenTransitioning = ref(false);
+        let pendingFullscreenOps = 0;
+        let isNativeSystemBarsFullscreen = false;
+        let fullscreenTransition = Promise.resolve();
+
+        const runFullscreenTransition = (task) => {
+            pendingFullscreenOps += 1;
+            isChatFullscreenTransitioning.value = true;
+            const next = fullscreenTransition.then(task, task);
+            fullscreenTransition = next.catch(() => { }).finally(() => {
+                pendingFullscreenOps -= 1;
+                isChatFullscreenTransitioning.value = pendingFullscreenOps > 0;
+            });
+            return next;
+        };
+
+        const isAnyFullscreenActive = () => isNativeSystemBarsFullscreen || !!getNativeFullscreenElement();
+
+        const exitChatFullscreenNow = async ({ silent = false } = {}) => {
+            if (isNativeSystemBarsFullscreen) {
+                const systemBars = getNativeSystemBars();
+                if (!systemBars) {
+                    const err = new Error('SystemBars plugin unavailable');
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    isChatFullscreen.value = true;
+                    return false;
+                }
+                try {
+                    await systemBars.show();
+                    isNativeSystemBarsFullscreen = false;
                     isChatFullscreen.value = false;
+                    return true;
+                } catch (err) {
+                    // Keep active native state so callers do not assume bars are visible.
+                    isNativeSystemBarsFullscreen = true;
+                    isChatFullscreen.value = true;
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    return false;
+                }
+            }
+            if (getNativeFullscreenElement()) {
+                try {
                     await exitNativeFullscreen();
-                    return;
+                } catch (err) {
+                    isChatFullscreen.value = !!getNativeFullscreenElement();
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    return !isChatFullscreen.value;
                 }
-                const fullscreenTarget = document.documentElement;
-                if (!fullscreenTarget.requestFullscreen && !fullscreenTarget.webkitRequestFullscreen) {
-                    showToast('当前浏览器不支持全屏', 'warning');
-                    return;
+            }
+            isChatFullscreen.value = !!getNativeFullscreenElement();
+            return !isChatFullscreen.value;
+        };
+
+        const exitChatFullscreen = (options) => runFullscreenTransition(() => exitChatFullscreenNow(options));
+
+        const toggleChatFullscreen = () => runFullscreenTransition(async () => {
+            if (isAnyFullscreenActive()) {
+                await exitChatFullscreenNow();
+                return;
+            }
+            if (currentView.value !== 'chat') return;
+            const systemBars = getNativeSystemBars();
+            if (systemBars) {
+                try {
+                    closeNavigation();
+                    await systemBars.hide();
+                    isNativeSystemBarsFullscreen = true;
+                    isChatFullscreen.value = true;
+                } catch (err) {
+                    isNativeSystemBarsFullscreen = false;
+                    isChatFullscreen.value = false;
+                    console.error('Toggle fullscreen failed:', err);
+                    showToast('全屏失败', 'error');
                 }
+                return;
+            }
+            const fullscreenTarget = document.documentElement;
+            if (!fullscreenTarget.requestFullscreen && !fullscreenTarget.webkitRequestFullscreen) {
+                showToast('当前浏览器不支持全屏', 'warning');
+                return;
+            }
+            try {
                 closeNavigation();
-                isChatFullscreen.value = true;
                 await requestNativeFullscreen(fullscreenTarget);
+                isChatFullscreen.value = !!getNativeFullscreenElement();
             } catch (err) {
                 isChatFullscreen.value = !!getNativeFullscreenElement();
                 console.error('Toggle fullscreen failed:', err);
                 showToast('全屏失败', 'error');
             }
-        };
+        });
 
         const syncChatFullscreenState = () => {
+            if (isNativeSystemBarsFullscreen) return;
             isChatFullscreen.value = !!getNativeFullscreenElement();
         };
 
@@ -8204,14 +8298,15 @@ const app = createApp({
         });
 
         const tavernHintDismissed = ref(false);
+        const isTavernPanelCollapsed = ref(false);
         const tavernSettingsFromChat = ref(false);
         watch([currentView, () => currentCharacter.value?.uuid], ([view]) => {
             tavernHintDismissed.value = false;
             if (view !== 'settings') tavernSettingsFromChat.value = false;
         });
         const openTavernSettings = async () => {
-            if (getNativeFullscreenElement()) await toggleChatFullscreen();
-            if (isChatFullscreen.value || currentView.value !== 'chat') return;
+            const exited = await exitChatFullscreen();
+            if (!exited || isChatFullscreen.value || currentView.value !== 'chat') return;
             tavernSettingsFromChat.value = true;
             currentView.value = 'settings';
             await nextTick();
@@ -9742,6 +9837,9 @@ const app = createApp({
             document.removeEventListener('visibilitychange', refreshNotificationPermissionOnVisible);
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
             document.removeEventListener('webkitfullscreenchange', syncChatFullscreenState);
+            if (isNativeSystemBarsFullscreen || fullscreenTransition) {
+                exitChatFullscreen({ silent: true }).catch(() => { });
+            }
             if (window.visualViewport) {
                 window.visualViewport.removeEventListener('resize', handleMobileViewportResize);
                 window.visualViewport.removeEventListener('scroll', handleMobileViewportResize);
@@ -10042,7 +10140,8 @@ const app = createApp({
             },
             toggleNavigation, closeNavigation,
             anko, rollAnko: () => anko.toss(generateRandomResultForTool),
-            replyAssist, useReplySuggestion, latestReply, requestLatestSuggestions,
+            replyAssist, useReplySuggestion, latestReply, latestTurnReply, requestLatestSuggestions,
+            isChatFullscreenTransitioning, isTavernPanelCollapsed,
             fetchModels, selectModel, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
