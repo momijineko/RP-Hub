@@ -130,6 +130,10 @@
 .helper-static-html :is(div, p) { white-space: normal; }
 .markdown-body > .helper-static-html { white-space: normal; }
 .markdown-body > .helper-static-html > p:not(:last-child) { margin-bottom: 0.75em; }
+.tavern-panel-section { margin-top: 2.5rem !important; }
+@media (min-width: 768px) {
+    .tavern-panel-section { margin-top: 2.75rem !important; }
+}
 .tavern-panel-shell {
     display: flex;
     flex-direction: column;
