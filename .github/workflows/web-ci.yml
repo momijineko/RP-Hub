@@ -47,9 +47,9 @@ jobs:
         run: |
           while IFS= read -r file; do
             node --check "$file"
-          done < <(find assets/js presence-server scripts -type f \( -name '*.js' -o -name '*.mjs' \) -print)
+          done < <(find assets/js presence-server scripts mobile/plugins/rphub-updater/src -type f \( -name '*.js' -o -name '*.mjs' \) -print)
       - name: Check fork release versions
-        run: node --test scripts/release-from-pr.test.mjs scripts/check-review.test.mjs
+        run: node --test scripts/update-check.test.mjs scripts/release-from-pr.test.mjs scripts/check-review.test.mjs
       - name: Verify reviewed release metadata
         if: github.base_ref == 'develop' && !github.event.pull_request.draft
         env:
