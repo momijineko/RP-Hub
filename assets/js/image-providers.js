@@ -38,7 +38,7 @@
             id: 'sta1n-ai',
             name: 'STA1N.AI',
             driver: 'openai-images',
-            baseUrl: 'https://sta1n.ai/v1',
+            baseUrl: 'https://cdn.sta1n.cn/v1',
             authType: 'bearer',
             supportsBalance: false,
             supportsStyles: false,
@@ -260,6 +260,8 @@
 
     const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
+    const LEGACY_STA1N_AI_BASE_URLS = new Set(['https://sta1n.ai/v1']);
+
     // Merge missing preset defaults into an existing per-provider config without dropping unknown fields.
     const mergeProviderConfig = (id, existing) => {
         const source = isPlainObject(existing) ? existing : {};
@@ -273,6 +275,9 @@
             if (merged[key] === undefined) merged[key] = defaults[key];
         }
         merged.baseUrl = normalizeBaseUrl(merged.baseUrl);
+        if (id === 'sta1n-ai' && LEGACY_STA1N_AI_BASE_URLS.has(merged.baseUrl.toLowerCase())) {
+            merged.baseUrl = defaults.baseUrl;
+        }
         merged.size = normalizeSize(merged.size || merged.defaultSize);
         merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
         if (merged.model === undefined || merged.model === null) merged.model = defaults.model ?? '';

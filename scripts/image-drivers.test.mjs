@@ -44,7 +44,7 @@ test('挂载到 window.RPHubImageDrivers 且导出统一方法', () => {
 test('openai-images: Base URL 规范化与 endpointOverride', () => {
     assert.equal(
         openaiDriver.normalizeEndpoint({}).generationsUrl,
-        'https://sta1n.ai/v1/images/generations'
+        'https://cdn.sta1n.cn/v1/images/generations'
     );
     assert.equal(
         openaiDriver.normalizeEndpoint({ baseUrl: 'https://example.com' }).generationsUrl,
@@ -460,7 +460,7 @@ test('openai-images & aihubmix: custom-* / empty baseUrl never fall back and cro
     // Built-in presets still work without explicit baseUrl.
     assert.equal(openaiDriver.validate({}, 'sk-12345678').valid, true);
     assert.equal(aihubmixDriver.validate({}, 'sk-12345678').valid, true);
-    assert.equal(openaiDriver.normalizeEndpoint({}).generationsUrl, 'https://sta1n.ai/v1/images/generations');
+    assert.equal(openaiDriver.normalizeEndpoint({}).generationsUrl, 'https://cdn.sta1n.cn/v1/images/generations');
     assert.equal(aihubmixDriver.normalizeEndpoint({}).generationsUrl, 'https://aihubmix.com/ai/v1/images/generations');
 });
 
