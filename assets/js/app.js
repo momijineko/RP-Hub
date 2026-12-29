@@ -373,6 +373,7 @@ const app = createApp({
         const messageElements = ref([]);
         let mobileViewportRaf = null;
         let mobileKeyboardBlurTimer = null;
+        let composerResizeTimer = null;
         let lastAppliedMobileViewportHeight = 0;
         let lastAppliedMobileKeyboardInset = 0;
         let lastAppliedMobileBackgroundHeight = 0;
@@ -432,13 +433,21 @@ const app = createApp({
         const autoResizeInput = () => {
             if (inputBox.value) {
                 inputBox.value.style.height = 'auto';
-                if (userInput.value === '') {
+                if (userInput.value === '' || isMobileComposerCollapsed.value) {
                     inputBox.value.style.height = '';
                 } else {
                     inputBox.value.style.height = inputBox.value.scrollHeight + 'px';
                 }
             }
         };
+
+        watch(isMobileComposerCollapsed, (collapsed, wasCollapsed) => {
+            if (wasCollapsed && !collapsed) {
+                nextTick(autoResizeInput);
+                clearTimeout(composerResizeTimer);
+                composerResizeTimer = setTimeout(autoResizeInput, 320);
+            }
+        });
 
         const canAutoCollapseMobileComposer = () => {
             if (!isMobileComposerViewport()) return false;
@@ -618,7 +627,6 @@ const app = createApp({
             if (!isMobileViewport()) return;
             clearTimeout(mobileKeyboardBlurTimer);
             pendingOutsideCollapse = false;
-            if (isMobileComposerViewport()) expandMobileComposer();
             isMobileKeyboardOpen.value = true;
             scheduleMobileVisualViewportSync({ force: true });
         };
@@ -5155,7 +5163,8 @@ const app = createApp({
             if (!options || !inputBox.value) return;
             const rect = options.getBoundingClientRect();
             if (rect.top < 0 || rect.bottom > inputBox.value.getBoundingClientRect().top) {
-                options.scrollIntoView({ block: 'center' });
+                options.scrollIntoView({ block: 'center', behavior: 'auto' });
+                markProgrammaticChatScroll(chatContainer.value);
             }
         };
         let suggestedDraft = null;
@@ -9985,6 +9994,7 @@ const app = createApp({
             window.removeEventListener('resize', handleMobileViewportResize);
             if (mobileViewportRaf) cancelAnimationFrame(mobileViewportRaf);
             clearTimeout(mobileKeyboardBlurTimer);
+            clearTimeout(composerResizeTimer);
         });
         // 解析并截断生成的包含 HTML UI 的正文，避免闪屏问题
         const streamingContent = computed(() => {

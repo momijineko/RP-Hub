@@ -2701,7 +2701,6 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     .input-island .island-input-row {
         display: flex;
         align-items: center;
-        gap: 0.375rem;
         min-width: 0;
     }
     .input-island .island-input-row .island-input {
@@ -2718,6 +2717,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         align-items: center;
         gap: 0.375rem;
         flex: 0 0 auto;
+        margin-left: 0;
         max-width: 0;
         opacity: 0;
         overflow: hidden;
@@ -2726,6 +2726,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         transform-origin: center right;
         transition:
             max-width var(--dur-3) var(--ease-out),
+            margin-left var(--dur-3) var(--ease-out),
             opacity var(--dur-2) ease,
             transform var(--dur-3) var(--ease-spring);
     }
@@ -2757,7 +2758,8 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         text-overflow: ellipsis;
     }
     .input-island.is-composer-collapsed .island-collapsed-actions {
-        max-width: 6rem;
+        margin-left: 0.375rem;
+        max-width: 4.625rem;
         opacity: 1;
         pointer-events: auto;
         transform: scale(1);
