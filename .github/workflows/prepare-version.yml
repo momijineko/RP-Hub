@@ -1,0 +1,39 @@
+name: Prepare draft version
+on:
+  pull_request:
+    branches: [develop]
+    types: [opened, reopened, synchronize, edited, converted_to_draft]
+permissions:
+  contents: write
+concurrency:
+  group: prepare-version-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  prepare:
+    if: >-
+      github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      github.head_ref != 'main' && github.head_ref != 'develop'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Commit version to the draft branch only
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          node scripts/release-from-pr.mjs
+          git add assets/js/fork-update.js package.json
+          if git diff --cached --quiet; then exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(release): prepare PR #${PR_NUMBER}"
+          git push origin "HEAD:refs/heads/$GITHUB_HEAD_REF"

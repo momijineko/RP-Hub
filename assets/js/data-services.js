@@ -92,11 +92,26 @@
     const scopedStorageKey = (name, id) => `${storageKey(name)}_${id}`;
     const legacyScopedStorageKey = (name, id) => `${legacyStorageKey(name)}_${id}`;
 
-    // 等整笔写入提交后再报告成功，空间不足可能在 put 成功后才触发回滚。
-    const writeStore = (database, write) => new Promise((resolve, reject) => {
-        const transaction = database.transaction('store', 'readwrite');
-        transaction.oncomplete = () => resolve();
-        transaction.onabort = () => reject(transaction.error || new DOMException('写入已中止', 'AbortError'));
+    const writeStore = (targetDb, write, options = {}) => new Promise((resolve, reject) => {
+        const { signal } = options;
+        if (signal?.aborted) return resolve(false);
+        const transaction = targetDb.transaction(['store'], 'readwrite');
+        const cancel = () => {
+            // A transaction already committing must report its actual outcome.
+            try { transaction.abort(); } catch (error) {
+                if (error.name !== 'InvalidStateError') throw error;
+            }
+        };
+        signal?.addEventListener('abort', cancel, { once: true });
+        transaction.oncomplete = () => {
+            signal?.removeEventListener('abort', cancel);
+            resolve(true);
+        };
+        transaction.onabort = () => {
+            signal?.removeEventListener('abort', cancel);
+            if (signal?.aborted) resolve(false);
+            else reject(transaction.error || new DOMException('写入已取消', 'AbortError'));
+        };
         try {
             write(transaction.objectStore('store'));
         } catch (error) {
@@ -106,14 +121,14 @@
     });
 
     const dbWrite = async (write, options = {}) => {
-        if (writesPaused && !options.force) return;
+        if (writesPaused && !options.force) return false;
         if (!mainDb) await initDB();
         try {
-            await writeStore(mainDb, write);
+            return await writeStore(mainDb, write, options);
         } catch (error) {
             if (!isDatabaseClosingError(error)) throw error;
             await reopenMainDB();
-            await writeStore(mainDb, write);
+            return await writeStore(mainDb, write, options);
         }
     };
 
@@ -245,7 +260,7 @@
     };
 
     const dbDeleteWithLegacy = async (key, oldKey) => {
-        if (writesPaused) return;
+        if (writesPaused) throw new Error('正在恢复备份，请稍后再试');
         await dbWrite(store => {
             store.delete(key);
             store.delete(listRange(key));
@@ -314,8 +329,30 @@
         return value;
     };
 
+    // Commit a validated snapshot in one transaction so a failed restore leaves no partial chats.
+    const commitBackup = async (writes, { force = false } = {}) => {
+        const database = await initDB();
+        if (writesPaused && !force) throw new Error('正在恢复备份，请稍后再试');
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction('store', 'readwrite');
+            transaction.oncomplete = () => resolve();
+            transaction.onabort = () => reject(transaction.error || new Error('导入失败，已取消本次写入'));
+            const store = transaction.objectStore('store');
+            try {
+                for (const [name, value] of writes) {
+                    store.delete(listRange(storageKey(name)));
+                    store.put(value, storageKey(name));
+                }
+            } catch (error) {
+                transaction.abort();
+                reject(error);
+            }
+        });
+    };
+
     window.RPHubStorage = Object.freeze({
         cloneForStorage,
+        commitBackup,
         deleteScopedStoredValue: (name, id) => dbDeleteWithLegacy(scopedStorageKey(name, id), legacyScopedStorageKey(name, id)),
         deleteStoredValue: (name) => dbDeleteWithLegacy(storageKey(name), legacyStorageKey(name)),
         getLegacyDb: () => legacyDb,
@@ -326,6 +363,7 @@
         getStorageLogicalKey,
         initDB,
         isDatabaseClosingError,
+        setWritesPaused: paused => { writesPaused = paused; },
         pauseWrites: () => { writesPaused = true; },
         prepareListSave,
         readStorageKeys,
@@ -719,11 +757,11 @@
 
     // 同一段扫描文本要和几千条世界书的关键词逐个比对，小写结果只算一次。
     let lowerCaseCache = { text: '', lower: '' };
-    const worldInfoKeyMatchesText = (entry, key, text) => {
+    const worldInfoKeyMatchesText = (useRegex, key, text) => {
         const rawKey = String(key || '').trim();
         const rawText = String(text || '');
         if (!rawKey || !rawText) return false;
-        if (!entry?.useRegex) {
+        if (!useRegex) {
             if (lowerCaseCache.text !== rawText) lowerCaseCache = { text: rawText, lower: rawText.toLowerCase() };
             return lowerCaseCache.lower.includes(rawKey.toLowerCase());
         }
@@ -736,7 +774,7 @@
     };
 
     const readContent = message => message?.content || '';
-    const resolveWorldInfoEntries = (entries, messages, settings, getHistoryContent = readContent) => {
+    const resolveWorldInfoEntries = (entries, messages, settings, getHistoryContent = readContent, extraScanText = '') => {
         const activeEntries = (Array.isArray(entries) ? entries : []).filter(entry => entry?.enabled !== false);
         const chatMessages = Array.isArray(messages) ? messages : [];
         const probabilityResults = new Map();
@@ -754,6 +792,7 @@
 
         activeEntries.forEach(entry => {
             if (entry.constant) {
+                if (entry.tavern && !passesProbability(entry)) return;
                 triggerMap.set(entry, { score: Infinity, matchedKeys: ['常驻 (Constant)'] });
                 return;
             }
@@ -764,12 +803,22 @@
             const keys = Array.isArray(entry.keys) ? entry.keys : [];
             if (scanDepth === 0 || keys.length === 0 || !passesProbability(entry)) return;
 
-            if (!scanTexts.has(scanDepth)) scanTexts.set(scanDepth, chatMessages.slice(-scanDepth).map(getHistoryContent).join('\n'));
+            if (!scanTexts.has(scanDepth)) {
+                const parts = chatMessages.slice(-scanDepth).map(getHistoryContent);
+                if (extraScanText) parts.push(extraScanText);
+                scanTexts.set(scanDepth, parts.join('\n'));
+            }
             const scanText = scanTexts.get(scanDepth);
             const matchedKeys = keys
                 .map(key => String(key || '').trim())
-                .filter(key => key && worldInfoKeyMatchesText(entry, key, scanText));
+                .filter(key => key && worldInfoKeyMatchesText(entry.useRegex, key, scanText));
             if (matchedKeys.length > 0) {
+                if (entry.tavern?.secondary.length) {
+                    const { secondary, secondaryUseRegex, logic } = entry.tavern;
+                    const hits = secondary.map(key => worldInfoKeyMatchesText(secondaryUseRegex, key, scanText));
+                    const any = hits.some(Boolean), all = hits.every(Boolean);
+                    if (![any, !all, !any, all][logic]) return;
+                }
                 triggerMap.set(entry, { score: matchedKeys.length, matchedKeys: [...new Set(matchedKeys)] });
             }
         });
@@ -824,7 +873,7 @@
             data.matchedKeys.forEach(key => {
                 if (key === '常驻 (Constant)') return;
                 for (let index = entryStart; index < chatMessages.length; index++) {
-                    if (!worldInfoKeyMatchesText(entry, key, getHistoryContent(chatMessages[index]))) continue;
+                    if (!worldInfoKeyMatchesText(entry.useRegex, key, getHistoryContent(chatMessages[index]))) continue;
                     if (!floorInfo.has(key)) floorInfo.set(key, new Set());
                     floorInfo.get(key).add(index + 1);
                 }
@@ -949,7 +998,7 @@
         depthEntries.sort((a, b) => (a.order || 0) - (b.order || 0));
         depthEntries.forEach(entry => {
             finalMessages.splice(findDepthIndex(entry.depth !== undefined ? entry.depth : 4), 0, {
-                role: 'user',
+                role: entry.tavern?.role || 'user',
                 content: `[${entry.comment || 'Entry'}]\n${entry.content}`,
                 _worldInfoEntries: [entry]
             });
@@ -1001,6 +1050,8 @@
 (function () {
     const STORY_BRANCH_MAIN_ID = 'main';
     const STORY_BRANCH_SCOPE_SEPARATOR = '__branch__';
+    const STORY_SESSION_MAIN_ID = 'main';
+    const STORY_SESSION_SCOPE_SEPARATOR = '__session__';
     const STORY_BRANCH_CHAT_EXPORT_TYPE = 'rp-hub-branch-chat';
     const STORY_BRANCH_CHAT_EXPORT_VERSION = 1;
 
@@ -1009,7 +1060,15 @@
         return `${characterId}${STORY_BRANCH_SCOPE_SEPARATOR}${branchId}`;
     };
 
-    const getStoryBranchOwnerId = (scopeId) => String(scopeId || '').split(STORY_BRANCH_SCOPE_SEPARATOR)[0];
+    const getStoryBranchOwnerId = (scopeId) => String(scopeId || '')
+        .split(new RegExp(`${STORY_BRANCH_SCOPE_SEPARATOR}|${STORY_SESSION_SCOPE_SEPARATOR}`))[0];
+
+    const getStorySessionScopeId = (characterId, sessionId = STORY_SESSION_MAIN_ID) => {
+        if (!characterId || !sessionId || sessionId === STORY_SESSION_MAIN_ID) return characterId || null;
+        return `${characterId}${STORY_SESSION_SCOPE_SEPARATOR}${sessionId}`;
+    };
+
+    const getStorySessionOwnerId = getStoryBranchOwnerId;
 
     const getConversationBodyLength = (history = []) => history.reduce((total, message) => {
         if (!['user', 'assistant'].includes(message?.role)) return total;
@@ -1172,10 +1231,13 @@
         STORY_BRANCH_CHAT_EXPORT_TYPE,
         STORY_BRANCH_CHAT_EXPORT_VERSION,
         STORY_BRANCH_MAIN_ID,
+        STORY_SESSION_MAIN_ID,
         createStoryRouteMap,
         getConversationBodyLength,
         getStoryBranchOwnerId,
         getStoryBranchScopeId,
+        getStorySessionOwnerId,
+        getStorySessionScopeId,
         normalizeStoryBranches
     };
 })();

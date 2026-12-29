@@ -295,7 +295,6 @@
         emits: ['update:current-view', 'close'],
         setup(props, { emit }) {
             const { ref, watch, nextTick, onMounted, onBeforeUnmount } = Vue;
-            window.RPHubUpdateCheck.useUpdateCheck();
             const isDark = ref(window.RPHubTheme.current === 'dark');
             const syncTheme = event => { isDark.value = event.detail === 'dark'; };
             const toggleTheme = () => window.RPHubTheme.set(isDark.value ? 'light' : 'dark');
@@ -321,9 +320,19 @@
             const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
             const placePanel = () => {
                 const anchor = returnFocus !== document.body && returnFocus?.getBoundingClientRect();
+                const rootStyle = getComputedStyle(document.documentElement);
+                const probe = document.createElement('div');
+                probe.style.cssText = 'position:fixed;visibility:hidden;pointer-events:none;padding-top:max(var(--safe-area-inset-top, 0px), env(safe-area-inset-top, 0px));padding-bottom:max(var(--safe-area-inset-bottom, 0px), env(safe-area-inset-bottom, 0px));';
+                document.body.appendChild(probe);
+                const probeStyle = getComputedStyle(probe);
+                const safeTop = parseFloat(probeStyle.paddingTop) || 0;
+                const safeBottom = parseFloat(probeStyle.paddingBottom) || 0;
+                probe.remove();
+                const minTop = 12 + safeTop;
+                const maxBottom = window.innerHeight - 12 - safeBottom;
                 position.value = {
                     left: Math.max(12, Math.min(anchor?.left || 12, window.innerWidth - panel.value.offsetWidth - 12)) + 'px',
-                    top: Math.max(12, Math.min((anchor?.bottom || 48) + 10, window.innerHeight - panel.value.offsetHeight - 12)) + 'px'
+                    top: Math.max(minTop, Math.min((anchor?.bottom || 48) + 10, maxBottom - panel.value.offsetHeight)) + 'px'
                 };
             };
             watch(() => props.open, async (open, _, onCleanup) => {
@@ -657,15 +666,52 @@
     const UpdateNotificationModal = {
         props: {
             update: { type: Object, required: true },
-            renderMarkdown: { type: Function, required: true }
+            renderMarkdown: { type: Function, required: true },
+            updateChannel: { type: String, default: '' },
+            updateNotifyChannel: { type: String, default: '' }
         },
-        setup(props, { expose }) {
+        emits: ['app-info', 'update-state', 'channel-init'],
+        setup(props, { expose, emit }) {
             const show = ref(false);
             const countdown = ref(0);
             const scrolledToBottom = ref(false);
             const contentEl = ref(null);
-            const remoteUpdateId = ref(null);
-            const pendingRemoteUpdateId = ref(null);
+            const remoteVersion = ref(null);
+            const pendingVersion = ref(null);
+            const tabs = [{ id: 'fork', label: '二开更新', content: props.update.content }];
+            const upstream = window.RPHubUpstreamUpdate;
+            if (upstream?.content?.trim()) {
+                tabs.push({ id: 'upstream', label: '原版更新', content: upstream.content });
+            }
+            const activeTab = ref(0);
+            const updateScrollHint = () => {
+                const element = contentEl.value;
+                if (element) {
+                    scrolledToBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight <= 10;
+                }
+            };
+            if (typeof ResizeObserver !== 'undefined') {
+                const observer = new ResizeObserver(updateScrollHint);
+                watch(contentEl, element => {
+                    observer.disconnect();
+                    if (element) {
+                        observer.observe(element);
+                        if (element.firstElementChild) observer.observe(element.firstElementChild);
+                    }
+                }, { flush: 'post' });
+                onBeforeUnmount(() => observer.disconnect());
+            }
+            const selectTab = async index => {
+                activeTab.value = index;
+                await nextTick();
+                if (contentEl.value) contentEl.value.scrollTop = 0;
+                updateScrollHint();
+            };
+            const moveTab = (event, index) => {
+                const target = (index + tabs.length) % tabs.length;
+                event.currentTarget.children[target].focus();
+                selectTab(target);
+            };
             let countdownTimer = null;
             let countdownEndsAt = 0;
             let layoutTimer = null;
@@ -688,88 +734,173 @@
                 updateCountdown();
                 countdownTimer = setInterval(updateCountdown, 250);
             };
-            const showRemoteUpdate = (versionId) => {
+            const remoteTag = ref('');
+            const remoteReleaseUrl = ref('');
+            const remoteCurrentVersion = ref('');
+            const DISMISSED_RELEASE_KEY = window.RPHubUpdateCheck?.DISMISSED_RELEASE_KEY
+                || 'rphub:dismissed-release:momijineko';
+            const isNativeUpdater = Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.());
+            const remoteIsDev = computed(() => Boolean(remoteVersion.value && remoteVersion.value.endsWith('-dev')));
+            const currentDisplayVersion = computed(() => remoteCurrentVersion.value || props.update.forkVersion);
+            const normalizeRemoteInfo = (payload) => {
+                const raw = (payload && typeof payload === 'object') ? payload : { version: payload };
+                const checkApi = window.RPHubUpdateCheck;
+                const prefix = checkApi?.TAG_PREFIX || 'momijineko-v';
+                const rawTag = raw.tag || (typeof raw.version === 'string' && raw.version
+                    ? (raw.version.startsWith(prefix) ? raw.version : `${prefix}${raw.version}`) : '');
+                // Rebuild the link from a validated tag so no server payload can drive the URL.
+                const parsed = checkApi?.parseVersionTag?.(rawTag);
+                if (!parsed) return null;
+                const releaseUrl = checkApi?.buildReleaseUrl?.(parsed.tag) || '';
+                if (!releaseUrl) return null;
+                return { version: parsed.version, tag: parsed.tag, releaseUrl, currentVersion: raw.currentVersion || '' };
+            };
+            const normalizeStoredTag = (value) => {
+                if (typeof value !== 'string' || !value) return '';
+                const checkApi = window.RPHubUpdateCheck;
+                return checkApi?.normalizeDismissedTag?.(value) || '';
+            };
+            const isDismissed = tag => {
+                let stored = '';
+                try {
+                    stored = normalizeStoredTag(localStorage.getItem(DISMISSED_RELEASE_KEY));
+                } catch { /* Storage may be disabled; treat as not dismissed. */ }
+                return Boolean(stored) && stored === tag;
+            };
+            const showRemoteUpdate = (payload) => {
+                const info = normalizeRemoteInfo(payload);
+                if (!info) return;
                 clearTimers();
-                remoteUpdateId.value = versionId;
-                pendingRemoteUpdateId.value = null;
+                remoteVersion.value = info.version;
+                remoteTag.value = info.tag;
+                remoteReleaseUrl.value = info.releaseUrl;
+                remoteCurrentVersion.value = info.currentVersion;
+                pendingVersion.value = null;
                 countdown.value = 0;
                 scrolledToBottom.value = true;
                 show.value = true;
             };
-            const handleRemoteUpdate = (event) => {
-                const versionId = event.detail.versionId;
-                if (remoteUpdateId.value !== null) {
-                    remoteUpdateId.value = Math.max(remoteUpdateId.value, versionId);
-                } else if (show.value) {
-                    pendingRemoteUpdateId.value = Math.max(pendingRemoteUpdateId.value || 0, versionId);
-                } else {
-                    showRemoteUpdate(versionId);
-                }
-            };
-            const check = () => {
-                if (remoteUpdateId.value !== null || pendingRemoteUpdateId.value !== null) return;
-                const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id'), 10);
+            let channelInitialized = false;
+            const startUpdateCheck = window.RPHubUpdateCheck.useUpdateCheck(payload => {
+                const info = normalizeRemoteInfo(payload);
+                if (!info || isDismissed(info.tag)) return;
+                if (isNativeUpdater && props.updateNotifyChannel === 'system') return;
+                if (show.value && !remoteVersion.value) pendingVersion.value = info;
+                else showRemoteUpdate(info);
+            }, {
+                getChannel: () => props.updateChannel,
+                getNotifyChannel: () => props.updateNotifyChannel,
+                onAppInfo: info => {
+                    if (info?.versionName && !remoteCurrentVersion.value) remoteCurrentVersion.value = info.versionName;
+                    emit('app-info', info);
+                },
+                onInitialChannel: payload => {
+                    // Startup owns the first native write; prop watchers must not add another one.
+                    channelInitialized = true;
+                    emit('channel-init', payload);
+                },
+                onStateChange: state => emit('update-state', state)
+            });
+            watch(() => [props.updateChannel, props.updateNotifyChannel], ([channel, notifyChannel], previous) => {
+                if (!channelInitialized) return;
+                if (!previous || previous[0] !== channel) startUpdateCheck.invalidateChannel(channel);
+                startUpdateCheck.syncNativeSettings({ channel, notifyChannel });
+            });
+            const checkLocalAnnouncement = () => {
+                if (remoteVersion.value || pendingVersion.value) return;
+                const lastId = Number.parseInt(localStorage.getItem('roleplay_hub_update_id:momijineko'), 10);
                 if (Number.isFinite(lastId) && lastId >= props.update.id) return;
 
                 show.value = true;
                 scrolledToBottom.value = false;
                 startCountdown();
-                layoutTimer = setTimeout(() => {
-                    const element = contentEl.value;
-                    if (element && element.scrollHeight <= element.clientHeight + 10) {
-                        scrolledToBottom.value = true;
-                    }
-                }, 100);
+                selectTab(0);
             };
             const close = () => {
                 if (countdown.value > 0) return;
                 show.value = false;
                 clearTimers();
-                remoteUpdateId.value = null;
-                localStorage.setItem('roleplay_hub_update_id', String(props.update.id));
-                if (pendingRemoteUpdateId.value !== null) {
-                    const versionId = pendingRemoteUpdateId.value;
-                    layoutTimer = setTimeout(() => showRemoteUpdate(versionId), 150);
+                if (remoteVersion.value) {
+                    const tag = normalizeStoredTag(remoteTag.value)
+                        || normalizeStoredTag(`momijineko-v${remoteVersion.value}`);
+                    if (tag) {
+                        localStorage.setItem(DISMISSED_RELEASE_KEY, tag);
+                        startUpdateCheck.syncNativeSettings({ dismissedTag: tag });
+                    }
+                    remoteVersion.value = null;
+                    remoteTag.value = '';
+                    return;
+                }
+                localStorage.setItem('roleplay_hub_update_id:momijineko', String(props.update.id));
+                if (pendingVersion.value !== null) {
+                    const version = pendingVersion.value;
+                    layoutTimer = setTimeout(() => showRemoteUpdate(version), 150);
                 }
             };
-            const handleScroll = (event) => {
-                const element = event.target;
-                scrolledToBottom.value = element.scrollHeight - element.scrollTop - element.clientHeight < 10;
-            };
-
-            window.addEventListener('rphub:update-available', handleRemoteUpdate);
-            expose({ check });
-            onBeforeUnmount(() => {
-                clearTimers();
-                window.removeEventListener('rphub:update-available', handleRemoteUpdate);
+            expose({
+                check() {
+                    checkLocalAnnouncement();
+                    startUpdateCheck();
+                },
+                checkNow(checkOptions) {
+                    return startUpdateCheck.checkNow(checkOptions);
+                },
+                syncNativeSettings(patch) {
+                    return startUpdateCheck.syncNativeSettings(patch);
+                },
+                invalidateChannel(channel) {
+                    return startUpdateCheck.invalidateChannel(channel);
+                }
             });
-            return { contentEl, countdown, handleScroll, close, remoteUpdateId, scrolledToBottom, show };
+            onBeforeUnmount(clearTimers);
+            return { contentEl, countdown, updateScrollHint, close, remoteVersion, scrolledToBottom, show,
+                remoteIsDev, currentDisplayVersion, remoteReleaseUrl, isNativeUpdater,
+                tabs, activeTab, selectTab, moveTab };
         },
         template: `
             <modal-shell :show="show" overlay-class="z-[80] p-4"
-                panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-lg flex flex-col shadow-2xl transform transition-all scale-100 overflow-hidden relative">
-                    <div class="bg-gradient-to-r from-primary-50 to-white p-4 border-b border-gray-100">
+                panel-class="bg-white rounded-xl border border-gray-200 w-full max-w-lg max-h-full flex flex-col shadow-2xl transform transition-all scale-100 overflow-hidden relative">
+                    <div class="shrink-0 bg-gradient-to-r from-primary-50 to-white p-4 border-b border-gray-100">
                         <div class="flex items-center gap-3">
-                            <h3 class="text-xl font-bold text-gray-900">{{ remoteUpdateId ? '发现新版本' : update.title }}</h3>
-                            <span class="bg-primary-100 text-primary-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-primary-200 transform translate-y-0.5">New</span>
+                            <h3 class="text-xl font-bold text-gray-900">{{ remoteVersion ? '发现新版本' : '网站公告' }}</h3>
+                            <span class="shrink-0 bg-primary-100 text-primary-600 text-[10px] font-bold px-2 py-0.5 rounded-full border border-primary-200 transform translate-y-0.5">新版</span>
                         </div>
                     </div>
-                    <div ref="contentEl" class="p-4 max-h-[75vh] overflow-y-auto custom-scrollbar update-content" @scroll="handleScroll">
-                        <div v-if="remoteUpdateId" class="py-6 text-center">
-                            <p class="text-lg font-bold text-gray-800">发现新版本，手动刷新页面后更新</p>
+                    <div v-if="!remoteVersion && tabs.length > 1" role="tablist" aria-label="更新公告"
+                        class="flex shrink-0 border-b border-gray-100 px-4 text-sm"
+                        @keydown.left.prevent="moveTab($event, activeTab - 1)" @keydown.right.prevent="moveTab($event, activeTab + 1)"
+                        @keydown.home.prevent="moveTab($event, 0)" @keydown.end.prevent="moveTab($event, tabs.length - 1)">
+                        <button v-for="(tab, i) in tabs" :key="tab.id" :id="'update-tab-' + tab.id" type="button"
+                            role="tab" :aria-selected="activeTab === i" :tabindex="activeTab === i ? 0 : -1"
+                            aria-controls="update-panel" @click="selectTab(i)"
+                            class="flex-1 border-b-2 py-3 transition-colors"
+                            :class="activeTab === i ? 'border-primary-500 text-primary-600 font-bold' : 'border-transparent text-gray-500 hover:text-gray-800'">
+                            {{ tab.label }}
+                        </button>
+                    </div>
+                    <div ref="contentEl" class="min-h-0 p-4 overflow-y-auto custom-scrollbar update-content flex flex-col"
+                        :class="!remoteVersion && tabs.length > 1 ? 'h-[min(70vh,36rem)]' : 'max-h-[75vh]'" @scroll="updateScrollHint">
+                        <div v-if="remoteVersion" class="py-6 text-center">
+                            <p class="text-lg font-bold text-gray-800">二开 {{ remoteVersion }}{{ remoteIsDev ? '（开发版）' : '' }} 已发布</p>
+                            <p class="mt-2 text-sm text-gray-600">当前版本为 {{ currentDisplayVersion }}。<span v-if="!isNativeUpdater">网页版需等站点部署新版后再刷新。</span></p>
+                            <p v-if="isNativeUpdater" class="mt-2 text-sm text-gray-600">下载最新 APK 后直接覆盖安装即可保留全部本地数据。</p>
+                            <a v-if="remoteReleaseUrl && updateChannel !== 'off'" class="inline-block mt-4 text-primary-600 underline" target="_blank" rel="noopener noreferrer"
+                                :href="remoteReleaseUrl">在 GitHub 查看更新</a>
                         </div>
-                        <div v-else class="prose prose-sm prose-gray max-w-none">
-                            <div class="markdown-body" v-html="renderMarkdown(update.content, 'assistant', true)"></div>
+                        <div v-else id="update-panel" class="shrink-0 prose prose-sm prose-gray max-w-none"
+                            :role="tabs.length > 1 ? 'tabpanel' : null" tabindex="0"
+                            :aria-labelledby="tabs.length > 1 ? 'update-tab-' + tabs[activeTab].id : null">
+                            <div class="markdown-body" v-html="renderMarkdown(tabs[activeTab].content, 'assistant', true)"></div>
                         </div>
-                        <div class="mt-8 mb-2 flex justify-end">
-                            <button @click="close" :disabled="!remoteUpdateId && countdown > 0"
-                                :class="{ 'opacity-50 cursor-not-allowed': !remoteUpdateId && countdown > 0 }"
+                        <div class="mt-auto pt-8 mb-2 flex shrink-0 justify-end">
+                            <button @click="close" :disabled="!remoteVersion && countdown > 0"
+                                :class="{ 'opacity-50 cursor-not-allowed': !remoteVersion && countdown > 0 }"
                                 class="px-10 py-2.5 bg-primary-600 hover:bg-primary-700 text-white font-medium rounded-lg shadow-sm hover:shadow transition-all active:scale-95">
-                                知道了 <span v-if="!remoteUpdateId && countdown > 0">({{ countdown }}s)</span>
+                                知道了 <span v-if="!remoteVersion && countdown > 0">（{{ countdown }} 秒）</span>
                             </button>
                         </div>
                     </div>
-                    <div v-show="!remoteUpdateId && !scrolledToBottom" class="absolute bottom-0 left-0 right-0 pt-12 pb-4 bg-gradient-to-t from-white via-white/80 to-transparent flex justify-center items-end pointer-events-none transition-opacity duration-300 rounded-b-xl">
+                    <div v-show="!remoteVersion && !scrolledToBottom" class="absolute bottom-0 left-0 right-0 pt-12 pb-4 bg-gradient-to-t from-white via-white/80 to-transparent flex justify-center items-end pointer-events-none transition-opacity duration-300 rounded-b-xl">
                         <div class="text-xs text-blue-500 flex items-center gap-1 animate-bounce bg-white shadow-sm border border-blue-100 px-3 py-1.5 rounded-full">
                             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 14l-7 7m0 0l-7-7m7 7V3"></path></svg>
                             向下滑动查看完整内容
@@ -936,44 +1067,23 @@
             tags: { type: Array, default: () => [] },
             models: { type: Array, default: () => [] },
             currentModel: { type: String, default: '' },
-            slotModels: { type: Array, default: () => [] }
+            label: String,
+            providers: { type: Array, default: () => [] },
+            providerId: String,
+            canFollow: Boolean,
+            following: Boolean,
+            loading: Boolean,
+            error: String
         },
-        emits: ['close', 'select', 'select-slots', 'update:search-query', 'update:active-tag'],
-        data() {
-            return {
-                activeSlot: 0,
-                draftSlotModels: ['', '', '']
-            };
-        },
-        computed: {
-            selectedModel() {
-                return this.target === 'quickModels' ? this.draftSlotModels[this.activeSlot] : this.currentModel;
-            }
-        },
-        watch: {
-            show(visible) {
-                if (visible && this.target === 'quickModels') {
-                    this.activeSlot = 0;
-                    this.draftSlotModels = [0, 1, 2].map(index => this.slotModels[index] || '');
-                }
-            }
-        },
+        emits: ['close', 'select', 'browse', 'refresh', 'update:search-query', 'update:active-tag'],
         methods: {
             selectionClass(active) {
                 return active ? 'border-primary-400 bg-primary-50 text-primary-700'
                     : 'border-gray-200 bg-white text-gray-600 hover:bg-gray-50';
-            },
-            chooseModel(modelId) {
-                if (this.target !== 'quickModels') {
-                    this.$emit('select', modelId);
-                    return;
-                }
-                this.draftSlotModels[this.activeSlot] = this.draftSlotModels[this.activeSlot] === modelId ? '' : modelId;
-                this.$emit('select-slots', [...this.draftSlotModels]);
             }
         },
         template: `
-            <modal-shell :show="show" overlay-class="z-50 p-3 sm:p-4"
+            <modal-shell :show="show" close-on-backdrop @close="$emit('close')" overlay-class="z-[110] p-3 sm:p-4"
                     panel-class="model-selector-panel bg-white rounded-2xl border border-gray-200 w-full max-w-3xl flex flex-col shadow-2xl overflow-hidden">
                     <section class="flex min-h-0 flex-1 flex-col" role="dialog" aria-modal="true" aria-labelledby="model-selector-title"
                         @keydown.esc.stop="$emit('close')">
@@ -984,21 +1094,32 @@
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" d="M9 3v2m6-2v2M9 19v2m6-2v2M3 9h2m-2 6h2m14-6h2m-2 6h2M7 5h10a2 2 0 012 2v10a2 2 0 01-2 2H7a2 2 0 01-2-2V7a2 2 0 012-2zM9 9h6v6H9z"></path>
                                     </svg>
                                 </div>
-                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ target === 'quickModels' ? '聊天主模型' : '选择模型' }}</h3>
+                                <h3 id="model-selector-title" class="text-base font-bold text-gray-900 sm:text-lg">{{ label || '选择模型' }}</h3>
                             </div>
+                            <button type="button" @click="$emit('refresh')" :disabled="loading"
+                                class="ml-auto flex h-10 w-10 shrink-0 items-center justify-center text-primary-600"
+                                title="刷新模型列表" aria-label="刷新模型列表">
+                                <svg class="h-5 w-5" :class="{ 'animate-spin': loading }" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path>
+                                </svg>
+                            </button>
                             <button type="button" @click="$emit('close')" aria-label="关闭模型选择" class="modal-close-button flex h-10 w-10 shrink-0 items-center justify-center focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500">
                                 <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M6 18L18 6M6 6l12 12"></path>
                                 </svg>
                             </button>
                         </div>
-                        <div v-if="target === 'quickModels'" class="grid shrink-0 grid-cols-3 gap-2 px-4 pt-3 sm:px-5" role="group" aria-label="聊天主模型槽位">
-                            <button v-for="(_, index) in draftSlotModels" :key="index" type="button"
-                                @click="activeSlot = index" :aria-pressed="activeSlot === index"
-                                class="min-w-0 rounded-xl border p-2.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500"
-                                :class="selectionClass(activeSlot === index)">
-                                <span class="mb-1 flex items-center justify-between text-xs font-semibold">槽位 {{ index + 1 }}<span v-if="activeSlot === index" class="h-1.5 w-1.5 rounded-full bg-primary-600" aria-hidden="true"></span></span>
-                                <span class="block truncate text-[11px] font-mono" :title="draftSlotModels[index]">{{ draftSlotModels[index] || '未选择' }}</span>
+                        <div v-if="providers.length" class="flex shrink-0 items-center gap-2 px-4 pt-3 sm:px-5">
+                            <select :value="providerId" @change="$emit('browse', $event.target.value)" aria-label="模型服务商"
+                                class="h-11 min-w-0 flex-1 rounded-lg border border-gray-200 bg-white px-2 text-sm font-semibold text-gray-800 focus:border-primary-400">
+                                <option v-for="provider in providers" :key="provider.id" :value="provider.id">
+                                    {{ provider.name }}{{ provider.ready ? '' : '（未配置）' }}
+                                </option>
+                            </select>
+                            <button v-if="canFollow" type="button" @click="$emit('select', '')" :aria-pressed="following"
+                                class="h-11 shrink-0 rounded-lg border px-2 text-xs font-semibold" :class="selectionClass(following)">
+                                跟随聊天主模型
                             </button>
                         </div>
                         <div class="flex shrink-0 flex-col gap-3 px-4 py-3 sm:px-5">
@@ -1025,20 +1146,23 @@
                                 </button>
                             </div>
                         </div>
-                        <div class="model-selector-list min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gray-50/40 p-3 custom-scrollbar sm:p-4">
-                            <div v-if="models.length === 0" class="flex min-h-full flex-col items-center justify-center gap-3 py-8 text-sm text-gray-500">
+                        <div :key="providerId" class="model-selector-list min-h-0 flex-1 overflow-y-auto overscroll-contain bg-gray-50/40 p-3 custom-scrollbar sm:p-4">
+                            <div v-if="loading || error" role="status" class="py-8 text-center text-sm text-gray-500 [overflow-wrap:anywhere]">
+                                {{ loading ? '正在获取模型…' : error }}
+                            </div>
+                            <div v-else-if="models.length === 0" class="flex min-h-full flex-col items-center justify-center gap-3 py-8 text-sm text-gray-500">
                                 <svg class="h-9 w-9 text-gray-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="m21 21-5-5m2-6a7 7 0 11-14 0 7 7 0 0114 0z"></path>
                                 </svg>
                                 未找到可选模型
                             </div>
                             <div class="grid grid-cols-1 gap-2 sm:grid-cols-2" role="group" aria-label="可选模型">
-                                <button v-for="model in models" :key="model.id" type="button" @click="chooseModel(model.id)"
-                                    :aria-label="model.id" :aria-pressed="selectedModel === model.id" :title="model.id"
+                                <button v-for="model in models" :key="model.id" type="button" @click="$emit('select', model.id)"
+                                    :aria-label="model.id" :aria-pressed="currentModel === model.id" :title="model.id"
                                     class="flex min-h-[56px] min-w-0 items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary-500 focus-visible:outline-offset-2"
-                                    :class="selectedModel === model.id ? 'border-primary-400 bg-primary-50 text-primary-800' : 'border-gray-200 bg-white text-gray-800 hover:border-primary-200 hover:bg-primary-50/40'">
+                                    :class="currentModel === model.id ? 'border-primary-400 bg-primary-50 text-primary-800' : 'border-gray-200 bg-white text-gray-800 hover:border-primary-200 hover:bg-primary-50/40'">
                                     <span class="min-w-0 flex-1 text-sm font-semibold leading-5 [overflow-wrap:anywhere]">{{ model.id }}</span>
-                                    <svg class="h-5 w-5 shrink-0 text-primary-600" :class="{ invisible: selectedModel !== model.id }"
+                                    <svg class="h-5 w-5 shrink-0 text-primary-600" :class="{ invisible: currentModel !== model.id }"
                                         fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="m6 12 4 4 8-8"></path>
                                     </svg>
@@ -1104,7 +1228,7 @@
                             <label class="choice-card">
                                 <span class="choice-card__icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"></path></svg></span>
                                 <span class="choice-card__body"><span class="choice-card__title">导入角色卡</span><span class="choice-card__desc">导入 .png 或 .json 文件</span></span>
-                                <input type="file" accept=".png,.json" @change="$emit('import-character', $event)" class="hidden">
+                                <input type="file" accept=".png,.json,.jpg,.jpeg,application/json,image/png,image/jpeg" @change="$emit('import-character', $event)" class="hidden">
                             </label>
                             <label class="choice-card">
                                 <span class="choice-card__icon"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z"></path></svg></span>
@@ -1308,6 +1432,7 @@
     }
 
     const CharacterEditorModal = {
+        components: { GreetingEditor: window.RPHubGreetings.GreetingEditor },
         props: {
             show: Boolean,
             character: { type: Object, required: true },
@@ -1382,9 +1507,8 @@
                                 class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="详细的角色性格、外貌、喜好等设定..."></textarea>
                         </div>
                         <div v-if="tab === 'first_mes'" class="animate-fade-in h-full flex flex-col">
-                            <div class="flex justify-between items-center mb-2"><label class="block text-sm font-bold text-gray-600">开场白</label><span class="text-[10px] text-gray-400 font-mono bg-gray-100 px-1.5 py-0.5 rounded">{{ (character.first_mes || '').length }} 字</span></div>
-                            <textarea :value="character.first_mes" @input="updateField('first_mes', $event.target.value)"
-                                class="w-full bg-gray-50/60 border border-gray-300 rounded-xl px-4 py-3 text-gray-800 focus:ring-2 focus:ring-primary-500 focus:border-primary-500 focus:outline-none flex-1 resize-none shadow-inner transition-all leading-relaxed" placeholder="角色在对话开始时说的第一句话..."></textarea>
+                            <greeting-editor :character="character"
+                                @change="updateField('first_mes', $event.first_mes); updateField('alternate_greetings', $event.alternate_greetings)"></greeting-editor>
                         </div>
                     </div>
 
@@ -1920,7 +2044,7 @@
             options: [
                 { type: 'json', title: '导出为 JSON 文件', description: '导出角色卡数据 .json', path: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12' },
                 { type: 'png', title: '导出为 PNG 文件', description: '导出带头像图片的角色卡 .png', path: 'M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-8l-4-4m0 0L8 8m4-4v12' },
-                { type: 'chat', title: '导出聊天记录', description: '一次性导出当前角色的全部分支聊天 .jsonl', path: 'M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z' }
+                { type: 'chat', title: '导出聊天记录', description: '导出该角色当前会话的全部分支聊天 .jsonl', path: 'M8 10h.01M12 10h.01M16 10h.01M9 16H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-5l-5 5v-5z' }
             ]
         }),
         template: `
@@ -2259,7 +2383,7 @@
                             <div class="usage-row__main">
                                 <div class="usage-row__model" :title="record.model">{{ record.model || '未知模型' }}</div>
                                 <div class="usage-row__meta">
-                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ typeLabels[getCategory(record.type)] }}</span>
+                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ record.type === 'anko' ? '安科' : record.type === 'reply_assist' ? '回复建议' : typeLabels[getCategory(record.type)] }}</span>
                                     <time>{{ formatTime(record.timestamp) }}</time>
                                     <span v-if="formatDuration(record.durationMs)">{{ formatDuration(record.durationMs) }}</span>
                                     <span v-if="formatOutputSpeed(record)">{{ formatOutputSpeed(record) }}</span>
@@ -2492,6 +2616,102 @@
             </div>`
     };
 
+    const SessionManagerModal = {
+        components: { PaginationControls },
+        props: {
+            show: Boolean,
+            sessions: { type: Array, default: () => [] },
+            activeSessionId: { type: String, default: 'main' },
+            selectedSessionId: { type: String, default: 'main' },
+            switching: Boolean,
+            canDelete: Boolean,
+            showNameEditor: Boolean,
+            nameDraft: { type: String, default: '' }
+        },
+        emits: [
+            'close', 'create-session', 'select-session', 'switch-session', 'open-name-editor',
+            'delete-session', 'close-name-editor', 'update:name-draft', 'save-name'
+        ],
+        setup(props, { emit }) {
+            const pageSize = 5;
+            const sortedSessions = computed(() => [...props.sessions].sort((a, b) => b.createdAt - a.createdAt));
+            const totalPages = computed(() => Math.ceil(sortedSessions.value.length / pageSize));
+            const currentPage = computed(() => {
+                const index = sortedSessions.value.findIndex(session => session.id === props.selectedSessionId);
+                return Math.floor(Math.max(0, index) / pageSize) + 1;
+            });
+            const visibleSessions = computed(() => {
+                const start = (currentPage.value - 1) * pageSize;
+                return sortedSessions.value.slice(start, start + pageSize);
+            });
+            const changePage = page => {
+                const first = sortedSessions.value[(page - 1) * pageSize];
+                if (first && !props.switching) emit('select-session', first.id);
+            };
+            return { currentPage, totalPages, visibleSessions, changePage };
+        },
+        template: `
+            <modal-shell :show="show" close-on-backdrop @close="$emit('close')"
+                overlay-class="z-[120] p-4 sm:p-6"
+                panel-class="w-full max-w-xl max-h-[88vh] bg-white rounded-2xl shadow-2xl border border-gray-200/70 overflow-hidden flex flex-col">
+                <div class="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
+                    <div>
+                        <h3 class="text-lg font-bold text-gray-800">会话管理</h3>
+                        <p class="text-xs text-gray-500 mt-1">当前会话：{{ sessions.find(session => session.id === activeSessionId)?.name || '主会话' }}</p>
+                    </div>
+                    <button @click="$emit('create-session')" :disabled="switching"
+                        class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white hover:bg-blue-700 disabled:opacity-50">
+                        新会话
+                    </button>
+                </div>
+                <div :key="currentPage" class="p-4 overflow-y-auto custom-scrollbar">
+                    <div class="space-y-2">
+                        <button v-for="session in visibleSessions" :key="session.id"
+                            :aria-pressed="session.id === selectedSessionId"
+                            @click="$emit('select-session', session.id)"
+                            class="w-full rounded-xl border px-4 py-3 text-left transition"
+                            :class="session.id === selectedSessionId ? 'border-blue-400 bg-blue-50' : 'border-gray-200 hover:bg-gray-50'">
+                            <span class="flex items-center justify-between gap-3">
+                                <strong class="truncate text-sm text-gray-800">{{ session.name }}</strong>
+                                <span v-if="session.id === activeSessionId" class="text-xs font-bold text-blue-600">当前</span>
+                            </span>
+                            <small class="mt-1 block text-xs text-gray-500">{{ session.id === 'main' ? '角色卡原有会话' : '独立新会话' }} · 创建于 {{ new Date(session.createdAt).toLocaleString() }}</small>
+                        </button>
+                    </div>
+                </div>
+                <pagination-controls :current="currentPage" :total="totalPages" label="会话分页"
+                    class="pb-3 shrink-0" @change="changePage"></pagination-controls>
+                <p v-if="totalPages > 1" class="-mt-2 pb-3 text-center text-xs text-gray-500">第 {{ currentPage }} / {{ totalPages }} 页</p>
+                <div class="flex flex-wrap justify-end gap-2 border-t border-gray-100 px-4 py-3">
+                    <button @click="$emit('close')" class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600">关闭</button>
+                    <button @click="$emit('switch-session', selectedSessionId)"
+                        :disabled="switching"
+                        class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">
+                        {{ switching ? '处理中' : '进入会话' }}
+                    </button>
+                    <button @click="$emit('open-name-editor')"
+                        :disabled="switching || !selectedSessionId || selectedSessionId === 'main'"
+                        class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600 disabled:opacity-50">重命名</button>
+                    <button @click="$emit('delete-session')" :disabled="switching || !canDelete"
+                        class="rounded-lg border border-red-200 px-3 py-2 text-sm font-bold text-red-600 disabled:opacity-50">删除</button>
+                </div>
+            </modal-shell>
+            <modal-shell :show="showNameEditor" close-on-backdrop @close="$emit('close-name-editor')"
+                overlay-class="z-[180] p-4"
+                panel-class="w-full max-w-sm rounded-2xl border border-gray-200 bg-white p-5 shadow-2xl">
+                <h3 class="text-lg font-bold text-gray-800">重命名会话</h3>
+                <input :value="nameDraft" maxlength="30" autofocus
+                    @input="$emit('update:name-draft', $event.target.value)"
+                    @keyup.enter="$emit('save-name')" @keyup.esc="$emit('close-name-editor')"
+                    class="mt-4 w-full rounded-xl border border-gray-200 px-4 py-3 text-sm outline-none focus:border-blue-400"
+                    placeholder="输入会话名称">
+                <div class="mt-5 flex justify-end gap-2">
+                    <button @click="$emit('close-name-editor')" class="rounded-lg border border-gray-200 px-3 py-2 text-sm font-bold text-gray-600">取消</button>
+                    <button @click="$emit('save-name')" :disabled="switching" class="rounded-lg bg-blue-600 px-3 py-2 text-sm font-bold text-white disabled:opacity-50">保存</button>
+                </div>
+            </modal-shell>`
+    };
+
     const StoryBranchModal = {
         props: {
             show: Boolean,
@@ -2619,7 +2839,7 @@
             worldInfoCount: { type: Number, default: 0 },
             regexCount: { type: Number, default: 0 }
         },
-        emits: ['select', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'new-session', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup() {
             let pressStartedAt = 0;
             let releaseTimer = null;
@@ -2685,6 +2905,11 @@
                         <span class="text-sm font-semibold tracking-wide">正在切换</span>
                     </div>
                 </div>
+                <button v-if="!batchMode" type="button" class="character-new-session absolute z-20 left-3"
+                    :class="active ? 'top-14' : 'top-3'" :disabled="loading"
+                    title="新建会话" aria-label="新建会话" @pointerdown.stop @click.stop="$emit('new-session')">
+                    <i class="g-icon g-new-chat" aria-hidden="true"></i>
+                </button>
                 <template v-if="mobile">
                     <div v-if="deck" class="character-deck__placeholder" aria-hidden="true">{{ (char.name || '角').slice(0, 1) }}</div>
                     <img v-if="!deck || char.avatar" :src="char.avatar" :alt="char.name" draggable="false"
@@ -2714,6 +2939,10 @@
                             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
                             </svg>
+                        </button>
+                        <button @click.stop="$emit('sessions')" title="会话管理" aria-label="会话管理"
+                            class="p-2 bg-white/20 backdrop-blur-md text-white rounded-full border border-white/20 active:bg-white/40 shadow-lg">
+                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linejoin="round" stroke-width="2" d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"/></svg>
                         </button>
                         <button @click.stop="$emit('export-card')"
                             title="导出角色" aria-label="导出角色"
@@ -2762,6 +2991,9 @@
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 5H6a2 2 0 00-2 2v11a2 2 0 002 2h11a2 2 0 002-2v-5m-1.414-9.414a2 2 0 112.828 2.828L11.828 15H9v-2.828l8.586-8.586z"></path>
                                 </svg>
+                            </button>
+                            <button @click.stop="$emit('sessions')" class="p-2 bg-white/90 backdrop-blur-sm text-gray-700 hover:text-primary-600 rounded-full shadow-lg transition-all hover:scale-110" title="会话管理" aria-label="会话管理">
+                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linejoin="round" stroke-width="2" d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"/></svg>
                             </button>
                             <button @click.stop="$emit('export-card')" class="p-2 bg-white/90 backdrop-blur-sm text-gray-700 hover:text-primary-600 rounded-full shadow-lg transition-all hover:scale-110" title="导出角色">
                                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -2815,7 +3047,7 @@
             worldInfoCount: { type: Function, required: true },
             regexCount: { type: Function, required: true }
         },
-        emits: ['select', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
+        emits: ['select', 'sessions', 'new-session', 'edit', 'export-card', 'toggle-favorite', 'delete-card'],
         setup(props, { expose }) {
             const focusedId = ref(props.activeId || '');
             const opening = ref(false);
@@ -3018,6 +3250,8 @@
                                 :loading="loadingIndex === item.originalIndex" :favorite="Number(item.char.favoriteAt) > 0"
                                 :world-info-count="worldInfoCount(item.char)" :regex-count="regexCount(item.char)"
                                 :inert="item.offset !== 0" :aria-hidden="item.offset !== 0"
+                                @sessions="$emit('sessions', item.originalIndex)"
+                                @new-session="$emit('new-session', item.originalIndex)"
                                 @edit="$emit('edit', item.originalIndex)" @export-card="$emit('export-card', item.originalIndex)"
                                 @toggle-favorite="$emit('toggle-favorite', item.originalIndex)" @delete-card="$emit('delete-card', item.originalIndex)">
                             </character-card>
@@ -3066,6 +3300,7 @@
         SettingsPageHeader,
         MemoryBackfillModal,
         MemoryCitationModal,
+        SessionManagerModal,
         StoryBranchModal,
         TokenUsageView,
         UiTemplatesView,

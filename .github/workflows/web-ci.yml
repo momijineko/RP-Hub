@@ -1,0 +1,73 @@
+name: Build web app
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+    branches:
+      - develop
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  promotion:
+    if: github.base_ref == 'main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require this repository's develop branch
+        env:
+          SOURCE: ${{ github.event.pull_request.head.repo.full_name }}
+        run: test "$SOURCE" = "$GITHUB_REPOSITORY" && test "$GITHUB_HEAD_REF" = develop
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Compare proposed merge with published development build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(jq -er .version package.json)
+          tag="momijineko-v${version}-dev"
+          git diff --exit-code --quiet "refs/tags/$tag" HEAD
+          test "$(gh release view "$tag" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check JavaScript syntax
+        shell: bash
+        run: |
+          while IFS= read -r file; do
+            node --check "$file"
+          done < <(find assets/js presence-server scripts mobile/plugins/rphub-updater/src -type f \( -name '*.js' -o -name '*.mjs' \) -print)
+      - name: Check fork release versions
+        run: node --test scripts/update-check.test.mjs scripts/release-from-pr.test.mjs scripts/check-review.test.mjs scripts/stable-release-notes.test.mjs
+      - name: Verify reviewed release metadata
+        if: github.base_ref == 'develop' && !github.event.pull_request.draft
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RELEASE_BASE: ${{ github.event.pull_request.base.sha }}
+        run: node scripts/release-from-pr.mjs --check
+      - name: Build mobile web assets
+        run: |
+          npm ci --prefix mobile
+          npm run build --prefix mobile
+      - name: Build static web artifact
+        run: tar -czf rp-hub-web.tar.gz index.html assets character novel LICENSE README.md README.en.md
+      - name: Upload web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: rp-hub-web
+          path: rp-hub-web.tar.gz
+          if-no-files-found: error
+          retention-days: 14

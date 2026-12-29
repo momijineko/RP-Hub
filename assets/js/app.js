@@ -29,6 +29,7 @@ const {
     SettingsPageHeader,
     MemoryBackfillModal,
     MemoryCitationModal,
+    SessionManagerModal,
     StoryBranchModal,
     TokenUsageView,
     UiTemplatesView,
@@ -82,10 +83,12 @@ const {
     STORY_BRANCH_CHAT_EXPORT_TYPE,
     STORY_BRANCH_CHAT_EXPORT_VERSION,
     STORY_BRANCH_MAIN_ID,
+    STORY_SESSION_MAIN_ID,
     createStoryRouteMap,
     getConversationBodyLength,
-    getStoryBranchOwnerId,
     getStoryBranchScopeId: buildStoryBranchScopeId,
+    getStorySessionOwnerId,
+    getStorySessionScopeId,
     normalizeStoryBranches
 } = window.RPHubStoryBranches;
 const {
@@ -110,6 +113,7 @@ const {
 } = window.RPHubUiTemplateUtils;
 const {
     cloneForStorage,
+    commitBackup,
     deleteScopedStoredValue,
     deleteStoredValue,
     getLegacyDb,
@@ -126,6 +130,9 @@ const {
     setStoredValues
 } = window.RPHubStorage;
 const { prompts: BUILTIN_PROMPTS } = window.RPHubBuiltinContent;
+const RPHubImageProviders = window.RPHubImageProviders;
+const RPHubImageAssets = window.RPHubImageAssets;
+const RPHubImageGeneration = window.RPHubImageGeneration;
 const {
     activeTools: activeToolConfig,
     apiProviderOptions,
@@ -178,6 +185,7 @@ const app = createApp({
         CharacterEditorModal,
         CharacterCard,
         CharacterDeck,
+        GreetingSwitcher: window.RPHubGreetings.GreetingSwitcher,
         // 每个气泡独立跟踪变化，流式回复只重绘正在更新的消息。
         ChatMessageRow: (_, { slots }) => slots.default(),
         CustomSelect: window.RPHubCustomSelect,
@@ -196,6 +204,7 @@ const app = createApp({
         SettingsPageHeader,
         MemoryBackfillModal,
         MemoryCitationModal,
+        SessionManagerModal,
         StoryBranchModal,
         TokenUsageView,
         UiTemplatesView,
@@ -297,24 +306,23 @@ const app = createApp({
             quotaLoading.value = true;
             quotaError.value = false;
             try {
-                const imageGenToken = settings.imageGenKey.trim();
+                // Only sta1n-nai has quota balance; never send another provider's key to STA1N.
+                if (settings.imageProviderId !== 'sta1n-nai') {
+                    quotaValue.value = 0;
+                    return;
+                }
+                const imageGenToken = String(imageProviderKeys['sta1n-nai'] || '').trim();
                 if (!imageGenToken) {
                     quotaValue.value = 0;
                     return;
                 }
-                const baseUrl = IMAGE_GEN_BASE_URL;
-                const response = await fetch(`${baseUrl}/api/api/getUser`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ toUserId: imageGenToken })
+                const result = await imageGenerationService.fetchBalance('sta1n-nai', {
+                    snapshot: { ...getImageProviderSlot('sta1n-nai'), key: imageGenToken }
                 });
-                const data = await response.json();
-                if (data.status === 'ok' && data.type === 'sta1n') {
-                    const val = Number.parseInt(data.data?.value, 10);
-                    if (!Number.isFinite(val)) throw new Error('Invalid quota value');
-                    quotaValue.value = val;
-                } else {
+                if (result?.supported === false || !Number.isFinite(Number(result?.balance))) {
                     quotaError.value = true;
+                } else {
+                    quotaValue.value = Number(result.balance);
                 }
             } catch (e) {
                 console.error('Quota fetch error:', e);
@@ -347,7 +355,8 @@ const app = createApp({
         const modelSearchQuery = ref('');
         const activeModelTag = ref('all');
         const characterSearchQuery = ref('');
-        const availableModels = ref([]);
+        const selectorProviderId = ref('');
+        const modelCatalogs = reactive(new Map());
         const toasts = ref([]);
         let toastIdSeed = 0;
         const chatContainer = ref(null);
@@ -588,7 +597,11 @@ const app = createApp({
             apiProviderId: DEFAULT_API_PROVIDER_ID,
             apiProviderKeys: {},
             customApiUrl: '',
-            model: DEFAULT_API_CONFIG.qualityModel,
+            model: DEFAULT_API_CONFIG.model,
+            chatProviderId: '',
+            assistModel: '',
+            assistProviderId: '',
+            assistReasoningEffort: 'none',
             contextSize: MAX_CONTEXT_SIZE,
             temperature: 1.0,
             reasoningEffort: '',
@@ -598,30 +611,673 @@ const app = createApp({
             useCharacterBackground: true,
             immersiveMode: false,
             showLatestUsageBar: false,
+            showAnkoButton: false,
             preventTruncation: false,
             styleFilterEnabled: true,
+            replyAssistEnabled: true,
             uiTemplateEnabled: false,
             uiTemplateModel: '',
             uiTemplateAnalysisDepth: 4,
             uiTemplateInjectContext: false,
             uiTemplateMainModelAnalysis: true,
             fontSize: window.innerWidth > 768 ? 16 : 14,
-            imageGenKey: '',
+            ...RPHubImageProviders.createDefaultSettingsFragment(),
             imageStyle: 'vertical',
             customImageArtists: '',
             imageModel: 'nai-diffusion-4-5-full',
             imageSize: '竖图',
             imageGenCount: 2,
+            // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
-            fastModel: DEFAULT_API_CONFIG.fastModel
+            fastModel: DEFAULT_API_CONFIG.fastModel,
+            updateChannel: 'stable',
+            updateNotifyChannel: 'both'
         });
+
+        // --- App Update Settings ---
+        const UPDATE_CHANNEL_SELECTED_KEY = window.RPHubUpdateCheck?.UPDATE_CHANNEL_SELECTED_KEY
+            || 'rphub:update-channel-selected:momijineko';
+        const UPDATE_NOTIFY_CHANNEL_KEY = 'rphub:update-notify-channel:momijineko';
+        const readStoredNotifyChannel = () => {
+            try {
+                const value = localStorage.getItem(UPDATE_NOTIFY_CHANNEL_KEY);
+                return value === 'both' || value === 'in-app' || value === 'system' ? value : '';
+            } catch {
+                return '';
+            }
+        };
+        const storedNotifyChannel = readStoredNotifyChannel();
+        if (storedNotifyChannel) settings.updateNotifyChannel = storedNotifyChannel;
+        const getNativeUpdaterPlugin = () => (window.RPHubUpdateCheck?.getNativeUpdater?.() || null);
+        const isNativeApp = ref(Boolean(window.RPHubUpdateCheck?.isNativeUpdaterAvailable?.()));
+        const updateAppInfo = ref(null);
+        const updateCheckState = ref(null);
+        const updateChecking = ref(false);
+        const notificationPermissionState = ref('not_required');
+        const updateChannelOptions = [
+            { value: 'stable', label: '仅正式版' },
+            { value: 'dev', label: '包含开发版（含正式版）' },
+            { value: 'off', label: '关闭自动检查' }
+        ];
+        const updateNotifyChannelOptions = [
+            { value: 'both', label: '应用内弹窗 + 系统通知' },
+            { value: 'in-app', label: '仅应用内弹窗' },
+            { value: 'system', label: '仅系统通知' }
+        ];
+        const currentAppVersionText = computed(() => {
+            const info = updateAppInfo.value;
+            if (isNativeApp.value && info?.versionName) {
+                return info.versionCode !== undefined && info.versionCode !== null
+                    ? `${info.versionName} (${info.versionCode})` : info.versionName;
+            }
+            return info?.versionName || latestUpdateConfig.forkVersion || '';
+        });
+        const notificationPermissionText = computed(() => ({
+            granted: '已授权',
+            prompt: '未授权（可请求授权）',
+            denied: '已拒绝（需前往系统设置开启）',
+            not_required: '当前系统无需申请'
+        }[notificationPermissionState.value] || notificationPermissionState.value));
+        const showNotificationPermissionGuide = computed(() => isNativeApp.value
+            && (settings.updateNotifyChannel === 'both' || settings.updateNotifyChannel === 'system'));
+        const updateReleaseUrl = computed(() => {
+            if (settings.updateChannel === 'off') return '';
+            const state = updateCheckState.value;
+            if (!state) return '';
+            const checkApi = window.RPHubUpdateCheck;
+            if (!checkApi) return '';
+            const version = state.latestVersion || state.version;
+            const rawTag = state.latestTag || state.tag
+                || (version ? `${checkApi.TAG_PREFIX || 'momijineko-v'}${version}` : '');
+            const parsed = checkApi.parseVersionTag?.(rawTag);
+            // Only a validated tag may produce a release link.
+            return parsed ? (checkApi.buildReleaseUrl?.(parsed.tag) || '') : '';
+        });
+        const updateStatusText = computed(() => {
+            if (settings.updateChannel === 'off') return '已关闭自动检查，如需检查请先选择发布通道';
+            if (updateChecking.value) return '正在检查更新…';
+            const state = updateCheckState.value;
+            if (!state) return '尚未检查更新';
+            const version = state.latestVersion || state.version || '';
+            switch (state.status) {
+                case 'up_to_date': return '已是最新版本';
+                case 'update_available': return `发现新版本 ${version}`;
+                case 'disabled': return '已关闭自动检查，如需检查请先选择发布通道';
+                case 'rate_limited':
+                case 'error': return `检查失败：${state.message || state.status}`;
+                default: return '';
+            }
+        });
+        const updateLastCheckedText = computed(() => {
+            const checkedAt = Number(updateCheckState.value?.checkedAt);
+            return Number.isFinite(checkedAt) && checkedAt > 0
+                ? `上次检查：${new Date(checkedAt).toLocaleString()}` : '';
+        });
+        const refreshNotificationPermission = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            if (!isNativeApp.value || !plugin?.getNotificationPermission) return;
+            try {
+                const result = await plugin.getNotificationPermission();
+                if (result?.state) notificationPermissionState.value = result.state;
+            } catch { /* Permission query is best-effort. */ }
+        };
+        // Returning from the system settings page must refresh the cached permission state.
+        const refreshNotificationPermissionOnVisible = () => {
+            if (document.hidden || !isNativeApp.value) return;
+            refreshNotificationPermission();
+        };
+        const handleUpdateAppInfo = (info) => {
+            if (!info) return;
+            updateAppInfo.value = info;
+            refreshNotificationPermission();
+        };
+        const handleUpdateChannelInit = (payload) => {
+            const channel = typeof payload === 'string' ? payload : payload?.channel;
+            if (!updateChannelOptions.some(option => option.value === channel)) return;
+            if (settings.updateChannel !== channel) settings.updateChannel = channel;
+        };
+        const handleUpdateCheckState = (state) => {
+            if (state) updateCheckState.value = state;
+        };
+        const onUpdateChannelChange = (value) => {
+            if (!updateChannelOptions.some(option => option.value === value)) return;
+            settings.updateChannel = value;
+            updateCheckState.value = null;
+            try { localStorage.setItem(UPDATE_CHANNEL_SELECTED_KEY, value); } catch { /* Ignore storage errors. */ }
+            if (typeof saveData === 'function') {
+                saveData({ saveChat: false, saveCharacters: false, saveMemories: false }).catch(() => {});
+            }
+            updateModalRef.value?.invalidateChannel?.(value);
+            updateModalRef.value?.syncNativeSettings({
+                channel: value, notifyChannel: settings.updateNotifyChannel
+            });
+        };
+        const checkAppUpdateNow = async () => {
+            if (updateChecking.value || settings.updateChannel === 'off') return;
+            const requestChannel = settings.updateChannel;
+            updateChecking.value = true;
+            try {
+                await updateModalRef.value?.syncNativeSettings({
+                    channel: requestChannel, notifyChannel: settings.updateNotifyChannel
+                });
+                // The settings write may have waited behind an older one: if the user switched
+                // channels meanwhile, neither the request nor its reply belongs to the current UI.
+                if (settings.updateChannel !== requestChannel) return;
+                const result = await updateModalRef.value?.checkNow({ force: true, triggerNotification: false });
+                if (result && settings.updateChannel === requestChannel) updateCheckState.value = result;
+            } catch (error) {
+                if (settings.updateChannel !== requestChannel) return;
+                updateCheckState.value = {
+                    status: 'error', checkedAt: Date.now(), message: error?.message || String(error)
+                };
+            } finally {
+                updateChecking.value = false;
+                refreshNotificationPermission();
+            }
+        };
+        const requestUpdateNotificationPermission = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            if (!plugin?.requestNotificationPermission) return;
+            try {
+                const result = await plugin.requestNotificationPermission();
+                if (result?.state) notificationPermissionState.value = result.state;
+            } catch (error) {
+                showToast('无法请求通知权限：' + (error?.message || String(error)), 'warning');
+            }
+        };
+        const openUpdateNotificationSettings = async () => {
+            const plugin = getNativeUpdaterPlugin();
+            try {
+                await plugin?.openNotificationSettings?.();
+            } catch (error) {
+                showToast('无法打开通知设置：' + (error?.message || String(error)), 'warning');
+            }
+        };
+        const openUpdateReleasePage = async (url) => {
+            const checkApi = window.RPHubUpdateCheck;
+            const targetUrl = checkApi?.isSafeReleaseUrl?.(url) ? url : updateReleaseUrl.value;
+            if (!targetUrl) return;
+            const plugin = getNativeUpdaterPlugin();
+            if (isNativeApp.value && plugin?.openReleasePage) {
+                try {
+                    await plugin.openReleasePage({ url: targetUrl });
+                    return;
+                } catch { /* Fall back to window.open below. */ }
+            }
+            window.open(targetUrl, '_blank', 'noopener,noreferrer');
+        };
+        watch(currentView, view => {
+            if (view === 'settings') refreshNotificationPermission();
+        });
+        watch(() => settings.updateNotifyChannel, notifyChannel => {
+            if (notifyChannel === 'both' || notifyChannel === 'in-app' || notifyChannel === 'system') {
+                try { localStorage.setItem(UPDATE_NOTIFY_CHANNEL_KEY, notifyChannel); } catch { /* Ignore storage errors. */ }
+            }
+            if (typeof saveData === 'function') {
+                saveData({ saveChat: false, saveCharacters: false, saveMemories: false }).catch(() => {});
+            }
+            updateModalRef.value?.syncNativeSettings({ channel: settings.updateChannel, notifyChannel });
+        });
+        if (isNativeApp.value) {
+            refreshNotificationPermission();
+        }
+
         const v5UnsupportedImageStyles = new Set(['r18', 'lolita25d', 'anime']);
         const availableImageStyleOptions = computed(() => settings.imageModel === 'nai-diffusion-5-full'
             ? imageStyleOptions.filter(option => !v5UnsupportedImageStyles.has(option.value))
             : imageStyleOptions);
+        const naturalStylePresets = RPHubImageProviders.NATURAL_STYLE_PRESETS || [];
+        const applyNaturalStylePreset = (prompt) => {
+            const slot = activeImageProviderConfig.value;
+            if (slot) slot.customImageArtists = String(prompt || '');
+        };
+        const onActiveProtocolStyleChange = (style) => {
+            const slot = activeImageProviderConfig.value;
+            if (!slot) return;
+            slot.style = style;
+            slot.stylePresetExplicit = true;
+        };
+        const activeProtocolImageStyleOptions = computed(() => {
+            const driver = activeImageProtocolDriver.value;
+            const model = String(activeImageProviderConfig.value?.model || '');
+            const isCustomSta1nSlot = String(settings.imageProviderId || '').startsWith('custom-') && driver === 'sta1n-nai';
+            if ((driver === 'novelai' || driver === 'sd-webui' || isCustomSta1nSlot) && model.includes('nai-diffusion-5')) {
+                return imageStyleOptions.filter(option => !v5UnsupportedImageStyles.has(option.value));
+            }
+            return imageStyleOptions;
+        });
         const getImageModelName = (value) => (imageModelOptions.find(option => option.value === value)?.label
             || imageModelOptions[0].label).replace(/（[^）]*）$/, '');
+
+        // --- Multi-provider image generation state ---
+        const imageProviderKeys = reactive({ 'sta1n-nai': '' });
+        const imageAssetStore = RPHubImageAssets?.createAssetStore?.({ dbName: 'RPHubDB', storeName: 'store' }) || null;
+        const imageObjectUrlRegistry = RPHubImageAssets?.createObjectUrlRegistry?.() || {
+            acquire: () => null, release: () => false, revokeAll: () => { }
+        };
+        const imageCacheStats = reactive({ count: 0, totalBytes: 0, orphanCount: 0 });
+        const imageCacheBusy = ref(false);
+        const formatImageCacheBytes = (bytes) => {
+            const value = Number(bytes) || 0;
+            if (value < 1024) return `${value} B`;
+            if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+            if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+            return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+        };
+        // Recently written asset IDs not yet flushed into persisted chat entries.
+        const recentImageAssetIds = reactive(new Set());
+        const lockedImageAssetStore = imageAssetStore ? {
+            ...imageAssetStore,
+            saveBlob: (blob, meta) => window.RPHubCloudBackup?.withImageAssetLock
+                ? window.RPHubCloudBackup.withImageAssetLock('media', async () => {
+                    const saved = await imageAssetStore.saveBlob(blob, meta);
+                    if (saved?.assetId) { recentImageAssetIds.add(saved.assetId); setTimeout(() => recentImageAssetIds.delete(saved.assetId), 120000); }
+                    return saved;
+                })
+                : imageAssetStore.saveBlob(blob, meta),
+            saveBase64: (base64, mime, meta) => window.RPHubCloudBackup?.withImageAssetLock
+                ? window.RPHubCloudBackup.withImageAssetLock('media', async () => {
+                    const saved = await imageAssetStore.saveBase64(base64, mime, meta);
+                    if (saved?.assetId) { recentImageAssetIds.add(saved.assetId); setTimeout(() => recentImageAssetIds.delete(saved.assetId), 120000); }
+                    return saved;
+                })
+                : imageAssetStore.saveBase64(base64, mime, meta)
+        } : null;
+        const getLiveImageRefs = () => ({
+            currentChat: chatHistory.value,
+            characters: characters.value,
+            activeBranches: storyBranches.value,
+            activeSessions: storySessions.value,
+            recentWrites: [...recentImageAssetIds].map(assetId => ({ assetId }))
+        });
+        const imageProviderKeyResolver = (providerId) => imageProviderKeys[providerId] || '';
+        const imageGenerationService = RPHubImageGeneration.createImageGenerationService({
+            providers: {
+                PRESETS: RPHubImageProviders.PRESETS,
+                get imageProviders() { return settings.imageProviders; }
+            },
+            keys: imageProviderKeyResolver,
+            assets: lockedImageAssetStore
+        });
+        window.RPHubImageService = { service: imageGenerationService, providers: RPHubImageProviders, keys: imageProviderKeys };
+
+        const getImageProviderSlot = (id) => settings.imageProviders[id] || {};
+        const activeImageProviderConfig = computed({
+            get: () => {
+                if (!settings.imageProviders[settings.imageProviderId]) {
+                    settings.imageProviders[settings.imageProviderId] = RPHubImageProviders.createDefaultProviderConfig(settings.imageProviderId);
+                }
+                return settings.imageProviders[settings.imageProviderId];
+            },
+            set: value => { settings.imageProviders[settings.imageProviderId] = value; }
+        });
+        const activeImageProvider = computed(() => activeImageProviderConfig.value);
+        const isCustomImageProvider = computed(() => String(settings.imageProviderId || '').startsWith('custom-'));
+        const activeImagePreset = computed(() => {
+            const id = settings.imageProviderId || '';
+            if (isCustomImageProvider.value) return RPHubImageProviders.PRESETS.custom;
+            return RPHubImageProviders.PRESETS[id] || null;
+        });
+        const activeImageProtocolDriver = computed(() => isCustomImageProvider.value
+            ? activeImageProviderConfig.value.driver
+            : (activeImagePreset.value?.driver || settings.imageProviderId));
+        const activeImageAllowedAuthTypes = computed(() => {
+            const preset = activeImagePreset.value || {};
+            const driverPreset = RPHubImageProviders.PRESETS[activeImageProtocolDriver.value] || {};
+            if (Array.isArray(driverPreset.supportedAuthTypes) && driverPreset.supportedAuthTypes.length) return driverPreset.supportedAuthTypes;
+            const slotAuth = activeImageProviderConfig.value?.supportedAuthTypes;
+            if (Array.isArray(slotAuth) && slotAuth.length) return slotAuth;
+            if (Array.isArray(preset.supportedAuthTypes) && preset.supportedAuthTypes.length) return preset.supportedAuthTypes;
+            if (isCustomImageProvider.value || preset.driver === 'openai-images' || preset.driver === 'aihubmix') {
+                return RPHubImageProviders.PRESETS.custom.supportedAuthTypes;
+            }
+            return ['none', 'bearer', 'api-key', 'basic'];
+        });
+        const showImageAuthFields = computed(() => {
+            const driver = activeImageProtocolDriver.value;
+            if (driver === 'sta1n-nai') return false;
+            return driver === 'openai-images' || driver === 'aihubmix' || driver === 'sd-webui' || driver === 'comfyui' || driver === 'novelai';
+        });
+        const imageProviderSelectOptions = computed(() => {
+            const presets = RPHubImageProviders.PRESETS || {};
+            const opts = Object.values(presets)
+                .filter(preset => preset && !preset.isTemplate)
+                .map(preset => ({ value: preset.id, label: preset.name || preset.id }));
+            for (const [id, cfg] of Object.entries(settings.imageProviders)) {
+                if (String(id).startsWith('custom-')) opts.push({ value: id, label: cfg.name ? `${cfg.name}（自定义）` : '自定义' });
+            }
+            return opts;
+        });
+        const imageDriverOptions = Object.entries(RPHubImageProviders.DRIVER_LABELS || {})
+            .map(([driverId, info]) => ({ value: driverId, label: `${info.label}（${driverId}）` }));
+        const allImageAuthTypeOptions = [
+            ...(RPHubImageProviders.AUTH_TYPE_OPTIONS || [
+                { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
+                { value: 'api-key', label: 'API Key（X-API-Key）' },
+                { value: 'basic', label: 'Basic Auth（用户名:密码）' },
+                { value: 'none', label: '无鉴权（none）' }
+            ])
+        ];
+        const imageAuthTypeOptions = computed(() => {
+            const allowed = activeImageAllowedAuthTypes.value;
+            return allImageAuthTypeOptions.filter(opt => allowed.includes(opt.value));
+        });
+        const showImageBaseUrlInput = computed(() => isCustomImageProvider.value
+            || settings.imageProviderId === 'sd-webui' || settings.imageProviderId === 'comfyui'
+            || activeImagePreset.value?.editableBaseUrl === true);
+        const aihubmixEndpointModeOptions = [
+            { value: 'unified', label: '统一接口 /ai/v1（默认）' },
+            { value: 'openai-legacy', label: '兼容接口 /v1' }
+        ];
+        const fetchedImageModels = ref([]);
+        const fetchedImageModelOptions = computed(() => fetchedImageModels.value.map(id => ({ value: id, label: id })));
+        const imageModelsLoading = ref(false);
+        const imageTestLoading = ref(false);
+        const imageTestPreviewUrl = ref('');
+        const imageTestError = ref('');
+        const customDomainKeyWarning = ref(false);
+        // Monotonic tokens guard async provider probes/model lists/test runs against stale provider switches.
+        // Epoch invalidates all operations on provider switch; per-kind seqs keep same-provider runs independent.
+        let providerEpoch = 0;
+        let imageProbeSeq = 0;
+        let imageModelsSeq = 0;
+        let imageTestSeq = 0;
+        let activeProbeAbortController = null;
+        let activeModelsAbortController = null;
+        let activeTestAbortController = null;
+        const customKeyBindingOrigins = new Map();
+        const cancelImageProviderOperations = () => {
+            providerEpoch += 1;
+            imageProbeSeq += 1;
+            imageModelsSeq += 1;
+            imageTestSeq += 1;
+            activeProbeAbortController?.abort();
+            activeModelsAbortController?.abort();
+            activeTestAbortController?.abort();
+            activeProbeAbortController = null;
+            activeModelsAbortController = null;
+            activeTestAbortController = null;
+            imageModelsLoading.value = false;
+            imageTestLoading.value = false;
+        };
+        const getImageProviderRequestOrigins = (slot) => {
+            const origins = new Set();
+            try {
+                const base = new URL(String(slot?.baseUrl || ''), window.location.href);
+                if (base.protocol === 'http:' || base.protocol === 'https:') origins.add(base.origin);
+            } catch (_) { /* invalid baseUrl */ }
+            const override = String(slot?.params?.endpointOverride || '').trim();
+            if (override) {
+                try {
+                    const resolved = new URL(override, origins.values().next().value || window.location.href);
+                    if (resolved.protocol === 'http:' || resolved.protocol === 'https:') origins.add(resolved.origin);
+                } catch (_) { /* invalid override */ }
+            }
+            return origins;
+        };
+        const isSameOriginSet = (a, b) => a.size === b.size && [...a].every(value => b.has(value));
+        const isImageKeyOriginBoundProvider = (providerId) => String(providerId || '').startsWith('custom-')
+            || providerId === 'sd-webui' || providerId === 'comfyui';
+        const rememberCustomKeyBindingOrigin = (providerId, slot) => {
+            if (!isImageKeyOriginBoundProvider(providerId)) return;
+            const key = String(imageProviderKeys[providerId] || '').trim();
+            if (key) customKeyBindingOrigins.set(providerId, { key, origins: getImageProviderRequestOrigins(slot) });
+            else customKeyBindingOrigins.delete(providerId);
+        };
+        const revokeCustomKeyIfDomainChanged = (providerId) => {
+            if (!isImageKeyOriginBoundProvider(providerId)) return false;
+            const bound = customKeyBindingOrigins.get(providerId);
+            const currentKey = String(imageProviderKeys[providerId] || '').trim();
+            if (!bound || !currentKey || bound.key !== currentKey) {
+                if (currentKey) rememberCustomKeyBindingOrigin(providerId, settings.imageProviders[providerId]);
+                return false;
+            }
+            if (isSameOriginSet(bound.origins, getImageProviderRequestOrigins(settings.imageProviders[providerId]))) return false;
+            imageProviderKeys[providerId] = '';
+            customKeyBindingOrigins.delete(providerId);
+            customDomainKeyWarning.value = providerId === settings.imageProviderId;
+            clearTimeout(imageKeysSaveTimer);
+            imageKeysSaveTimer = null;
+            saveImageProviderKeysNow().catch(error => console.error('Clear changed-domain key failed:', error));
+            return true;
+        };
+
+        const activeImageProviderKey = computed({
+            get: () => imageProviderKeys[settings.imageProviderId] || '',
+            set: value => {
+                const id = settings.imageProviderId;
+                imageProviderKeys[id] = String(value || '');
+                rememberCustomKeyBindingOrigin(id, settings.imageProviders[id]);
+                if (id === 'sta1n-nai') fetchQuota();
+            }
+        });
+
+        const ensureActiveImageProviderSlot = () => {
+            const id = settings.imageProviderId || 'sta1n-nai';
+            if (!settings.imageProviders[id]) {
+                settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            }
+            const slot = settings.imageProviders[id];
+            if (!slot.params || typeof slot.params !== 'object' || Array.isArray(slot.params)) slot.params = {};
+            if (!(id in imageProviderKeys)) imageProviderKeys[id] = '';
+            return slot;
+        };
+
+        watch(() => settings.imageProviderId, id => {
+            if (!id) return;
+            ensureActiveImageProviderSlot();
+        }, { flush: 'sync' });
+
+        const revokeImageTestPreviewUrl = () => {
+            if (imageTestPreviewUrl.value && String(imageTestPreviewUrl.value).startsWith('blob:')) {
+                try { URL.revokeObjectURL(imageTestPreviewUrl.value); } catch (_) { }
+            }
+            imageTestPreviewUrl.value = '';
+        };
+
+        const onImageProviderSelectChange = (id) => {
+            if (!id) return;
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            if (id === 'custom') {
+                addCustomImageProvider();
+                return;
+            }
+            if (!settings.imageProviders[id]) settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            settings.imageProviderId = id;
+            ensureActiveImageProviderSlot();
+            rememberCustomKeyBindingOrigin(id, settings.imageProviders[id]);
+            fetchedImageModels.value = [];
+            customDomainKeyWarning.value = false;
+            imageTestError.value = '';
+            imageGenStatus.value = 'unknown';
+            checkImageGenStatus();
+            if (id === 'sta1n-nai') fetchQuota();
+        };
+
+        const addCustomImageProvider = () => {
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            const id = RPHubImageProviders.createCustomProviderId();
+            settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id, {
+                name: `自定义站点 ${Object.keys(settings.imageProviders).filter(k => k.startsWith('custom-')).length + 1}`
+            });
+            imageProviderKeys[id] = '';
+            settings.imageProviderId = id;
+            ensureActiveImageProviderSlot();
+            fetchedImageModels.value = [];
+            customDomainKeyWarning.value = false;
+            imageGenStatus.value = 'unknown';
+        };
+
+        const deleteActiveCustomImageProvider = () => {
+            if (!isCustomImageProvider.value) return;
+            cancelImageProviderOperations();
+            const id = settings.imageProviderId;
+            delete settings.imageProviders[id];
+            delete imageProviderKeys[id];
+            customKeyBindingOrigins.delete(id);
+            saveImageProviderKeysNow().catch(() => { });
+            settings.imageProviderId = 'sta1n-nai';
+            ensureActiveImageProviderSlot();
+            onImageProviderSelectChange('sta1n-nai');
+        };
+
+        const onCustomBaseUrlChange = (event) => {
+            const id = settings.imageProviderId;
+            if (revokeCustomKeyIfDomainChanged(id)) {
+                showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
+            } else if (String(imageProviderKeys[id] || '').trim()) {
+                customDomainKeyWarning.value = true;
+            }
+            if (event?.target) event.target.dataset.domainChanged = '1';
+        };
+
+        const onAihubmixEndpointModeChange = (mode) => {
+            const slot = ensureActiveImageProviderSlot();
+            slot.params.endpointMode = mode;
+            slot.baseUrl = mode === 'openai-legacy' ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1';
+        };
+
+        const updateImageProviderParam = (key, value) => {
+            const providerId = settings.imageProviderId;
+            const slot = ensureActiveImageProviderSlot();
+            if ((key === 'endpointOverride' || key === 'negativePrompt') && !String(value || '').trim()) {
+                delete slot.params[key];
+            } else {
+                slot.params[key] = value;
+            }
+            if (key === 'endpointOverride' && revokeCustomKeyIfDomainChanged(providerId)) {
+                showToast('端点覆盖域名已变更，旧 API 密钥已停用，请重新输入密钥', 'warning');
+            }
+        };
+
+        const buildImageSnapshot = (providerId = settings.imageProviderId) => {
+            const slot = { ...(settings.imageProviders[providerId] || {}) };
+            slot.params = { ...(slot.params || {}) };
+            return {
+                ...slot,
+                key: imageProviderKeys[providerId] || ''
+            };
+        };
+
+        const probeActiveImageProvider = async (notifyToast = false) => {
+            activeProbeAbortController?.abort();
+            const controller = new AbortController();
+            activeProbeAbortController = controller;
+            const requestId = ++imageProbeSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId;
+            ensureActiveImageProviderSlot();
+            const snapshot = buildImageSnapshot(providerId);
+            const isCurrent = () => requestId === imageProbeSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageGenStatus.value = 'checking';
+            const startTime = performance.now();
+            let probeAuthUnverified = false;
+            try {
+                const result = await imageGenerationService.probe(providerId, { snapshot, signal: controller.signal });
+                if (!isCurrent()) return;
+                if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
+                probeAuthUnverified = Boolean(result && result.authVerified === false);
+                imageGenStatus.value = probeAuthUnverified ? 'reachable' : 'connected';
+                imageGenLatency.value = Math.round(performance.now() - startTime);
+            } catch (error) {
+                if (!isCurrent()) return;
+                imageGenStatus.value = 'error';
+            }
+            if (isCurrent() && notifyToast) {
+                if (imageGenStatus.value === 'reachable') {
+                    showToast('生图服务可达，但鉴权尚未验证', 'warning');
+                } else {
+                    showToast(imageGenStatus.value === 'connected' ? '生图服务连接正常' : '生图服务连接失败', imageGenStatus.value === 'connected' ? 'success' : 'error');
+                }
+            }
+        };
+
+        const fetchActiveImageModels = async () => {
+            if (imageModelsLoading.value) return;
+            activeModelsAbortController?.abort();
+            const controller = new AbortController();
+            activeModelsAbortController = controller;
+            const requestId = ++imageModelsSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId;
+            ensureActiveImageProviderSlot();
+            const snapshot = buildImageSnapshot(providerId);
+            const isCurrent = () => requestId === imageModelsSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageModelsLoading.value = true;
+            try {
+                const result = await imageGenerationService.listModels(providerId, { snapshot, signal: controller.signal });
+                if (!isCurrent()) return;
+                if (result?.supported === false) {
+                    showToast('当前协议不支持获取模型列表，请手动输入模型 ID', 'warning');
+                } else {
+                    fetchedImageModels.value = result?.models || [];
+                    showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                }
+            } catch (error) {
+                if (!isCurrent() || error?.name === 'AbortError') return;
+                showToast('获取模型失败：' + RPHubImageGeneration.sanitizeError(error, [snapshot.key]), 'error', 5000);
+            } finally {
+                if (activeModelsAbortController === controller) {
+                    activeModelsAbortController = null;
+                    imageModelsLoading.value = false;
+                }
+            }
+        };
+
+        const testActiveImageProvider = async () => {
+            if (imageTestLoading.value) return;
+            const providerId = settings.imageProviderId;
+            const confirmed = await showVueConfirmModal('测试生图', '测试生图会向当前生图服务商提交一次真实请求，可能产生费用。确定继续吗？');
+            if (!confirmed || settings.imageProviderId !== providerId) return;
+            activeTestAbortController?.abort();
+            const controller = new AbortController();
+            activeTestAbortController = controller;
+            const requestId = ++imageTestSeq;
+            const epoch = providerEpoch;
+            const isCurrent = () => requestId === imageTestSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageTestLoading.value = true;
+            imageTestError.value = '';
+            revokeImageTestPreviewUrl();
+            const slot = ensureActiveImageProviderSlot();
+            try {
+                const record = await imageGenerationService.generate({
+                    purpose: 'test',
+                    providerId,
+                    persistAsset: false,
+                    snapshot: buildImageSnapshot(providerId),
+                    prompt: '1girl, solo, looking at viewer, simple background',
+                    tag: '1girl, solo, looking at viewer, simple background',
+                    model: slot.model,
+                    size: slot.size || slot.defaultSize,
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                    seed: slot.params?.seed,
+                    customArtists: RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists),
+                    signal: controller.signal,
+                    fresh: true,
+                    pollIntervalMs: 150
+                });
+                if (!isCurrent()) return;
+                if (record.status !== 'done') {
+                    imageTestError.value = record.error || '生成失败';
+                    showToast('测试生图失败：' + imageTestError.value, 'error', 5000);
+                    return;
+                }
+                if (record.blob) imageTestPreviewUrl.value = URL.createObjectURL(record.blob);
+                else imageTestPreviewUrl.value = record.imageUrl || record.displayUrl || '';
+                showToast('测试生图成功' + (record.warning ? '（本地缓存提示：' + record.warning + '）' : ''), 'success');
+            } finally {
+                if (activeTestAbortController === controller) {
+                    activeTestAbortController = null;
+                    imageTestLoading.value = false;
+                }
+            }
+        };
         const normalizeFontSize = (value) => {
             const size = Number(value);
             return Number.isFinite(size) ? Math.max(fontSizeRange.min, Math.min(fontSizeRange.max, Math.round(size))) : 16;
@@ -635,11 +1291,13 @@ const app = createApp({
             icon: ''
         };
         const customApiProviderOptions = [customApiProviderOption];
+        const modelProviders = [...apiProviderOptions, ...customApiProviderOptions];
         const isCustomApiProviderId = (id) => id === 'custom';
         const normalizeApiProviderUrl = (url) => String(url || '').replace(/\/+$/, '').toLowerCase();
         const getApiProviderById = (id) => apiProviderOptions.find(provider => provider.id === id);
         const getApiProviderByUrl = (url) => {
             const currentUrl = normalizeApiProviderUrl(url);
+            if (currentUrl === 'https://sta1n.ai/v1') return getApiProviderById('sta1n');
             return apiProviderOptions.find(provider => normalizeApiProviderUrl(provider.apiUrl) === currentUrl);
         };
         const syncCurrentApiKeyToProvider = () => {
@@ -660,7 +1318,7 @@ const app = createApp({
                 settings.apiProviderKeys.custom = settings.apiKey || settings.apiProviderKeys.custom2 || '';
             }
             delete settings.apiProviderKeys.custom2;
-            [...apiProviderOptions, ...customApiProviderOptions].forEach(provider => {
+            modelProviders.forEach(provider => {
                 if (typeof settings.apiProviderKeys[provider.id] !== 'string') {
                     settings.apiProviderKeys[provider.id] = '';
                 }
@@ -716,18 +1374,197 @@ const app = createApp({
             }
         });
 
+        const providerConnection = id => {
+            const provider = modelProviders.find(item => item.id === id);
+            if (!provider) return { apiUrl: '', apiKey: '' };
+            if (id === settings.apiProviderId) return { apiUrl: settings.apiUrl, apiKey: settings.apiKey };
+            return {
+                apiUrl: isCustomApiProviderId(id) ? settings.customApiUrl : provider.apiUrl,
+                apiKey: settings.apiProviderKeys[id] || ''
+            };
+        };
+        const chatProviderId = computed(() => settings.chatProviderId || settings.apiProviderId);
+        const workshopSelection = ref(null);
+        const workshopModel = computed(() => workshopSelection.value || {
+            providerId: chatProviderId.value, model: settings.model
+        });
+        const workshopConnection = computed(() => providerConnection(workshopModel.value.providerId));
+        const modelRoutes = {
+            model: { label: '聊天主模型', provider: 'chatProviderId', effort: 'reasoningEffort' },
+            assistModel: { label: '安科与回复建议模型', provider: 'assistProviderId', effort: 'assistReasoningEffort' }
+        };
+        const modelProviderId = target => target !== 'model' && settings[target]
+            ? settings[modelRoutes[target].provider] : chatProviderId.value;
+        const resolveModel = target => {
+            const route = modelRoutes[target];
+            const providerId = modelProviderId(target);
+            return {
+                ...providerConnection(providerId), providerId,
+                model: settings[target] || settings.model,
+                reasoningEffort: settings[route.effort]
+            };
+        };
+
+        const getGeneratorIframe = () => document.querySelector('iframe[src*="character/index.html"]');
+        const isTrustedGeneratorEvent = (event) => {
+            const iframe = getGeneratorIframe();
+            if (!iframe || !event.source || event.source !== iframe.contentWindow) return false;
+            const expectedOrigin = new URL(iframe.src, window.location.href).origin;
+            if (expectedOrigin === 'null') return event.origin === 'null' || event.origin === 'file://' || event.origin === '';
+            return event.origin === expectedOrigin;
+        };
+        const getGeneratorPostTargetOrigin = () => {
+            const iframe = getGeneratorIframe();
+            if (!iframe) return null;
+            const expectedOrigin = new URL(iframe.src, window.location.href).origin;
+            return expectedOrigin === 'null' ? 'file://' : expectedOrigin;
+        };
+
+        // Only non-sensitive image provider state is ever sent to the workshop iframe (never image API keys).
+        const buildWorkshopImageProviderState = () => {
+            const id = settings.imageProviderId || 'sta1n-nai';
+            const slot = settings.imageProviders[id] || {};
+            const styleLabel = imageStyleOptions.find(option => option.value === (slot.style || settings.imageStyle))?.label;
+            return {
+                type: 'IMAGE_PROVIDER_STATE',
+                state: {
+                    providerId: id,
+                    providerName: slot.name || RPHubImageProviders.PRESETS[id]?.name || '自定义',
+                    configured: slot.authType === 'none' || Boolean(String(imageProviderKeys[id] || '').trim()),
+                    supportsBalance: id === 'sta1n-nai',
+                    supportsStyles: id === 'sta1n-nai',
+                    driver: slot.driver || 'sta1n-nai',
+                    model: slot.model || settings.imageModel,
+                    modelLabel: getImageModelName(slot.model || settings.imageModel),
+                    styleLabel: styleLabel || ''
+                }
+            };
+        };
+
         const syncSettingsToGenerator = () => {
-            const iframe = document.querySelector('iframe[src*="character"]');
+            const iframe = getGeneratorIframe();
             if (iframe && iframe.contentWindow) {
                 try {
                     const syncData = {
                         type: 'SYNC_SETTINGS',
-                        settings: JSON.parse(JSON.stringify(settings))
+                        settings: {
+                            ...workshopConnection.value, ...workshopModel.value
+                        }
                     };
                     iframe.contentWindow.postMessage(syncData, '*');
+                    iframe.contentWindow.postMessage(buildWorkshopImageProviderState(), '*');
                 } catch (e) {
                     console.error('Settings sync failed:', e);
                 }
+            }
+        };
+
+        const workshopImageControllers = new Map();
+        const workshopObjectUrls = new Map();
+        const SIGNED_OR_QUERY_RE = /[?#]/;
+        const resolveWorkshopPublicImageUrl = (value) => {
+            if (typeof value !== 'string' || !value.trim()) return '';
+            try {
+                const url = new URL(value.trim());
+                if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+                if (url.username || url.password) return '';
+                for (const key of url.searchParams.keys()) {
+                    if (/token|key|auth|secret|password|sign|credential|session|ticket/i.test(key)) return '';
+                }
+                // Protected task endpoints still require auth even after query params were stripped.
+                if (/\/api\/jobs(?:\/[^/]+(?:\/content)?)?\/?$/i.test(url.pathname) || /\/generate\/?$/i.test(url.pathname)) return '';
+                url.hash = '';
+                return url.href;
+            } catch (_) {
+                return '';
+            }
+        };
+        const handleWorkshopImageRequest = async (event) => {
+            if (!isTrustedGeneratorEvent(event)) return;
+            const { requestId } = event.data || {};
+            if (typeof requestId !== 'string' || !/^[\w-]{1,80}$/.test(requestId)) return;
+            const targetOrigin = event.origin === 'null' ? '*' : event.origin;
+            const reply = payload => {
+                try { event.source.postMessage({ type: 'IMAGE_GENERATE_RESULT', requestId, ...payload }, targetOrigin); }
+                catch (error) { console.warn('Workshop image result reply failed:', error); }
+            };
+            // Cancel any previous request with the same ID, then start a fresh generation.
+            workshopImageControllers.get(requestId)?.abort();
+            const controller = new AbortController();
+            workshopImageControllers.set(requestId, controller);
+            try {
+                const providerId = settings.imageProviderId;
+                const slot = settings.imageProviders[providerId] || {};
+                const isSta1nNai = slot.driver === 'sta1n-nai';
+                const customArtists = providerId === 'sta1n-nai'
+                    ? (slot.customImageArtists ?? settings.customImageArtists ?? '')
+                    : (slot.customImageArtists ?? '');
+                const style = providerId === 'sta1n-nai'
+                    ? (slot.style ?? settings.imageStyle ?? 'vertical')
+                    : (slot.style ?? '');
+                const record = await imageGenerationService.generate({
+                    purpose: 'avatar',
+                    providerId,
+                    // Workshop avatars are saved as data URLs on the character card; do not leave orphan IDB blobs.
+                    persistAsset: false,
+                    prompt: String(event.data.tag || ''),
+                    tag: String(event.data.tag || ''),
+                    model: slot.model,
+                    // Workshop avatar keeps fixed portrait dimensions instead of following chat image size.
+                    size: isSta1nNai ? '竖图' : (slot.size || slot.defaultSize || '竖图'),
+                    style,
+                    customArtists,
+                    customImageArtists: customArtists,
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                    seed: slot.params?.seed,
+                    snapshot: buildImageSnapshot(providerId),
+                    fresh: Boolean(event.data.fresh),
+                    signal: controller.signal
+                });
+                if (controller.signal.aborted) {
+                    reply({ status: 'cancelled', error: '已取消' });
+                    return;
+                }
+                if (record.status !== 'done') {
+                    reply({ status: 'failed', error: RPHubImageGeneration.sanitizeError(record.error || '生图失败', [imageProviderKeys[settings.imageProviderId]]) });
+                    return;
+                }
+                const payload = { status: 'done', providerId: record.providerId };
+                if (record.blob) {
+                    // Never send token-bearing displayUrl over postMessage; send blob/dataUrl or credential-free URL only.
+                    payload.blob = record.blob;
+                    try {
+                        payload.dataUrl = await cardUtils.blobToDataUrl(record.blob);
+                    } catch (_) { /* blob transfer still available */ }
+                    reply(payload);
+                } else {
+                    // Only public, credential-free http(s) image URLs may cross postMessage; never send displayUrl
+                    // or protected task endpoints (even with token stripped, they are still authenticated job URLs).
+                    if (typeof record.dataUrl === 'string' && /^data:image\//i.test(record.dataUrl)) {
+                        payload.dataUrl = record.dataUrl;
+                        reply(payload);
+                        return;
+                    }
+                    // When CORS blocked downloading a signed/query-authenticated URL, record.imageUrl may be the
+                    // stripped fallback URL (and record.displayUrl carries the stripped query or original signed URL).
+                    // Never return that de-signed URL as a public image link; fail so the workshop keeps its old avatar.
+                    const fallbackUrl = typeof record.displayUrl === 'string' ? record.displayUrl : '';
+                    const strippedSignedFallback = !record.blob
+                        && (record.imageUrlStripped === true
+                            || SIGNED_OR_QUERY_RE.test(record.imageUrl || '')
+                            || SIGNED_OR_QUERY_RE.test(fallbackUrl));
+                    const safeUrl = strippedSignedFallback ? '' : resolveWorkshopPublicImageUrl(record.imageUrl);
+                    if (safeUrl) {
+                        payload.imageUrl = safeUrl;
+                        reply(payload);
+                    } else {
+                        reply({ status: 'failed', error: '图片数据不可读取（跨域受限且无可用图像数据），已保留原头像' });
+                    }
+                }
+            } catch (error) {
+                reply({ status: 'failed', error: RPHubImageGeneration.sanitizeError(error, [imageProviderKeys[settings.imageProviderId]]) });
+            } finally {
+                if (workshopImageControllers.get(requestId) === controller) workshopImageControllers.delete(requestId);
             }
         };
 
@@ -786,9 +1623,26 @@ const app = createApp({
                 return;
             }
 
-            if (event.data && event.data.type === 'WORKSHOP_READY') {
-                if (event.source !== document.querySelector('iframe[src*="character/index.html"]')?.contentWindow) return;
-                syncSettingsToGenerator();
+            if (event.data?.type === 'IMAGE_GENERATE_REQUEST') {
+                if (!isTrustedGeneratorEvent(event)) return;
+                handleWorkshopImageRequest(event);
+                return;
+            }
+            if (event.data?.type === 'IMAGE_GENERATE_CANCEL') {
+                if (!isTrustedGeneratorEvent(event)) return;
+                const requestId = event.data.requestId;
+                if (typeof requestId === 'string') workshopImageControllers.get(requestId)?.abort();
+                return;
+            }
+
+            if (event.data?.type === 'WORKSHOP_READY' || event.data?.type === 'WORKSHOP_SELECT_MODEL') {
+                if (event.source !== getGeneratorIframe()?.contentWindow) return;
+                if (event.data.type === 'WORKSHOP_SELECT_MODEL') openModelSelector('workshopModel');
+                else {
+                    workshopSelection.value = null;
+                    syncSettingsToGenerator();
+                }
+                return;
             }
 
             if (event.data?.type === 'WORKSHOP_IMPORT_AND_PLAY') {
@@ -840,50 +1694,20 @@ const app = createApp({
             }
         });
 
-        watch(() => [settings.apiUrl, settings.apiKey, settings.model], ([, , newModel]) => {
-            if (newModel !== settings.fastModel && newModel !== settings.balancedModel) {
-                settings.qualityModel = newModel; // 确保 qualityModel 也同步更新
-            }
+        watch(() => [workshopConnection.value, workshopModel.value.model], syncSettingsToGenerator);
+        watch(() => [settings.imageProviderId, settings.imageProviders, imageProviderKeys[settings.imageProviderId]],
+            () => {
+                // If a custom provider's baseUrl or endpointOverride origin changes while a key is bound, drop the old key.
+                for (const id of Object.keys(settings.imageProviders || {})) {
+                    if (String(id).startsWith('custom-') || id === 'sd-webui' || id === 'comfyui') revokeCustomKeyIfDomainChanged(id);
+                }
+                const iframe = getGeneratorIframe();
+                if (!iframe?.contentWindow) return;
+                try { iframe.contentWindow.postMessage(buildWorkshopImageProviderState(), '*'); } catch (_) { }
+            }, { deep: true });
 
-
-
-            // Update currentModelMode based on the actual selected model
-            if (newModel === settings.fastModel) {
-                currentModelMode.value = 'fast';
-            } else if (newModel === settings.balancedModel) {
-                currentModelMode.value = 'balanced';
-            } else {
-                currentModelMode.value = 'quality';
-            }
-
-            syncSettingsToGenerator();
-        });
-
-        // Watch image gen and model settings for sync
-        watch(() => [settings.imageGenKey, settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageGenCount, settings.qualityModel, settings.balancedModel, settings.fastModel, settings.uiTemplateModel], () => {
-            syncSettingsToGenerator();
-        });
-
-        const currentModelMode = ref('quality');
         const isGeminiModel = computed(() => /gemini/i.test(String(settings.model || '')));
         const isTruncationEnabled = computed(() => isGeminiModel.value && settings.preventTruncation);
-        const modelMode = computed({
-            get: () => {
-                return currentModelMode.value;
-            },
-            set: (val) => {
-                currentModelMode.value = val;
-                if (val === 'fast') {
-                    settings.model = settings.fastModel;
-                } else if (val === 'balanced') {
-                    settings.model = settings.balancedModel;
-                } else {
-                    settings.model = settings.qualityModel;
-                }
-                showModelSelector.value = false;
-                showChatModelSelector.value = false;
-            }
-        });
         const reasoningEffortOptions = [
             { value: 'none', label: '关闭' },
             { value: 'low', label: '低（Low）' },
@@ -897,15 +1721,20 @@ const app = createApp({
             set: index => { settings.reasoningEffort = reasoningEffortOptions[index]?.value || ''; }
         });
         const reasoningEffortLabel = computed(() => reasoningEffortOptions[reasoningEffortSlider.value].label);
-        const chatModelSlots = computed(() => [
-            { mode: 'quality', model: settings.qualityModel },
-            { mode: 'balanced', model: settings.balancedModel },
-            { mode: 'fast', model: settings.fastModel }
-        ]);
-        const selectChatModelSlot = (slot) => {
-            if (!slot?.model) return;
-            currentModelMode.value = slot.mode;
-            settings.model = slot.model;
+        const normalizeModelSettings = () => {
+            const modelId = value => typeof value === 'string' ? value.trim() : '';
+            settings.model = [settings.model, settings.qualityModel, settings.balancedModel, settings.fastModel]
+                .map(modelId).find(Boolean) || '';
+            for (const [target, { provider, effort }] of Object.entries(modelRoutes)) {
+                settings[target] = modelId(settings[target]);
+                if (settings[provider] === 'custom2') settings[provider] = 'custom';
+                if (!settings[target]) settings[provider] = '';
+                else if (!settings[provider]) settings[provider] = settings.apiProviderId;
+                if (settings[effort] === 'xhigh') settings[effort] = 'max';
+                if (!reasoningEffortOptions.some(option => option.value === settings[effort])) {
+                    settings[effort] = target === 'model' ? '' : 'none';
+                }
+            }
         };
 
 
@@ -1358,12 +2187,21 @@ const app = createApp({
         const editingActiveTool = reactive({ id: undefined, data: {} });
 
         const showContextViewerModal = ref(false);
+        const showSessionManagerModal = ref(false);
+        const showSessionNameEditor = ref(false);
+        const sessionNameDraft = ref('');
+        const storySessions = ref([]);
+        const activeStorySessionId = ref(STORY_SESSION_MAIN_ID);
+        const selectedStorySessionId = ref(STORY_SESSION_MAIN_ID);
+        const storySessionSwitching = ref(false);
+        const switchingConversation = computed(() => storySessionSwitching.value || switchingCharacterIndex.value !== -1);
         const showStoryBranchModal = ref(false);
         const showStoryBranchNameEditor = ref(false);
         const storyBranchNameDraft = ref('');
         const storyBranches = ref([]);
         const activeStoryBranchId = ref('main');
-        const storyBranchSwitching = ref(false);
+        // Both operations replace the same chat, memory and template state.
+        const storyBranchSwitching = storySessionSwitching;
         const selectedStoryBranchId = ref('main');
         const storyRouteMapDragging = ref(false);
         let storyRouteDragState = null;
@@ -1374,7 +2212,7 @@ const app = createApp({
             (total, message) => total + String(message?.content || '').length,
             0
         ));
-        const CHARACTER_SCOPED_STORAGE_NAMES = ['chat', 'classic_memories', 'branches'];
+        const CHARACTER_SCOPED_STORAGE_NAMES = ['chat', 'classic_memories', 'branches', 'sessions'];
         const {
             clearTokenUsageHistory,
             displayedTokenUsageHistory,
@@ -1407,24 +2245,85 @@ const app = createApp({
             toast: (...args) => showToast(...args)
         });
         const requestTrackedChatCompletion = (options, type) => {
-            const apiUrl = settings.apiUrl;
-            const request = { url: buildApiEndpoint(apiUrl, 'chat/completions'), apiKey: settings.apiKey, ...options };
+            const { apiUrl = settings.apiUrl, apiKey = settings.apiKey, providerId, ...params } = options;
+            if (!apiUrl || !params.model || (providerId && !isCustomApiProviderId(providerId) && !apiKey?.trim())) {
+                throw new Error('请先在设置中配置所选服务商的 API 地址、Key 和模型');
+            }
+            const request = { url: buildApiEndpoint(apiUrl, 'chat/completions'), apiKey, ...params };
             return requestChatCompletion({ ...request, onUsage: (usage, metrics) => recordApiUsage(usage, {
                 type, model: request.model, apiUrl, apiKey: request.apiKey, ...metrics
             }) });
         };
-        const {
-            cloudBackup,
-            closeCloudBackup,
-            copyCloudBackupKey,
-            formatCloudBackupTime,
-            openCloudBackup,
-            startCloudBackup,
-            startCloudRestore
-        } = window.RPHubCloudBackup.useCloudBackup({
-            saveAll: () => saveData(),
-            toast: (...args) => showToast(...args)
+        const backupActions = window.RPHubCloudBackup.useBackup({
+            saveAll: async () => {
+                if (!_initComplete || isConversationBusy.value || switchingConversation.value || isClassicBatchExtracting.value) {
+                    throw new Error('请等待当前操作完成后再试');
+                }
+                if (currentCharacter.value) saveGlobalUiTemplateRuntimeForCharacter();
+                if (!await saveData({ forBackup: true })) throw new Error('当前设置未能保存，请稍后重试');
+            },
+            toast: (...args) => showToast(...args),
+            assetStore: imageAssetStore
         });
+
+        const refreshImageCacheStats = async () => {
+            if (!imageAssetStore?.getStats || !window.RPHubCloudBackup?.planOrphanCleanup) return;
+            try {
+                const stats = await imageAssetStore.getStats();
+                const plan = await window.RPHubCloudBackup.planOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs()
+                });
+                imageCacheStats.count = stats.count;
+                imageCacheStats.totalBytes = stats.totalBytes;
+                imageCacheStats.orphanCount = plan.orphanCount;
+            } catch (error) {
+                console.warn('Failed to refresh image cache stats:', error);
+            }
+        };
+
+        const cleanupOrphanImageCache = async () => {
+            if (imageCacheBusy.value || !imageAssetStore) return;
+            imageCacheBusy.value = true;
+            try {
+                await saveData({ forBackup: true });
+                const live = getLiveImageRefs();
+                const plan = await window.RPHubCloudBackup.planOrphanCleanup({ assetStore: imageAssetStore, live });
+                if (!plan.orphanCount) {
+                    await refreshImageCacheStats();
+                    showToast('没有需要清理的未引用图片', 'info');
+                    return;
+                }
+                const ok = await showVueConfirmModal(
+                    '清理未引用图片',
+                    `发现 ${plan.orphanCount} 张未被任何角色、会话或剧情分支引用的图片，预计释放 ${formatImageCacheBytes(plan.orphanBytes)}。确认清理吗？`
+                );
+                if (!ok) return;
+                // Flush pending chat writes, then re-evaluate references right before deletion inside the shared media lock.
+                if (chatHistorySaveQueue) await chatHistorySaveQueue;
+                await saveData({ forBackup: true });
+                const result = await window.RPHubCloudBackup.executeOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs(),
+                    expectedIds: plan.orphanIds
+                });
+                imageCacheStats.count = result.stats.count;
+                imageCacheStats.totalBytes = result.stats.totalBytes;
+                // Re-scan remaining orphans instead of assuming none were skipped or newly referenced.
+                const afterPlan = await window.RPHubCloudBackup.planOrphanCleanup({
+                    assetStore: imageAssetStore,
+                    live: getLiveImageRefs()
+                });
+                imageCacheStats.orphanCount = afterPlan.orphanCount;
+                showToast(`已清理 ${result.deleted} 张未引用图片，释放 ${formatImageCacheBytes(result.freedBytes)}`, 'success');
+            } catch (error) {
+                console.error('Failed to clean orphan image cache:', error);
+                showToast(error?.message || '清理图片缓存失败', 'error');
+            } finally {
+                imageCacheBusy.value = false;
+            }
+        };
+        watch(currentView, (view) => { if (view === 'settings') refreshImageCacheStats(); });
         // Export Modal State
         const showExportModal = ref(false);
         const exportType = ref(null); // 'presets', 'regex', 'worldinfo', 'uitemplates'
@@ -1552,13 +2451,29 @@ const app = createApp({
 
 
         // --- Character-scoped persistence ---
+        const getCurrentStorySessionScopeId = (characterId = currentCharacter.value?.uuid, sessionId = activeStorySessionId.value) => (
+            getStorySessionScopeId(characterId, sessionId)
+        );
         const getStoryBranchScopeId = (characterId, branchId = activeStoryBranchId.value) => (
-            buildStoryBranchScopeId(characterId, branchId)
+            buildStoryBranchScopeId(getStorySessionScopeId(characterId, activeStorySessionId.value), branchId)
+        );
+        const getStoryBranchScopeIdForSession = (characterId, sessionId, branchId = STORY_BRANCH_MAIN_ID) => (
+            buildStoryBranchScopeId(getStorySessionScopeId(characterId, sessionId), branchId)
         );
         const getCurrentStoryBranchScopeId = () => getStoryBranchScopeId(currentCharacter.value?.uuid);
 
         let chatHistorySaveTimer = null;
         let chatHistorySaveQueue = Promise.resolve(true);
+        let importingChatScope = null;
+        const pendingBookSaves = new Map();
+        const cancelBookSavesFrom = index => {
+            const scopeId = getCurrentStoryBranchScopeId();
+            for (const write of pendingBookSaves.values()) {
+                if (write.scopeId !== scopeId || write.index < index) continue;
+                write.invalidated = true;
+                write.controller.abort();
+            }
+        };
         let lastChatSaveErrorToastAt = 0;
 
         const isRetryableChatStorageError = (error) => {
@@ -1578,22 +2493,40 @@ const app = createApp({
             showToast(message, 'error', 5000);
         };
 
-        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value) => {
+        const saveChatHistoryNow = (storyScopeId = getCurrentStoryBranchScopeId(), history = chatHistory.value, bookWrite = null) => {
             if (chatHistorySaveTimer) {
                 clearTimeout(chatHistorySaveTimer);
                 chatHistorySaveTimer = null;
             }
-            if (!storyScopeId) return Promise.resolve(false);
+            if (!storyScopeId || storyScopeId === importingChatScope) return Promise.resolve(false);
 
             try {
-                const writeHistory = prepareListSave('chat', storyScopeId, history);
+                const historyToSave = bookWrite || pendingBookSaves.size ? cloneForStorage(history) : null;
+                // Autosaves queued during a book write must follow its commit or rollback.
+                const pending = [];
+                for (const [floor, write] of pendingBookSaves) {
+                    if (storyScopeId === write.scopeId && history[write.index] === floor && floor.content === write.content) {
+                        pending.push(write);
+                    }
+                }
+                if (bookWrite) historyToSave.at(-1).tavernBook = bookWrite.value;
+                const writeHistory = historyToSave ? null : prepareListSave('chat', storyScopeId, history);
                 const saveTask = async () => {
+                    for (const write of pending) {
+                        if (write.committed && !write.invalidated) historyToSave[write.index].tavernBook = write.value;
+                    }
+                    const signal = bookWrite?.controller.signal;
                     let lastError = null;
                     for (let attempt = 1; attempt <= 3; attempt++) {
                         try {
-                            await writeHistory();
+                            if (signal?.aborted) return false;
+                            if (!getMainDb()) await initDB();
+                            const saved = writeHistory ? await writeHistory() : await setScopedStoredValue('chat', storyScopeId, historyToSave, { clone: false, signal });
+                            if (saved === false || bookWrite?.invalidated) return false;
+                            if (bookWrite) bookWrite.committed = true;
                             return true;
                         } catch (error) {
+                            if (signal?.aborted) return false;
                             lastError = error;
                             if (attempt === 3 || !isRetryableChatStorageError(error)) break;
                             await new Promise(resolve => setTimeout(resolve, attempt * 250));
@@ -1608,6 +2541,28 @@ const app = createApp({
             } catch (error) {
                 notifyChatSaveFailure(error);
                 return Promise.resolve(false);
+            }
+        };
+
+        const saveTavernBook = async value => {
+            const history = chatHistory.value, index = history.length - 1;
+            const floor = history[index];
+            if (!floor || pendingBookSaves.has(floor)) return false;
+            const scopeId = getCurrentStoryBranchScopeId();
+            const write = { value, content: floor.content, scopeId, index, committed: false,
+                invalidated: false, controller: new AbortController() };
+            // Only the host can cancel the actual transaction and distinguish abort from commit.
+            const timer = setTimeout(() => write.controller.abort(), 10000);
+            const task = saveChatHistoryNow(scopeId, history, write);
+            pendingBookSaves.set(floor, write);
+            try {
+                if (!await task || write.invalidated || floor.content !== write.content
+                    || scopeId !== getCurrentStoryBranchScopeId() || chatHistory.value[index] !== floor) return false;
+                floor.tavernBook = value;
+                return true;
+            } finally {
+                clearTimeout(timer);
+                pendingBookSaves.delete(floor);
             }
         };
 
@@ -1639,34 +2594,102 @@ const app = createApp({
         };
 
         const saveCharactersNow = () => setStoredValue('characters', characters.value);
+        let imageKeysSaveTimer = null;
+        const saveImageProviderKeysNow = async () => {
+            const plainKeys = JSON.parse(JSON.stringify(imageProviderKeys));
+            await setStoredValue('image_provider_keys', plainKeys);
+        };
+        const scheduleImageProviderKeysSave = () => {
+            clearTimeout(imageKeysSaveTimer);
+            imageKeysSaveTimer = setTimeout(() => {
+                imageKeysSaveTimer = null;
+                saveImageProviderKeysNow().catch(error => console.error('Save image provider keys failed:', error));
+            }, 400);
+        };
+
+        // Sanitize persisted chat messages' generatedImages (strip token/api_key, drop transient fields).
+        const redactImageExportText = value => {
+            const raw = RPHubImageGeneration.sanitizeError(String(value || ''), Object.values(imageProviderKeys || {}));
+            return RPHubImageProviders.redactSecret(raw, Object.values(imageProviderKeys || {})).slice(0, 200);
+        };
+        const sanitizeMessageGeneratedImages = (messages) => (messages || []).map(msg => {
+            if (!msg || !Array.isArray(msg.generatedImages)) return msg;
+            let changed = false;
+            const cleaned = msg.generatedImages.map(item => {
+                if (!item || typeof item !== 'object') return item;
+                const sanitized = imageGenerationService.sanitizeImageRecord(item);
+                delete sanitized.blob;
+                delete sanitized.displayUrl;
+                const persisted = {
+                    tag: item.tag ?? '',
+                    size: item.size || sanitized.size || '',
+                    id: item.id || item.remoteJobId || item.jobId || '',
+                    status: sanitized.status || item.status || 'done',
+                    imageUrl: sanitized.imageUrl || ''
+                };
+                if (sanitized.providerId || item.providerId) persisted.providerId = sanitized.providerId || item.providerId;
+                // Never fall back to item.model when sanitizeImageRecord blanked it (likely secret).
+                if (sanitized.model) persisted.model = sanitized.model;
+                // assetId is only meaningful in this device's IndexedDB; mark that media is not embedded in JSONL.
+                if (sanitized.assetId || item.assetId) {
+                    persisted.assetId = sanitized.assetId || item.assetId;
+                    persisted.assetLocalOnly = true;
+                }
+                if (!persisted.imageUrl && item.imageUrl) {
+                    const safeUrl = redactImageExportText(item.imageUrl).split('&token=')[0].replace(/\?token=[^&]*/i, '');
+                    persisted.imageUrl = /([?&](?:token|key|api_?key)=)|\/generate\?/i.test(safeUrl) ? '' : safeUrl;
+                }
+                if (persisted.status === 'failed' && item.error !== undefined) {
+                    persisted.error = redactImageExportText(item.error);
+                }
+                if (JSON.stringify(persisted) !== JSON.stringify(item)) changed = true;
+                return persisted;
+            });
+            return changed ? { ...msg, generatedImages: cleaned } : msg;
+        });
 
         const saveData = async (options = {}) => {
             const { saveMemories = true, saveCharacters = true, saveChat = true } = options;
+            // Settings saves can span a restore or a switch. Never persist a partially loaded conversation.
+            const scopeId = saveChat && _initComplete && !switchingConversation.value ? getCurrentStoryBranchScopeId() : null;
+            const stillSelected = () => scopeId && !switchingConversation.value && scopeId === getCurrentStoryBranchScopeId();
             try {
                 settings.contextSize = MAX_CONTEXT_SIZE;
                 normalizeActiveToolAggressivenessSettings();
                 const values = {
                     settings, presets: presets.value, regex: regexScripts.value,
+                    image_provider_keys: JSON.parse(JSON.stringify(imageProviderKeys)),
                     global_regex: globalRegexScripts.value, worldinfo: worldInfo.value,
                     global_worldinfo: globalWorldInfo.value,
                     global_ui_templates: globalUiTemplates.value, active_tools: normalizeActiveTools()
                 };
                 if (saveCharacters) values.characters = characters.value;
+                // The snapshot also needs default worldbook settings before the first slider change.
+                if (options.forBackup) values.worldinfo_settings = worldInfoSettings;
                 if (_initComplete) {
                     values.user = user;
                     values.user_profiles = userProfiles.value;
                     values.memory_settings = memorySettings;
                     if (activeProfileId.value) values.active_profile_id = activeProfileId.value;
                 }
-                if (currentCharacterIndex.value >= 0) values.last_active_char = currentCharacterIndex.value;
-                const scopeId = getCurrentStoryBranchScopeId();
-                await setStoredValues(values);
-                if (saveChat && scopeId && scopeId === getCurrentStoryBranchScopeId()) {
-                    if (!await saveChatHistoryNow()) return false;
-                    if (saveMemories && scopeId === getCurrentStoryBranchScopeId()) await saveClassicMemoriesNow();
+                if (stillSelected()) values.last_active_char = currentCharacterIndex.value;
+                if (!await setStoredValues(values)) return false;
+
+                // Save Chat State
+                if (stillSelected()) {
+                    const saved = stillSelected() && await saveChatHistoryNow();
+                    if (options.forBackup && !saved) throw new Error('当前聊天未能保存，请稍后重试');
+                } else if (options.forBackup && currentCharacter.value) {
+                    throw new Error('当前会话已切换，请重新备份');
+                }
+
+                // Save Memory State
+                if (saveMemories && stillSelected()) {
+                    await saveClassicMemoriesNow();
                 }
                 return true;
             } catch (e) {
+                if (options.forBackup) throw e;
                 console.error('Save failed:', e);
                 if (e.name === 'QuotaExceededError') {
                     showToast('存储空间不足，无法保存', 'error');
@@ -1750,6 +2773,55 @@ const app = createApp({
                             settings[key] = savedSettings[key];
                         }
                     });
+                    // Prefer synchronous localStorage choices if a previous IndexedDB write was interrupted.
+                    const persistedNotifyChannel = readStoredNotifyChannel();
+                    if (persistedNotifyChannel) settings.updateNotifyChannel = persistedNotifyChannel;
+                    try {
+                        const persistedChannel = localStorage.getItem(UPDATE_CHANNEL_SELECTED_KEY);
+                        if (persistedChannel === 'stable' || persistedChannel === 'dev' || persistedChannel === 'off') {
+                            settings.updateChannel = persistedChannel;
+                        }
+                    } catch { /* Ignore storage errors. */ }
+                    // Lossless migration of legacy imageGenKey/imageModel/imageStyle/customImageArtists/imageSize
+                    // into the sta1n-nai slot + isolated rp_hub_image_provider_keys BEFORE legacy whitelist checks.
+                    try {
+                        const storedKeys = await getStoredValue('image_provider_keys') || {};
+                        const migrated = RPHubImageProviders.migrateLegacyImageSettings(savedSettings, storedKeys);
+                        settings.imageProviderVersion = migrated.settingsPatch.imageProviderVersion;
+                        settings.imageProviderId = migrated.settingsPatch.imageProviderId;
+                        settings.imageProviders = migrated.settingsPatch.imageProviders;
+                        settings.imageGenCount = migrated.settingsPatch.imageGenCount;
+                        for (const [pid, keyValue] of Object.entries(migrated.keys)) {
+                            if (keyValue || !(pid in imageProviderKeys)) imageProviderKeys[pid] = String(keyValue || '');
+                        }
+                        for (const pid of Object.keys(imageProviderKeys)) {
+                            if (isImageKeyOriginBoundProvider(pid)) {
+                                rememberCustomKeyBindingOrigin(pid, settings.imageProviders[pid]);
+                            }
+                        }
+                            // Sync legacy mirror fields from the sta1n-nai slot for old templates/references.
+                        const sta1nSlot = settings.imageProviders['sta1n-nai'];
+                        settings.imageModel = sta1nSlot.model || settings.imageModel;
+                        settings.imageStyle = (settings.imageModel === 'nai-diffusion-5-full'
+                            && v5UnsupportedImageStyles.has(sta1nSlot.style)) ? 'vertical' : (sta1nSlot.style || settings.imageStyle);
+                        if (settings.imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(sta1nSlot.style)) {
+                            sta1nSlot.style = 'vertical';
+                        }
+                        settings.customImageArtists = sta1nSlot.customImageArtists || '';
+                        settings.imageSize = sta1nSlot.size || settings.imageSize;
+                        if (migrated.removeLegacyKey || migrated.migrated) {
+                            // Atomically persist keys and cleaned settings in one transaction; on failure keep old data intact.
+                            const cleanedSettings = { ...savedSettings, ...migrated.settingsPatch };
+                            delete cleanedSettings.imageGenKey;
+                            const committed = await setStoredValues({
+                                image_provider_keys: JSON.parse(JSON.stringify(imageProviderKeys)),
+                                settings: cleanedSettings
+                            });
+                            if (committed === false) throw new Error('迁移写入未完成');
+                        }
+                    } catch (migrationError) {
+                        console.error('Image settings migration failed; keeping original settings:', migrationError);
+                    }
                     if (!Object.prototype.hasOwnProperty.call(savedSettings, 'apiProviderId')) {
                         const legacyProvider = getApiProviderByUrl(savedSettings.apiUrl);
                         settings.apiProviderId = legacyProvider?.id || (savedSettings.apiUrl ? 'custom' : DEFAULT_API_PROVIDER_ID);
@@ -1760,9 +2832,13 @@ const app = createApp({
                     normalizeApiProviderSettings();
                 }
                 settings.fontSize = normalizeFontSize(settings.fontSize);
-                if (settings.reasoningEffort === 'xhigh') settings.reasoningEffort = 'max';
+                normalizeModelSettings();
                 if (!imageModelOptions.some(option => option.value === settings.imageModel)) {
                     settings.imageModel = imageModelOptions[0].value;
+                }
+                if (settings.imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(settings.imageStyle)) {
+                    settings.imageStyle = 'vertical';
+                    if (settings.imageProviders['sta1n-nai']) settings.imageProviders['sta1n-nai'].style = 'vertical';
                 }
                 if (!imageSizeOptions.some(option => option.value === settings.imageSize)) {
                     const legacySize = String(settings.imageSize || '');
@@ -1774,7 +2850,7 @@ const app = createApp({
                 delete settings.fontFamilyVersion;
                 delete settings.renderLayerLimit;
                 settings.contextSize = MAX_CONTEXT_SIZE;
-                settings.stream = true;
+                settings.stream = savedSettings?.stream !== false;
                 normalizeActiveToolAggressivenessSettings();
 
                 const savedPresets = await getStoredValue('presets');
@@ -1953,49 +3029,81 @@ const app = createApp({
             if (entry) entry.enabled = enabled;
         };
 
+        const imageCardTemplate = `<div class="generated-image-card is-generating" data-image-tag="$1" style="width:100%;height:auto;max-width:100%;box-sizing:border-box;padding:2px;border:1px solid rgba(255,255,255,.58);background:transparent;position:relative;border-radius:12px;overflow:hidden;display:flex;justify-content:center;align-items:center;box-shadow:0 4px 14px rgba(148,163,184,.06)"><img alt="" style="max-width:100%;height:100%;width:100%;display:block;object-fit:contain;border-radius:9px;transition:transform .3s ease"><div class="generated-image-progress" aria-live="polite"><svg class="generated-image-spinner" viewBox="0 0 50 50" aria-hidden="true"><circle class="generated-image-spinner-path" cx="25" cy="25" r="20" fill="none" stroke-width="2"></circle></svg><span class="generated-image-progress-label">等待生成</span><span class="generated-image-progress-track"><i class="generated-image-progress-bar"></i></span></div><button type="button" class="generated-image-reroll" title="重新生成图片" aria-label="重新生成图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg></button></div>`;
         const generatedImageTasks = new Map();
         let generatedImageObserver = null;
 
-        const fetchImageJobJson = async (url, options) => {
-            const response = await fetch(url, options);
-            const text = await response.text();
-            let payload = {};
-            try { payload = text ? JSON.parse(text) : {}; } catch { /* 交给下方统一报错 */ }
-            if (!response.ok) throw new Error(payload.error || text || `HTTP ${response.status}`);
-            return payload;
+        const getImageProviderIdForRecord = record => record?.providerId || 'sta1n-nai';
+
+        const buildTransientSta1nDisplayUrl = (jobId, providerId = 'sta1n-nai') => {
+            const token = String(imageProviderKeys['sta1n-nai'] || '').trim();
+            if (!token || !jobId) return '';
+            const base = String(settings.imageProviders['sta1n-nai']?.baseUrl || IMAGE_GEN_BASE_URL).replace(/\/+$/, '');
+            return `${base}/api/jobs/${encodeURIComponent(jobId)}/content?token=${encodeURIComponent(token)}`;
         };
 
-        const renderGeneratedImageJob = (card, job, token = settings.imageGenKey.trim()) => {
-            card.dataset.imageJobId = job.id || '';
-            const progress = Math.max(0, Math.min(100, Number(job.generationProgress?.percent || 0)));
+        const cardObjectUrlRefs = new WeakMap();
+        const releaseCardObjectUrl = (card) => {
+            const ref = cardObjectUrlRefs.get(card);
+            if (!ref && !card?.dataset?.imageAssetId) return;
+            cardObjectUrlRefs.delete(card);
+            const assetId = ref?.assetId || card.dataset.imageAssetId;
+            if (assetId) imageObjectUrlRegistry.release(assetId);
+            else if (ref?.url) { try { URL.revokeObjectURL(ref.url); } catch (_) { } }
+            if (card.dataset) delete card.dataset.imageAssetId;
+        };
+        const releaseRemovedCardObjectUrls = (root) => {
+            if (!root || root.nodeType !== Node.ELEMENT_NODE) return;
+            if (root.classList?.contains('generated-image-card')) releaseCardObjectUrl(root);
+            root.querySelectorAll?.('.generated-image-card').forEach(releaseCardObjectUrl);
+        };
+
+        const renderGeneratedImageState = (card, state) => {
+            const nextObjectUrl = typeof state.src === 'string' && state.src.startsWith('blob:') ? state.src : '';
+            const prevRef = cardObjectUrlRefs.get(card);
+            if (prevRef && prevRef.url !== nextObjectUrl) releaseCardObjectUrl(card);
+            card.dataset.imageJobId = state.id || state.jobId || '';
+            const progress = Math.max(0, Math.min(100, Number(state.progress ?? state.generationProgress?.percent ?? 0)));
             const label = card.querySelector('.generated-image-progress-label');
             const bar = card.querySelector('.generated-image-progress-bar');
-            card.classList.toggle('is-waiting', job.status === 'queued');
+            const isQueued = state.status === 'queued' || state.status === 'loading' || !state.status;
+            card.classList.toggle('is-waiting', isQueued);
             if (bar) bar.style.width = `${progress}%`;
 
-            if (job.status === 'queued') {
-                if (label) label.textContent = job.queuePosition
-                    ? `排队中 · 第 ${job.queuePosition} / ${job.queuedCount || job.queuePosition} 个`
-                    : '排队中';
+            if (isQueued) {
+                if (label) label.textContent = state.queuePosition
+                    ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
+                    : '等待生成';
                 return;
             }
-            if (job.status === 'running') {
-                if (label) label.textContent = `生成中 ${Math.round(progress)}%`;
+            if (state.status === 'running') {
+                if (label) label.textContent = progress ? `生成中 ${Math.round(progress)}%` : '生成中';
+                return;
+            }
+            if (state.status === 'failed' || state.status === 'error' || state.status === 'missing') {
+                card.classList.remove('is-generating');
+                card.classList.add('is-generation-error');
+                if (label) label.textContent = state.reason || state.error || '图片不可用，可手动重新生成';
                 return;
             }
 
-            const imageUrl = job.imageUrl
-                ? new URL(job.imageUrl, IMAGE_GEN_BASE_URL).href
-                : job.id
-                    ? `${IMAGE_GEN_BASE_URL}/api/jobs/${encodeURIComponent(job.id)}/content?token=${encodeURIComponent(token)}`
-                    : '';
+            const imageUrl = state.src || state.displayUrl || state.imageUrl || '';
             if (!imageUrl) {
                 card.classList.remove('is-generating');
                 card.classList.add('is-generation-error');
-                if (label) label.textContent = job.error || '生成失败';
+                if (label) label.textContent = state.reason || state.error || '原图暂不可读取，可手动重新生成';
                 return;
             }
-
+            if (nextObjectUrl) {
+                cardObjectUrlRefs.set(card, {
+                    url: nextObjectUrl,
+                    assetId: state.assetId && imageObjectUrlRegistry ? state.assetId : ''
+                });
+                if (state.assetId) card.dataset.imageAssetId = state.assetId;
+                else delete card.dataset.imageAssetId;
+            } else {
+                delete card.dataset.imageAssetId;
+            }
             const image = card.querySelector('img');
             image.style.height = '100%';
             image.onerror = () => {
@@ -2004,99 +3112,173 @@ const app = createApp({
             };
             image.src = imageUrl;
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
-            card.dataset.imageJobState = job.status;
+            card.dataset.imageJobState = 'done';
         };
 
-        // 画风只在提交新任务时读取，历史气泡的 HTML 不随设置变化。
+        // Resolve saved records: IndexedDB assetId -> safe URL -> sta1n-nai local job recovery -> missing.
+        const renderSavedGeneratedImage = async (card, saved) => {
+            const resolved = await imageGenerationService.resolveHistoryImage(saved, { keys: imageProviderKeys });
+            if (!card.isConnected) return resolved;
+            if (resolved.source === 'asset') {
+                const url = imageObjectUrlRegistry.acquire(saved.assetId, resolved.blob);
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url });
+            } else if (resolved.source === 'url') {
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url });
+            } else if (resolved.source === 'driver-job') {
+                renderGeneratedImageState(card, {
+                    status: 'done', id: resolved.jobId,
+                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId)
+                });
+            } else {
+                renderGeneratedImageState(card, { status: 'missing', reason: resolved.reason, id: saved.id || '' });
+            }
+            return resolved;
+        };
+
+        // Build a snapshot isolated from later settings mutations so running tasks keep their config.
+        const snapshotActiveImageForTask = () => {
+            const providerId = settings.imageProviderId || 'sta1n-nai';
+            const slot = { ...(settings.imageProviders[providerId] || {}) };
+            slot.params = { ...(slot.params || {}) };
+            return { providerId, slot, snapshot: { ...slot, key: imageProviderKeys[providerId] || '' } };
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
-            // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风。
-            const key = JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag]);
-            if (!fresh && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
-            const token = settings.imageGenKey.trim();
-            const model = settings.imageModel;
-            const size = settings.imageSize;
-            const artist = cardUtils.getImageStyleArtists(settings.imageStyle, settings.customImageArtists);
-            const task = { cards: new Set(), job: null, size, token };
+            // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
+            const { providerId, slot, snapshot } = snapshotActiveImageForTask();
+            const key = fresh
+                ? null
+                : JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag, providerId]);
+            if (key && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
+
+            const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
+            const customArtists = RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
+            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '' };
             const publish = job => {
-                task.job = job;
-                for (const card of task.cards) {
-                    if (card.isConnected) renderGeneratedImageJob(card, job, token);
-                    else task.cards.delete(card);
+                task.job = { ...job, providerId };
+                for (const card of [...task.cards]) {
+                    if (!card.isConnected) {
+                        releaseCardObjectUrl(card);
+                        task.cards.delete(card);
+                        continue;
+                    }
+                    if (job.status === 'done') {
+                        // Reuse one transient URL per task (or final assetId) rather than leaking createObjectURL per card.
+                        const transientSrc = job.blob
+                            ? (task.transientUrl || (task.transientUrl = URL.createObjectURL(job.blob)))
+                            : (job.imageUrl || '');
+                        renderGeneratedImageState(card, { ...job, src: transientSrc });
+                    } else {
+                        renderGeneratedImageState(card, job);
+                    }
                 }
             };
-            task.promise = (async () => {
-                let job = await fetchImageJobJson(IMAGE_GEN_BASE_URL + '/api/jobs', {
-                    method: 'POST',
-                    headers: { 'content-type': 'application/json' },
-                    body: JSON.stringify({
-                        tag, token, model, artist, size, steps: '40', scale: '6', cfg: '0', sampler: 'k_dpmpp_2m_sde',
-                        negative: '{{{{bad anatomy}}}},{bad feet},bad hands,{{{bad proportions}}},{blurry},cloned face,cropped,{{{deformed}}},{{{disfigured}}},error,{{{extra arms}}},{extra digit},{{{extra legs}}},extra limbs,{{extra limbs}},{fewer digits},{{{fused fingers}}},gross proportions,ink eyes,ink hair,jpeg artifacts,{{{{long neck}}}},low quality,{malformed limbs},{{missing arms}},{missing fingers}},{{missing legs}},{{{more than 2 nipples}}},mutated hands,{{{mutation}}},normal quality,owres,{{poorly drawn face}},{{poorly drawn hands}},reen eyes,signature,text,{{too many fingers}},{{{ugly}}},username,uta,watermark,worst quality,{{{more than 2 legs}}},awkward hand sign,weird hand gesture,contorted hand,unnatural finger pose,deformed hand gesture,{shaka},{hang loose},{{rock on}},{shaka sign}',
-                        nocache: fresh ? '1' : '0', noise_schedule: 'karras'
-                    })
-                });
-                publish(job);
-                let pollFailures = 0;
-                while (!['done', 'failed'].includes(job.status)) {
-                    await new Promise(resolve => setTimeout(resolve, 150));
-                    try {
-                        job = await fetchImageJobJson(`${IMAGE_GEN_BASE_URL}/api/jobs/${encodeURIComponent(job.id)}?token=${encodeURIComponent(token)}`);
-                        pollFailures = 0;
-                    } catch (error) {
-                        if (++pollFailures < 5) continue;
-                        throw error;
-                    }
-                    publish(job);
+            task.promise = imageGenerationService.generate({
+                providerId,
+                taskKey: key || undefined,
+                fresh: Boolean(fresh),
+                prompt: tag,
+                tag,
+                model: slot.model,
+                size,
+                style: slot.style,
+                customImageArtists: customArtists,
+                customArtists,
+                negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                seed: slot.params?.seed,
+                snapshot,
+                onProgress: progress => {
+                    if (progress && progress.status !== 'done') publish(progress);
                 }
-                return job;
-            })().catch((error) => {
-                const job = { status: 'failed', error: error.message || '生成失败' };
+            }).then(record => {
+                const finalRecord = { ...record, providerId: record.providerId || providerId, size };
+                if (finalRecord.status !== 'done') {
+                    publish({ status: 'failed', error: finalRecord.error || '生成失败' });
+                    return finalRecord;
+                }
+                // Update connected cards using persisted asset object URL (or transient fallback).
+                if (finalRecord.assetId && finalRecord.blob) {
+                    for (const card of [...task.cards]) {
+                        if (card.isConnected) {
+                            // Each card holds its own reference to the asset Object URL; releasing one card
+                            // must not revoke the URL still used by sibling cards.
+                            const assetUrl = imageObjectUrlRegistry.acquire(finalRecord.assetId, finalRecord.blob);
+                            renderGeneratedImageState(card, {
+                                status: 'done', id: finalRecord.id, assetId: finalRecord.assetId, src: assetUrl
+                            });
+                        }
+                    }
+                } else {
+                    publish(finalRecord);
+                }
+                task.job = finalRecord;
+                return finalRecord;
+            }).catch(error => {
+                const job = { status: 'failed', error: RPHubImageGeneration.sanitizeError(error, [snapshot.key]), providerId };
                 publish(job);
                 return job;
             }).finally(() => {
+                // Once cards have switched to persisted assetId URLs, the shared transient blob URL can be freed.
+                if (task.transientUrl && task.job?.assetId) {
+                    try { URL.revokeObjectURL(task.transientUrl); } catch (_) { }
+                    task.transientUrl = '';
+                }
                 task.cards.clear();
-                if (!fresh) generatedImageTasks.delete(key);
+                if (key) generatedImageTasks.delete(key);
             });
-            if (!fresh) generatedImageTasks.set(key, task);
+            if (key) generatedImageTasks.set(key, task);
             return task;
         };
 
         const loadGeneratedImageCard = async (card, rerollTag) => {
             const row = card.closest('[data-chat-index]');
             const message = chatHistory.value[row?.dataset.chatIndex];
-            if (!message) return;
-            const index = [...row.querySelectorAll('.generated-image-card')].indexOf(card);
+            if (!message) return { status: 'failed', error: '消息不存在' };
+            const index = helperTextMode.value && card.dataset.imageSourceIndex !== undefined
+                ? Number(card.dataset.imageSourceIndex) : [...row.querySelectorAll('.generated-image-card')].indexOf(card);
             const tag = rerollTag ?? card.dataset.imageTag;
             const saved = message.generatedImages?.[index];
+            // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
-            const task = reuse ? null : startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag);
-            const size = reuse ? saved.size : task.size;
+            const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
             card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
             if (reuse) {
-                renderGeneratedImageJob(card, saved);
-                return;
+                return renderSavedGeneratedImage(card, saved);
             }
 
             card.querySelector('img')?.setAttribute('alt', '');
             const animationTime = performance.now();
             card.querySelector('.generated-image-spinner')?.style.setProperty('animation-delay', '-' + (animationTime % 2000) + 'ms');
             card.querySelector('.generated-image-spinner-path')?.style.setProperty('animation-delay', '-' + (animationTime % 1500) + 'ms');
+            const task = startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag);
             task.cards.add(card);
             card.dataset.imageJobState = 'loading';
             card.classList.add('is-generating');
             card.classList.remove('is-generation-error');
-            renderGeneratedImageJob(card, task.job || { status: 'queued' }, task.token);
+            renderGeneratedImageState(card, task.job || { status: 'queued' });
 
-            const job = await task.promise;
-            if (job.status === 'done' && chatHistory.value[row.dataset.chatIndex] === message
+            const result = await task.promise;
+            if (result.status === 'done' && chatHistory.value[row.dataset.chatIndex] === message
                 && message.generatedImages?.[index] === saved && (card.isConnected || message.content.includes(tag))) {
-                // 只保存结果和对应的提示词，不把生图密钥写进聊天或备份。
-                message.generatedImages ??= [];
-                message.generatedImages[index] = {
-                    tag, size, id: job.id, status: job.status, imageUrl: job.imageUrl?.split('?')[0]
+                // Persist sanitized metadata only (assetId + token-free URL, never blob or credentials).
+                const clean = imageGenerationService.sanitizeImageRecord(result);
+                delete clean.blob;
+                delete clean.displayUrl;
+                const recordToSave = {
+                    tag,
+                    size,
+                    id: result.id || clean.remoteJobId || '',
+                    status: 'done',
+                    imageUrl: clean.imageUrl || '',
+                    providerId: result.providerId || task.providerId
                 };
+                if (clean.assetId) recordToSave.assetId = clean.assetId;
+                if (clean.model) recordToSave.model = clean.model;
+                message.generatedImages ??= [];
+                message.generatedImages[index] = recordToSave;
                 scheduleChatHistorySave();
             }
-            return job;
+            return result;
         };
 
         const hydrateGeneratedImages = (root) => {
@@ -2114,13 +3296,21 @@ const app = createApp({
             generatedImageObserver?.disconnect();
             if (!container) return;
             generatedImageObserver = new MutationObserver(records => {
-                records.forEach(record => record.addedNodes.forEach(node => {
-                    if (node.nodeType === Node.ELEMENT_NODE) hydrateGeneratedImages(node);
-                }));
+                records.forEach(record => {
+                    record.removedNodes.forEach(releaseRemovedCardObjectUrls);
+                    record.addedNodes.forEach(node => {
+                        if (node.nodeType === Node.ELEMENT_NODE) hydrateGeneratedImages(node);
+                    });
+                });
             });
             generatedImageObserver.observe(container, { childList: true, subtree: true });
             hydrateGeneratedImages(container);
         });
+
+        // Keep the original offsets for rerolls, even when helper state or examples precede a picture.
+        const helperImageMatches = text => cardUtils.findUnprotectedMatches(text.replace(
+            /```[\s\S]*?(?:```|$)|`[^`\r\n]*`|~~~[\s\S]*?(?:~~~|$)|<(updatevariable|initvar|pre|code)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,
+            block => '\n'.repeat(block.length)), getImageTagRegex()).filter(match => match[1].trim());
 
         const handleGeneratedImageReroll = async (event, messageIndex) => {
             const button = event.target.closest('.generated-image-reroll');
@@ -2137,9 +3327,11 @@ const app = createApp({
             const imageIndex = cards.indexOf(card);
             const message = chatHistory.value[messageIndex];
             const sourceText = String(message?.content || '');
-            const imageMatches = cardUtils.findUnprotectedMatches(sourceText, getImageTagRegex());
-            const imageMatch = imageMatches[imageIndex];
+            const imageMatches = helperTextMode.value ? helperImageMatches(sourceText)
+                : cardUtils.findUnprotectedMatches(sourceText, getImageTagRegex());
+            const imageMatch = imageMatches[helperTextMode.value ? Number(card.dataset.imageSourceIndex) : imageIndex];
             if (!message || imageIndex < 0 || !imageMatch) return;
+            if (helperTextMode.value && replaceUserNamePlaceholder(imageMatch[1]) !== card.dataset.imageTag) return;
             if (card.classList.contains('is-rerolling')) return;
 
             const tags = imageMatch[1].split(',').map(tag => tag.trim()).filter(Boolean);
@@ -2162,7 +3354,7 @@ const app = createApp({
             card.classList.add('is-rerolling');
             button.disabled = true;
 
-            const job = await loadGeneratedImageCard(card, newTag);
+            const job = await loadGeneratedImageCard(card, helperTextMode.value ? replaceUserNamePlaceholder(newTag) : newTag);
             if (job.status === 'done') {
                 if (chatHistory.value[messageIndex] !== message || message.content !== originalContent) {
                     finishLoading();
@@ -2185,6 +3377,63 @@ const app = createApp({
             else enforceSpecialRules();
         });
 
+        const normalizeV5ImageStyle = (model, style) =>
+            (model === 'nai-diffusion-5-full' && style)
+                ? RPHubImageProviders.normalizeNaiStyleKey(style, model)
+                : style;
+        // Keep legacy mirror fields (imageModel/imageStyle/customImageArtists/imageSize) compatible with the sta1n-nai slot.
+        let syncingSta1nMirror = false;
+        watch(() => [settings.imageModel, settings.imageStyle, settings.customImageArtists, settings.imageSize], ([model, style, artists, size]) => {
+            if (syncingSta1nMirror) return;
+            const slot = settings.imageProviders['sta1n-nai'];
+            if (!slot) return;
+            syncingSta1nMirror = true;
+            try {
+                const effectiveModel = model || slot.model;
+                if (model && slot.model !== model) slot.model = model;
+                const safeStyle = normalizeV5ImageStyle(effectiveModel, style);
+                if (style && settings.imageStyle !== safeStyle) settings.imageStyle = safeStyle;
+                if (safeStyle && slot.style !== safeStyle) slot.style = safeStyle;
+                if (artists !== undefined && slot.customImageArtists !== artists) slot.customImageArtists = artists || '';
+                if (size && slot.size !== size) slot.size = size;
+            } finally { syncingSta1nMirror = false; }
+        });
+        watch(() => [settings.imageProviders['sta1n-nai']?.model, settings.imageProviders['sta1n-nai']?.style,
+            settings.imageProviders['sta1n-nai']?.customImageArtists, settings.imageProviders['sta1n-nai']?.size], ([model, style, artists, size]) => {
+            if (syncingSta1nMirror) return;
+            syncingSta1nMirror = true;
+            try {
+                if (model && settings.imageModel !== model) settings.imageModel = model;
+                const safeStyle = normalizeV5ImageStyle(model || settings.imageModel, style || settings.imageStyle);
+                if (safeStyle && settings.imageStyle !== safeStyle) settings.imageStyle = safeStyle;
+                const sta1nSlot = settings.imageProviders['sta1n-nai'];
+                if (sta1nSlot && safeStyle && sta1nSlot.style !== safeStyle) sta1nSlot.style = safeStyle;
+                if (artists !== undefined && settings.customImageArtists !== artists) settings.customImageArtists = artists || '';
+                if (size && settings.imageSize !== size) settings.imageSize = size;
+            } finally { syncingSta1nMirror = false; }
+        });
+
+        // Normalize unsupported V5 preset styles on the active slot so the dropdown and request match.
+        watch(() => [
+            activeImageProviderConfig.value?.model,
+            activeImageProviderConfig.value?.driver,
+            activeImageProviderConfig.value?.style
+        ], ([model, driver, style]) => {
+            const slot = activeImageProviderConfig.value;
+            if (!slot) return;
+            if (!String(model || '').includes('nai-diffusion-5')) return;
+            if (!style) return;
+            const normalizedStyle = RPHubImageProviders.normalizeNaiStyleKey(slot.style, slot.model || model);
+            if (normalizedStyle !== slot.style) {
+                slot.style = normalizedStyle;
+                slot.stylePresetExplicit = true;
+            }
+        }, { flush: 'sync' });
+
+        watch(imageProviderKeys, () => {
+            scheduleImageProviderKeysSave();
+        }, { deep: true });
+
         watch(() => settings.imageStyle, style => {
             if (isAutoImageGenEnabled.value) {
                 const name = imageStyleOptions.find(option => option.value === style)?.label || imageStyleOptions[0].label;
@@ -2193,8 +3442,12 @@ const app = createApp({
         });
 
         watch(() => settings.imageModel, imageModel => {
-            if (imageModel === 'nai-diffusion-5-full' && v5UnsupportedImageStyles.has(settings.imageStyle)) {
-                settings.imageStyle = 'vertical';
+            if (imageModel === 'nai-diffusion-5-full' && normalizeV5ImageStyle(imageModel, settings.imageStyle) !== settings.imageStyle) {
+                settings.imageStyle = normalizeV5ImageStyle(imageModel, settings.imageStyle);
+            }
+            const sta1nSlot = settings.imageProviders['sta1n-nai'];
+            if (sta1nSlot && imageModel === 'nai-diffusion-5-full' && normalizeV5ImageStyle(imageModel, sta1nSlot.style) !== sta1nSlot.style) {
+                sta1nSlot.style = normalizeV5ImageStyle(imageModel, sta1nSlot.style);
             }
             if (isAutoImageGenEnabled.value) showToast('生图版本已切换：' + getImageModelName(imageModel), 'success');
         }, { flush: 'sync' });
@@ -2253,6 +3506,7 @@ const app = createApp({
         const currentCharacter = computed(() => {
             return currentCharacterIndex.value >= 0 ? characters.value[currentCharacterIndex.value] : null;
         });
+        const helperTextMode = computed(() => cardUtils.hasHelperScripts(currentCharacter.value));
         // PNG 角色卡的头像连同整张卡的数据一起保存，可达十几 MB。界面显示改用短的 blob 地址，
         // 否则每次重绘背景样式、每新建一个消息头像，浏览器都要重新解析整段 data URL。
         let avatarDisplayCache = { source: '', url: '' };
@@ -2681,7 +3935,8 @@ const app = createApp({
             const key = getUiTemplateRuntimeKey(char);
             getUiTemplatesForRuntime(char).forEach(template => {
                 const runtime = key && template.runtimeByCharacter ? template.runtimeByCharacter[key] : null;
-                const legacyCharacterState = activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && template.scope === 'character';
+                const legacyCharacterState = activeStorySessionId.value === STORY_SESSION_MAIN_ID
+                    && activeStoryBranchId.value === STORY_BRANCH_MAIN_ID && template.scope === 'character';
                 template.variableState = cloneUiObject(runtime?.variableState
                     || (legacyCharacterState ? template.variableState : null)
                     || template.initialVariableState
@@ -2850,6 +4105,15 @@ const app = createApp({
         const previousBodyLength = computed(() => getConversationBodyLength(chatHistory.value.slice(0, -1)));
         const conversationBodyLength = computed(() => previousBodyLength.value
             + getConversationBodyLength(chatHistory.value.slice(-1)));
+        const currentStorySession = computed(() => (
+            storySessions.value.find(session => session.id === activeStorySessionId.value) || null
+        ));
+        const selectedStorySession = computed(() => (
+            storySessions.value.find(session => session.id === selectedStorySessionId.value) || null
+        ));
+        const selectedStorySessionCanDelete = computed(() => (
+            Boolean(selectedStorySession.value && selectedStorySession.value.id !== STORY_SESSION_MAIN_ID)
+        ));
         const currentStoryBranch = computed(() => (
             storyBranches.value.find(branch => branch.id === activeStoryBranchId.value) || null
         ));
@@ -3020,9 +4284,46 @@ const app = createApp({
         // Chat, summary and analysis models must write text, so embedding models are left out of their lists, and one
         // already saved as the summary or analysis model (picked earlier, or brought in with old settings) is cleared.
         const isEmbeddingModelId = id => /embedding/i.test(String(id || ''));
-        const selectableModels = computed(() => ['quickModels', 'memoryClassicModel', 'uiTemplateModel'].includes(modelSelectionTarget.value)
-            ? availableModels.value.filter(model => !isEmbeddingModelId(model.id))
-            : availableModels.value);
+        const modelLabel = (providerId, model) => {
+            const provider = modelProviders.find(item => item.id === providerId);
+            return model ? `${provider?.name || '服务商不可用'} · ${model}` : '';
+        };
+        const routedField = target => {
+            const route = modelRoutes[target];
+            const providerId = modelProviderId(target);
+            const canFollow = target !== 'model';
+            const following = canFollow && !settings[target];
+            return {
+                label: route.label, providerId, model: settings[target], canFollow, following,
+                effort: route.effort,
+                value: following ? '跟随聊天主模型' : modelLabel(providerId, settings[target])
+            };
+        };
+        const modelFields = computed(() => ({
+            model: routedField('model'),
+            assistModel: routedField('assistModel'),
+            memoryClassicModel: { label: '记忆总结模型', value: memorySettings.classicModel },
+            memoryEmbeddingModel: { label: '记忆向量模型', value: memorySettings.embeddingModel },
+            uiTemplateModel: { label: '变量分析模型', value: settings.uiTemplateModel }
+        }));
+        const selectorField = computed(() => modelSelectionTarget.value === 'workshopModel'
+            ? { ...workshopModel.value, label: '角色工坊模型', canFollow: true, following: !workshopSelection.value }
+            : modelFields.value[modelSelectionTarget.value]);
+        const selectorModel = computed(() => {
+            const field = selectorField.value;
+            if (!field.providerId) return field.value;
+            return !field.following && selectorProviderId.value === field.providerId ? field.model : '';
+        });
+        const providerChoices = computed(() => modelProviders.map(({ id, name }) => {
+            const { apiUrl, apiKey } = providerConnection(id);
+            return { id, name, ready: !!apiUrl?.trim() && (isCustomApiProviderId(id) || !!apiKey?.trim()) };
+        }));
+        const selectorCatalog = computed(() => modelCatalogs.get(selectorProviderId.value));
+        const selectableModels = computed(() => {
+            const models = selectorCatalog.value?.models || [];
+            return modelSelectionTarget.value === 'memoryEmbeddingModel'
+                ? models : models.filter(model => !isEmbeddingModelId(model.id));
+        });
         watch(() => [memorySettings.classicModel, settings.uiTemplateModel], ([classicModel, analysisModel]) => {
             if (isEmbeddingModelId(classicModel)) memorySettings.classicModel = '';
             if (isEmbeddingModelId(analysisModel)) settings.uiTemplateModel = '';
@@ -3255,9 +4556,11 @@ const app = createApp({
             clearCaches: clearMessageRenderCaches,
             contentUsesHtmlFrame,
             decorateMemoryCitations,
-            renderMarkdown
+            renderHelperMarkdown,
+            renderMarkdown: renderMessageMarkdown
         } = createMessageRenderer({
             processRegex,
+            cardUtils, imageCardTemplate, filterBlockedStyleText,
             replaceUserPlaceholder: replaceUserNamePlaceholder,
             createExecutableHtmlIframe,
             marked,
@@ -3269,8 +4572,27 @@ const app = createApp({
             clearMessageRenderCaches();
         }, { deep: true });
 
+        const renderMarkdown = (text, role = 'assistant', skipRegex = false, allowHtml = true, message = null) => {
+            if (!helperTextMode.value || !allowHtml) return renderMessageMarkdown(text, role, skipRegex, allowHtml);
+            if (role !== 'assistant') return renderMessageMarkdown(text, role, true, false);
+            const covered = tavern.coveredRanges(text, message);
+            const images = [];
+            if (DOMPurify.isSupported && !skipRegex && message && /image###/i.test(text)) {
+                const enabled = isAutoImageGenEnabled.value && regexScripts.value.find(isImageScript)?.enabled;
+                for (const [index, match] of helperImageMatches(text).entries()) {
+                    if (covered.some(({ start, end }) => match.index < end && match.index + match[0].length > start)) continue;
+                    const tag = replaceUserNamePlaceholder(match[1]);
+                    if (enabled || message.generatedImages?.[index]?.tag === tag) images.push({ index, match, tag });
+                }
+            }
+            const html = renderHelperMarkdown(text, images, covered, skipRegex);
+            if (html || covered.length) return html;
+            const emptyText = tavern.ui.active ? '酒馆助手 · 交互界面' : undefined;
+            return cardUtils.renderHelperFallback('', emptyText);
+        };
+
         const messageUsesHtmlFrame = (msg) => {
-            if (!msg || !msg.content) return false;
+            if (!msg || !msg.content || helperTextMode.value) return false;
             if (msg.isTriggered) return msg.showRaw && contentUsesHtmlFrame(msg.content, msg.role);
             const parsed = parseMessage(msg);
             return contentUsesHtmlFrame(parsed.main || msg.content, msg.role);
@@ -3296,6 +4618,8 @@ const app = createApp({
                 msg.reasoning
                 || parseMessage(msg).cot
                 || (Array.isArray(msg.toolCalls) && msg.toolCalls.length > 0)
+                || (helperTextMode.value && msg.role === 'assistant' && /image###/i.test(msg.content)
+                    && (msg.generatedImages?.length || isAutoImageGenEnabled.value))
                 || messageUsesHtmlFrame(msg)
                 || messageHasUiTemplateBlocks(msg)
                 || messageHasPendingUiTemplate(msg)
@@ -3324,73 +4648,75 @@ const app = createApp({
         };
 
         // API & Models
-        const fetchModels = async (isManual = false) => {
-            const apiKey = String(settings.apiKey || '').trim();
-            if (!apiKey) {
-                if (isManual) showToast('请先填写当前 API 预设的 Key', 'info');
+        // Each request owns its own entry. A late response cannot replace another provider's list.
+        watch(() => modelProviders.map(({ id }) => providerConnection(id)), (connections, previous) => {
+            connections.forEach(({ apiUrl, apiKey }, index) => {
+                if (apiUrl !== previous[index].apiUrl || apiKey !== previous[index].apiKey) {
+                    modelCatalogs.delete(modelProviders[index].id);
+                }
+            });
+        });
+        const fetchModels = async (isManual = false, providerId = settings.apiProviderId) => {
+            const provider = providerChoices.value.find(item => item.id === providerId);
+            const cached = modelCatalogs.get(providerId);
+            if (cached?.loading || (!isManual && cached && !cached.error)) return;
+            const entry = reactive({ loading: false, models: [], error: '' });
+            modelCatalogs.set(providerId, entry);
+            if (!provider?.ready) {
+                entry.error = `请先在设置中配置${provider?.name || '该服务商'}的连接`;
+                if (isManual) showToast(entry.error, 'info');
                 return;
             }
+            const { apiUrl, apiKey } = providerConnection(providerId);
+            entry.loading = true;
             try {
-                if (isManual) showToast('正在获取模型列表...', 'info');
-                const url = buildApiEndpoint(settings.apiUrl, 'models');
-                const data = await requestJson({ url, apiKey });
-                availableModels.value = data.data || [];
-                if (isManual) showToast(`成功获取 ${availableModels.value.length} 个模型`, 'success');
+                const data = await requestJson({ url: buildApiEndpoint(apiUrl, 'models'), apiKey: apiKey.trim() });
+                if (!Array.isArray(data?.data)) throw new Error('模型列表格式不正确');
+                const ids = data.data.map(model => model?.id).filter(id => typeof id === 'string' && id.trim());
+                entry.models = [...new Set(ids)].map(id => ({ id }));
+                if (isManual && modelCatalogs.get(providerId) === entry && !showModelSelector.value) {
+                    showToast(`已获取 ${provider.name} 的 ${entry.models.length} 个模型`, 'success');
+                }
             } catch (error) {
-                console.error(error);
-                showToast('获取模型失败: ' + error.message, 'error');
+                entry.error = '获取模型失败: ' + error.message;
+                if (isManual && modelCatalogs.get(providerId) === entry && !showModelSelector.value) {
+                    showToast(entry.error, 'error');
+                }
+            } finally {
+                entry.loading = false;
             }
         };
 
+        const browseProvider = providerId => {
+            selectorProviderId.value = providerId;
+            modelSearchQuery.value = modelSelectionTarget.value === 'memoryEmbeddingModel' ? 'embedding' : '';
+            activeModelTag.value = 'all';
+            void fetchModels(false, providerId);
+        };
         const openModelSelector = (target) => {
             modelSelectionTarget.value = target;
-            if (target === 'memoryEmbeddingModel') {
-                modelSearchQuery.value = 'embedding';
-                activeModelTag.value = 'all';
-            } else if (modelSearchQuery.value === 'embedding') {
-                modelSearchQuery.value = '';
-            }
+            showChatModelSelector.value = false;
+            const providerId = selectorField.value.providerId;
+            browseProvider(modelProviders.some(item => item.id === providerId) ? providerId : settings.apiProviderId);
             showModelSelector.value = true;
         };
 
-        const selectQuickModels = (models) => {
-            const previousModel = settings.model;
-            const [qualityModel, balancedModel, fastModel] = models;
-            settings.qualityModel = qualityModel || '';
-            settings.balancedModel = balancedModel || '';
-            settings.fastModel = fastModel || '';
-            const activeSlot = chatModelSlots.value.find(slot => slot.mode === currentModelMode.value && slot.model)
-                || chatModelSlots.value.find(slot => slot.model);
-            if (activeSlot) {
-                currentModelMode.value = activeSlot.mode;
-                settings.model = activeSlot.model;
-            } else {
-                settings.model = previousModel;
-            }
-        };
-
         const selectModel = (modelId) => {
-            if (modelSelectionTarget.value === 'memoryEmbeddingModel') {
+            const target = modelSelectionTarget.value;
+            const route = modelRoutes[target];
+            if (route) {
+                if (!modelId && target === 'model') return;
+                settings[route.provider] = modelId ? selectorProviderId.value : '';
+                settings[target] = modelId;
+            } else if (target === 'workshopModel') {
+                workshopSelection.value = modelId ? { model: modelId, providerId: selectorProviderId.value } : null;
+            } else if (target === 'memoryEmbeddingModel') {
                 memorySettings.embeddingModel = modelId;
-                showModelSelector.value = false;
-                return;
-            }
-            if (modelSelectionTarget.value === 'memoryClassicModel') {
+            } else if (target === 'memoryClassicModel') {
                 memorySettings.classicModel = modelId;
-                showModelSelector.value = false;
-                return;
+            } else if (target === 'uiTemplateModel') {
+                settings.uiTemplateModel = modelId;
             }
-
-            settings[modelSelectionTarget.value] = modelId;
-
-            if (
-                (modelSelectionTarget.value === 'qualityModel' && currentModelMode.value === 'quality') ||
-                (modelSelectionTarget.value === 'balancedModel' && currentModelMode.value === 'balanced') ||
-                (modelSelectionTarget.value === 'fastModel' && currentModelMode.value === 'fast')
-            ) {
-                settings.model = modelId;
-            }
-
             showModelSelector.value = false;
         };
 
@@ -3412,7 +4738,7 @@ const app = createApp({
         };
 
         const checkApiStatus = async () => {
-            if (!settings.apiUrl || !settings.apiKey) {
+            if (!providerChoices.value.find(provider => provider.id === settings.apiProviderId)?.ready) {
                 apiStatus.value = 'error';
                 return;
             }
@@ -3422,13 +4748,28 @@ const app = createApp({
         };
 
         const checkImageGenStatus = async () => {
-            await checkConnectionStatus(imageGenStatus, imageGenLatency, 'Image API', signal => (
-                fetch(IMAGE_GEN_BASE_URL, {
-                    method: 'HEAD',
-                    mode: 'no-cors',
-                    signal
-                })
-            ));
+            activeProbeAbortController?.abort();
+            const controller = new AbortController();
+            activeProbeAbortController = controller;
+            const requestId = ++imageProbeSeq;
+            const epoch = providerEpoch;
+            const providerId = settings.imageProviderId || 'sta1n-nai';
+            const isCurrent = () => requestId === imageProbeSeq && epoch === providerEpoch
+                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            imageGenStatus.value = 'checking';
+            const startTime = performance.now();
+            try {
+                const result = await imageGenerationService.probe(providerId, {
+                    snapshot: buildImageSnapshot(providerId),
+                    signal: controller.signal
+                });
+                if (!isCurrent()) return;
+                if (result && result.ok === false) throw new Error(result.message || result.error || '连接失败');
+                imageGenStatus.value = (result && result.authVerified === false) ? 'reachable' : 'connected';
+                imageGenLatency.value = Math.round(performance.now() - startTime);
+            } catch (error) {
+                if (isCurrent()) imageGenStatus.value = 'error';
+            }
         };
 
         const checkAllStatuses = () => {
@@ -3561,9 +4902,11 @@ const app = createApp({
         };
 
         const sendMessage = async () => {
+            if (switchingConversation.value) return;
             if ((!userInput.value.trim() && pendingChatImages.value.length === 0 && !pendingCardInteraction.value) || isConversationBusy.value || pendingChatImageReadCount.value > 0) return;
 
             const content = userInput.value.trim();
+            tavern.confirmDraft(content);
             const cardInteraction = pendingCardInteraction.value;
             const imageAttachments = pendingChatImages.value.map(({ dataUrl }) => ({ dataUrl }));
             const startTime = Date.now(); // Record click time
@@ -3571,7 +4914,6 @@ const app = createApp({
             clearPendingCardInteraction();
             clearPendingChatImages();
 
-            let finalContent = content;
             if (cardInteraction) {
                 chatHistory.value.push({
                     id: generateUUID(),
@@ -3583,23 +4925,129 @@ const app = createApp({
                     skipReveal: true
                 });
             }
-            if (finalContent || imageAttachments.length) {
+            if (content || imageAttachments.length) await submitChatTurn(content, imageAttachments, startTime);
+            else if (cardInteraction) {
+                await nextTick();
+                await generateResponse(startTime);
+            } else await submitChatTurn('', [], startTime);
+        };
+
+        const submitChatTurn = async (content, imageAttachments, startTime, ankoRecord) => {
+            if (content || imageAttachments.length) {
+                const previousMessage = chatHistory.value[chatHistory.value.length - 1];
+                if (ankoRecord && previousMessage?.role === 'user') previousMessage._preventContextMerge = true;
                 // Add user message locally with NAME
                 chatHistory.value.push({
                     id: generateUUID(),
                     role: 'user',
                     name: user.name,
-                    content: finalContent,
+                    content,
                     shouldAnimate: true,
                     skipReveal: true,
                     isSelf: true,
                     avatar: user.avatar,
-                    imageAttachments
+                    imageAttachments,
+                    ...(ankoRecord ? { anko: ankoRecord, _preventContextMerge: true } : {})
                 });
             }
             await nextTick();
 
             await generateResponse(startTime);
+        };
+
+        const anko = window.useAnko({
+            busy: isConversationBusy,
+            scope: () => JSON.stringify([currentView.value, currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value, isConversationBusy.value, settings.showAnkoButton]),
+            scopeHistory: () => JSON.stringify([currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value,
+                chatHistory.value.map(m => [m.id, m.content])]),
+            submit: (content, record) => submitChatTurn(content, [], Date.now(), record),
+            requestTable: async (question, signal) => {
+                const recent = postprocessChatHistory(chatHistory.value.slice(-12))
+                    .map(m => `${m.name || m.role}：${parseCot(m.content).main}`).join('\n').slice(-12000);
+                const result = await requestTrackedChatCompletion({
+                    ...resolveModel('assistModel'), temperature: settings.temperature, stream: false, signal,
+                    messages: [{ role: 'system', content: `你是安科骰表编辑。根据角色和最近剧情，围绕玩家问题或一个尚未揭晓的悬念出题。
+给出四个彼此互斥、具体、下一段就能演绎的结果，按顺势、合理变化、意外、罕见转折排列。尊重已知事实，不替玩家决定行动或感情。
+只返回 JSON：{"question":"问题","outcomes":["结果一","结果二","结果三","结果四"]}。问题和各项尽量在30字以内。不要标序号、掷骰或续写。` },
+                    { role: 'user', content: `${getCurrentCharacterPrompt()}\n${buildUserInfoPrompt()}\n最近剧情：\n${recent}\n${question ? `指定问题：${question}` : '请自由出题。'}` }]
+                }, 'anko');
+                return parseCot(result.content).main;
+            }
+        });
+
+        const replyAssist = window.useReplyAssist({
+            busy: isConversationBusy,
+            save: scheduleChatHistorySave,
+            history: chatHistory,
+            scope: () => JSON.stringify([currentCharacter.value?.uuid,
+                activeStorySessionId.value, activeStoryBranchId.value]),
+            requestSuggestions: async (index, signal) => {
+                const previous = chatHistory.value[index].replySuggestions;
+                const refresh = Array.isArray(previous) ? `\n请换一组行动，避免重复这些选项：${JSON.stringify(previous)}` : '';
+                const history = postprocessChatHistory(chatHistory.value.slice(Math.max(0, index - 7), index + 1))
+                    .map(item => `${item.name || item.role}：${parseCot(item.content).main}`)
+                    .join('\n')
+                    .slice(-8000);
+                const response = await requestTrackedChatCompletion({
+                    ...resolveModel('assistModel'),
+                    temperature: Math.min(settings.temperature, 0.8),
+                    stream: false,
+                    signal,
+                    messages: [
+                        { role: 'system', content: `根据这段角色扮演对话，为用户生成恰好 3 条下一步可发送的行动或台词。
+以玩家的口吻写可直接发送的短句，延续玩家之前的视角和语言。每条不超过 100 字。三个选项应有不同的行动意图，可以是台词或动作。不要替其他角色作答、预判结果或添加列表序号。
+只返回 JSON：{"suggestions":["选项一","选项二","选项三"]}。` },
+                        { role: 'user', content: `${getCurrentCharacterPrompt()}\n用户设定：${buildUserInfoPrompt()}\n对话：\n${history}${refresh}` }
+                    ]
+                }, 'reply_assist');
+                const text = parseCot(response.content).main.trim()
+                    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+                return JSON.parse(text)?.suggestions;
+            }
+        });
+        const latestReply = computed(() => {
+            if (isConversationBusy.value) return null;
+            return chatHistory.value.findLast(message =>
+                message.role === 'assistant' && !message.responseError && parseCot(message.content).main.trim());
+        });
+        const latestTurnReply = computed(() => {
+            const candidate = latestReply.value;
+            if (!candidate) return null;
+            const candidateIndex = chatHistory.value.indexOf(candidate);
+            if (candidateIndex < 0) return null;
+            const hasNewerUserTurn = chatHistory.value.slice(candidateIndex + 1).some(message => message.role === 'user');
+            return hasNewerUserTurn ? null : candidate;
+        });
+        const requestLatestSuggestions = async () => {
+            const target = latestReply.value;
+            if (!target) return;
+            showChatModelSelector.value = false;
+            anko.draft.open = false;
+            await replyAssist.generate(target);
+            await nextTick();
+            if (latestReply.value !== target || isConversationBusy.value) return;
+            const index = chatHistory.value.indexOf(target);
+            const options = chatContainer.value?.querySelector('[data-latest-reply-suggestions]') || chatContainer.value?.querySelector(`[data-chat-index="${index}"] .reply-suggestions`);
+            if (!options || !inputBox.value) return;
+            const rect = options.getBoundingClientRect();
+            if (rect.top < 0 || rect.bottom > inputBox.value.getBoundingClientRect().top) {
+                options.scrollIntoView({ block: 'center' });
+            }
+        };
+        let suggestedDraft = null;
+        watch(userInput, value => {
+            if (value !== suggestedDraft?.value) suggestedDraft = null;
+        });
+        const useReplySuggestion = async (text) => {
+            // Only replace our own last insertion; keep anything the player typed.
+            const draft = suggestedDraft?.value === userInput.value ? suggestedDraft.prefix : userInput.value;
+            const prefix = draft && !draft.endsWith('\n') ? `${draft}\n` : draft;
+            suggestedDraft = { prefix, value: prefix + text };
+            userInput.value = suggestedDraft.value;
+            await nextTick();
+            inputBox.value?.focus();
         };
 
         const scrollChatToBottom = async () => {
@@ -3615,14 +5063,8 @@ const app = createApp({
                 clearPendingCardInteraction();
                 abortConversationBackgroundWork();
                 resetChatRenderWindow();
-                chatHistory.value = [];
-                if (currentCharacter.value && currentCharacter.value.first_mes) {
-                    chatHistory.value.push({
-                        role: 'assistant',
-                        name: currentCharacter.value.name,
-                        content: currentCharacter.value.first_mes
-                    });
-                }
+                cancelBookSavesFrom(0);
+                chatHistory.value = createInitialChatHistory(currentCharacter.value);
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
                 saveData();
@@ -3641,29 +5083,115 @@ const app = createApp({
             return Promise.resolve();
         };
 
-        const toggleChatFullscreen = async () => {
-            try {
-                if (getNativeFullscreenElement()) {
+        const getNativeSystemBars = () => {
+            if (!window.Capacitor?.isNativePlatform?.()) return null;
+            const systemBars = window.Capacitor?.Plugins?.SystemBars;
+            if (typeof systemBars?.hide !== 'function' || typeof systemBars?.show !== 'function') return null;
+            return systemBars;
+        };
+        const isChatFullscreenTransitioning = ref(false);
+        let pendingFullscreenOps = 0;
+        let isNativeSystemBarsFullscreen = false;
+        let fullscreenTransition = Promise.resolve();
+
+        const runFullscreenTransition = (task) => {
+            pendingFullscreenOps += 1;
+            isChatFullscreenTransitioning.value = true;
+            const next = fullscreenTransition.then(task, task);
+            fullscreenTransition = next.catch(() => { }).finally(() => {
+                pendingFullscreenOps -= 1;
+                isChatFullscreenTransitioning.value = pendingFullscreenOps > 0;
+            });
+            return next;
+        };
+
+        const isAnyFullscreenActive = () => isNativeSystemBarsFullscreen || !!getNativeFullscreenElement();
+
+        const exitChatFullscreenNow = async ({ silent = false } = {}) => {
+            if (isNativeSystemBarsFullscreen) {
+                const systemBars = getNativeSystemBars();
+                if (!systemBars) {
+                    const err = new Error('SystemBars plugin unavailable');
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    isChatFullscreen.value = true;
+                    return false;
+                }
+                try {
+                    await systemBars.show();
+                    isNativeSystemBarsFullscreen = false;
                     isChatFullscreen.value = false;
+                    return true;
+                } catch (err) {
+                    // Keep active native state so callers do not assume bars are visible.
+                    isNativeSystemBarsFullscreen = true;
+                    isChatFullscreen.value = true;
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    return false;
+                }
+            }
+            if (getNativeFullscreenElement()) {
+                try {
                     await exitNativeFullscreen();
-                    return;
+                } catch (err) {
+                    isChatFullscreen.value = !!getNativeFullscreenElement();
+                    if (!silent) {
+                        console.error('Exit fullscreen failed:', err);
+                        showToast('退出全屏失败', 'error');
+                    }
+                    return !isChatFullscreen.value;
                 }
-                const fullscreenTarget = document.documentElement;
-                if (!fullscreenTarget.requestFullscreen && !fullscreenTarget.webkitRequestFullscreen) {
-                    showToast('当前浏览器不支持全屏', 'warning');
-                    return;
+            }
+            isChatFullscreen.value = !!getNativeFullscreenElement();
+            return !isChatFullscreen.value;
+        };
+
+        const exitChatFullscreen = (options) => runFullscreenTransition(() => exitChatFullscreenNow(options));
+
+        const toggleChatFullscreen = () => runFullscreenTransition(async () => {
+            if (isAnyFullscreenActive()) {
+                await exitChatFullscreenNow();
+                return;
+            }
+            if (currentView.value !== 'chat') return;
+            const systemBars = getNativeSystemBars();
+            if (systemBars) {
+                try {
+                    closeNavigation();
+                    await systemBars.hide();
+                    isNativeSystemBarsFullscreen = true;
+                    isChatFullscreen.value = true;
+                } catch (err) {
+                    isNativeSystemBarsFullscreen = false;
+                    isChatFullscreen.value = false;
+                    console.error('Toggle fullscreen failed:', err);
+                    showToast('全屏失败', 'error');
                 }
+                return;
+            }
+            const fullscreenTarget = document.documentElement;
+            if (!fullscreenTarget.requestFullscreen && !fullscreenTarget.webkitRequestFullscreen) {
+                showToast('当前浏览器不支持全屏', 'warning');
+                return;
+            }
+            try {
                 closeNavigation();
-                isChatFullscreen.value = true;
                 await requestNativeFullscreen(fullscreenTarget);
+                isChatFullscreen.value = !!getNativeFullscreenElement();
             } catch (err) {
                 isChatFullscreen.value = !!getNativeFullscreenElement();
                 console.error('Toggle fullscreen failed:', err);
                 showToast('全屏失败', 'error');
             }
-        };
+        });
 
         const syncChatFullscreenState = () => {
+            if (isNativeSystemBarsFullscreen) return;
             isChatFullscreen.value = !!getNativeFullscreenElement();
         };
 
@@ -3720,6 +5248,9 @@ const app = createApp({
                     finalContent = msg.originalCot + '\n\n' + finalContent;
                 }
                 msg.content = finalContent;
+                cancelBookSavesFrom(index);
+                tavern.invalidate(index);
+                delete msg.replySuggestions;
                 delete msg.styleFilterHits;
                 openStyleFilterMessageKey.value = '';
                 clearMessageEditState(msg);
@@ -4058,7 +5589,9 @@ const app = createApp({
                 if (affectedTurn) {
                     await removeClassicMemoriesForConversationTurn(snapshot, affectedTurn);
                 }
+                cancelBookSavesFrom(index);
                 chatHistory.value = nextHistory;
+                tavern.invalidate(index);
                 restoreSecondaryClassicMemoriesForTurnCount(chatRoundStats.value.turns);
                 if (!await saveConversationMutationNow({ saveTemplateRuntime: uiCleanup.logs > 0 || uiCleanup.blocks > 0 })) return;
                 await saveMemorySettingsNow();
@@ -4111,6 +5644,7 @@ const app = createApp({
                     if (msg.id) {
                         recentGenerationTimes.value = recentGenerationTimes.value.filter(t => (t.id || t) !== msg.id);
                     }
+                    cancelBookSavesFrom(index);
                     chatHistory.value = chatHistory.value.slice(0, index);
                     syncMemoryConversationBindings(buildConversationTurnSnapshot());
                     removeOrphanedUiTemplateCorrections();
@@ -4131,7 +5665,6 @@ const app = createApp({
         const getActiveToolDisplayDescription = (tool) => tool?.displayDescription || '暂无说明';
 
         const appendActiveToolReminderToLatestUserMessage = (msgArray) => {
-            if (getEnabledActiveTools().length === 0) return msgArray;
             const reminder = getActiveToolLatestUserReminder();
             const latestUserMessage = msgArray.findLast(message => {
                 const content = String(message?.content || '');
@@ -4194,7 +5727,7 @@ const app = createApp({
         const wrapAnalysis = (tag, text) => text
             ? `<${tag}>\n${text.replace(/<\s*\/?\s*(?:thinking|think|cot)\s*>/gi, '')}\n</${tag}>\n`
             : '';
-        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '' } = {}) => {
+        const appendNextResponsePrompt = (messageList, { cotEnabled = false, useThinkingTag = false, writingStylePrompt = '', replyInTool = false } = {}) => {
             const target = messageList.findLast(message => (
                 message?.role === 'user'
                 && Array.isArray(message._sourceIndexes)
@@ -4212,7 +5745,7 @@ const app = createApp({
                 storyPanelsEnabled: isStoryPanelsEnabled.value,
                 uiTemplateEnabled: isUiTemplateAnalysisEnabled()
             });
-            const replyToolReminder = isTruncationEnabled.value
+            const replyToolReminder = replyInTool
                 ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '';
             target.content = `${String(target.content || '').trimEnd()}${replyToolReminder}\n\n${prompt}`;
         };
@@ -4222,16 +5755,32 @@ const app = createApp({
             const activeToolDepth = Number(options.activeToolDepth) || 0;
             const continueAssistantMessageId = options.continueAssistantMessageId || null;
             const continuationToolCallId = options.continuationToolCallId || null;
-            const requestModel = settings.model;
+            // A model switch also rewrites built-in presets. Keep both stable through tool continuations.
+            const chatRequest = options.chatRequest || {
+                api: {
+                    ...resolveModel('model'), replyInTool: isTruncationEnabled.value,
+                    temperature: settings.temperature, stream: settings.stream
+                },
+                presets: presets.value.map(normalizePreset).filter(p => isPresetEnabled(p) && p.content.trim())
+            };
+            const requestModel = chatRequest.api.model;
             const obfuscateInput = /gemini/i.test(String(requestModel || ''));
-            const latestUserIndex = chatHistory.value.findLastIndex(message => message?.role === 'user');
-            const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE ? getEnabledActiveTools() : [];
+            const latestUserMessage = [...chatHistory.value].reverse().find(message => message?.role === 'user');
+            const latestUserIndex = chatHistory.value.indexOf(latestUserMessage);
+            const requestTools = activeToolDepth < ACTIVE_TOOL_MAX_AUTO_CONTINUE
+                ? getEnabledActiveTools().filter(tool => !latestUserMessage?.anko || tool.type !== ACTIVE_TOOL_RANDOM_TYPE) : [];
+            const shouldPromptForTools = activeToolDepth === 0 && requestTools.length > 0;
 
             if (!currentCharacter.value) {
                 showToast('请先选择一个角色', 'error');
                 return;
             }
 
+            const openingSourceMessage = chatHistory.value[0]?.role === 'assistant' ? chatHistory.value[0] : null;
+            if (openingSourceMessage && !openingSourceMessage.greetingLocked) {
+                openingSourceMessage.greetingLocked = true;
+                scheduleChatHistorySave();
+            }
             const continuationTargetMessage = continueAssistantMessageId
                 ? chatHistory.value.find(msg => msg && msg.role === 'assistant' && msg.id === continueAssistantMessageId) || null
                 : null;
@@ -4266,6 +5815,7 @@ const app = createApp({
 
 
             // --- Advanced World Info Processing ---
+            const tavernPrompts = await tavern.prepare();
 
             // 中途检索的 assistant 已由原生调用消息携带，不能再作为普通聊天重复注入。
             const postprocessedChatHistory = postprocessChatHistory(continuationTargetMessage
@@ -4275,12 +5825,12 @@ const app = createApp({
                 entries: budgetedEntries,
                 groups: wiGroups,
                 triggerMap: triggeredEntries
-            } = resolveWorldInfoEntries(worldInfo.value, postprocessedChatHistory, worldInfoSettings, getHistoryContent);
+            } = resolveWorldInfoEntries(tavern.worldbook(worldInfo.value), postprocessedChatHistory, worldInfoSettings, getHistoryContent,
+                tavernPrompts.filter(prompt => prompt.scan).map(prompt => prompt.content).join('\n'));
 
             // Construct Prompt Parts
-            const enabledPresets = presets.value
-                .map(normalizePreset)
-                .filter(p => isPresetEnabled(p) && p.content.trim());
+            const enabledPresets = chatRequest.presets
+                .map(p => ({ ...p, content: tavern.expand(p.content) }));
             const writingStylePresets = enabledPresets.filter(p => p.name === BUILTIN_PRESETS.writingStyle.name);
             const cotPresets = enabledPresets.filter(p => p.name === 'COT');
             const systemPresets = enabledPresets.filter(p => p.name !== 'COT'
@@ -4294,8 +5844,8 @@ const app = createApp({
                 .join('\n\n');
             const otherPresets = systemPresets.filter(p => p.name !== '破限');
 
-            const charPrompt = getCurrentCharacterPrompt();
-            const mesExample = currentCharacter.value.mes_example;
+            const charPrompt = tavern.expand(getCurrentCharacterPrompt());
+            const mesExample = tavern.expand(currentCharacter.value.mes_example);
 
             let userPrompt = buildUserInfoPrompt();
 
@@ -4393,35 +5943,16 @@ const app = createApp({
                 safeTargetLimit += 1;
             }
 
-            // 确保开场白存在 (Double check for First Message)
-            // 如果聊天记录为空，或者第一条不是开场白，且角色有开场白，则手动添加
-            // 注意：通常 chatHistory 会包含开场白，这里是为了响应用户反馈的强制保险
-            const hasFirstMesInHistory = chatHistory.value.length > 0 &&
-                chatHistory.value[0].role === 'assistant' &&
-                chatHistory.value[0].content === currentCharacter.value.first_mes;
-
+            // The session's first message is the snapshot, even after the card is edited.
             const useThinkingTag = usesThinkingCotTag(requestModel);
             const retainedThinkingTag = useThinkingTag ? 'thinking' : 'cot';
-            const openingText = String(currentCharacter.value.first_mes || '').trim();
-            const openingSourceMessage = openingText
-                ? chatHistory.value.find(source => source?.role === 'assistant'
-                    && parseMessage(source).main.trim() === openingText)
-                : null;
-            const openingThinking = cotPresets.length > 0
+            const openingThinking = openingSourceMessage && cotPresets.length > 0
                 ? wrapAnalysis(retainedThinkingTag, BUILTIN_PROMPTS.buildOpeningAnalysisContent({
                     memoryEnabled: memorySettings.enabled,
                     uiTemplateEnabled: isUiTemplateAnalysisEnabled(),
                     characterName: currentCharacter.value.name
                 }))
                 : '';
-
-            if (!hasFirstMesInHistory && currentCharacter.value.first_mes) {
-                messages.push({
-                    role: 'assistant',
-                    name: currentCharacter.value.name,
-                    content: `${openingThinking}${currentCharacter.value.first_mes}`
-                });
-            }
 
             // 记忆压缩：一次总结替换旧 AI 消息；二次总结合并每五轮中有效的记忆。
             const recentThinkingByMessage = new Map();
@@ -4541,6 +6072,7 @@ const app = createApp({
             const createAssistantMessage = (content = '', reasoning = '') => reactive({
                 role: 'assistant',
                 name: currentCharacter.value.name,
+                generatedBy: { providerId: chatRequest.api.providerId, model: requestModel },
                 content: content || '',
                 reasoning: reasoning || '',
                 id: generateUUID(),
@@ -4615,6 +6147,7 @@ const app = createApp({
                 });
                 appendPendingUiTemplateCorrection(messages);
                 appendNextResponsePrompt(messages, {
+                    replyInTool: chatRequest.api.replyInTool,
                     cotEnabled: cotPresets.length > 0,
                     useThinkingTag,
                     writingStylePrompt: writingStylePresets
@@ -4631,7 +6164,8 @@ const app = createApp({
                     worldInfoGroups: wiGroups,
                     safeTargetLimit
                 });
-                if (activeToolDepth === 0) messages = appendActiveToolReminderToLatestUserMessage(messages);
+                if (shouldPromptForTools) messages = appendActiveToolReminderToLatestUserMessage(messages);
+                if (tavernPrompts.length) messages = tavern.inject(messages, tavernPrompts, safeTargetLimit);
                 messages = postprocessContextMessages(messages);
                 await forEachHistoryMessage(messages, requestSignal, (message, index) => {
                     message.content = processRegex(message.content, {
@@ -4657,7 +6191,7 @@ const app = createApp({
                     const inputMessage = messages[inputIndex];
                     const [inputCall, inputResult] = buildUserInputToolMessages(inputMessage.content, `call_${generateUUID()}`);
                     inputMessage.content = '读取 read_user_input 的返回内容，作为本轮用户输入继续回复。'
-                        + (isTruncationEnabled.value ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
+                        + (chatRequest.api.replyInTool ? `(${BUILTIN_PROMPTS.replyToolInstruction.replace(/。$/, '')})` : '');
                     for (const key of ['_worldInfoEntries', '_enhancedMemoryRecallCount']) {
                         inputResult[key] = inputMessage[key];
                         delete inputMessage[key];
@@ -4698,16 +6232,12 @@ const app = createApp({
                     }, 0);
                 };
                 const responseResult = await requestTrackedChatCompletion({
-                    model: requestModel,
+                    ...chatRequest.api,
                     messages: apiMessages,
                     onBeforeRequest: prepareRequest,
                     logResponse: true,
-                    replyInTool: isTruncationEnabled.value,
                     tools: buildActiveToolDefinitions(requestTools),
-                    requireTool: activeToolDepth === 0 && requestTools.length > 0 && getActiveToolAggressiveness() === 'force',
-                    temperature: settings.temperature,
-                    reasoningEffort: settings.reasoningEffort,
-                    stream: settings.stream,
+                    requireTool: shouldPromptForTools && getActiveToolAggressiveness() === 'force',
                     signal: requestSignal,
                     onDelta: async ({ content: rawContent, reasoning, toolCalls }) => {
                         const content = (!assistantMessage && !String(rawContent).trim()) ? '' : rawContent;
@@ -4791,7 +6321,6 @@ const app = createApp({
                 if (cancelled) {
                     wasCancelled = true;
                     showToast('生成已中止', 'info');
-                    isGenerating.value = false;
                     isThinking.value = false;
                 }
                 if (targetMessage) {
@@ -4820,6 +6349,7 @@ const app = createApp({
                     continuationToolCall.status = 'done';
                 }
                 collapseActiveNativeReasoning();
+                tavern.finished(wasCancelled || requestSignal.aborted || generationFailed);
                 await saveChatHistoryNow();
                 isThinking.value = false;
                 isGenerating.value = false;
@@ -4837,11 +6367,16 @@ const app = createApp({
 
                 wasCancelled ||= requestSignal.aborted;
                 const activeToolContinued = !wasCancelled && !generationFailed && toolResponse
-                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth)
+                    ? await handleActiveToolCallFromAssistant(assistantMessage, toolResponse, requestToolUis, requestTools, activeToolDepth, chatRequest)
                     : false;
                 if (!activeToolContinued) {
                     resetActiveToolResultContext();
                     activeToolHandoffPending.value = false;
+                }
+                if (settings.replyAssistEnabled && !toolResponse && !wasCancelled && !generationFailed
+                    && assistantMessage && assistantMessage === chatHistory.value.at(-1)
+                    && assistantMessage === latestReply.value) {
+                    void replyAssist.generate(assistantMessage);
                 }
                 const needsPostGenerationTurns = !wasCancelled && !generationFailed
                     && !toolResponse
@@ -5961,7 +7496,7 @@ const app = createApp({
             return steps;
         };
 
-        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth) => {
+        const handleActiveToolCallFromAssistant = async (assistantMessage, response, requestUis, requestTools, activeToolDepth, chatRequest) => {
             const toolAbort = new AbortController();
             activeToolQueueAbortController = toolAbort;
             activeToolQueueRunning.value = true;
@@ -6017,6 +7552,7 @@ const app = createApp({
                 await saveChatHistoryNow();
                 if (toolAbort.signal.aborted) throw createAbortReason();
                 await generateResponse(Date.now(), {
+                    chatRequest,
                     activeToolDepth: activeToolDepth + 1,
                     continueAssistantMessageId: assistantMessage.id,
                     continuationToolCallId: continuationToolUi.id
@@ -6073,6 +7609,7 @@ const app = createApp({
         };
 
         const abortConversationBackgroundWork = () => {
+            replyAssist.cancelAll();
             abortUiTemplateUpdate();
             abortClassicBatchExtraction();
         };
@@ -6255,6 +7792,7 @@ const app = createApp({
                 name: 'New Character',
                 description: '',
                 first_mes: 'Hello!',
+                alternate_greetings: [],
                 avatar: defaultAvatar,
                 personality: '',
                 mes_example: '',
@@ -6278,23 +7816,36 @@ const app = createApp({
             showCharacterEditor.value = true;
         };
 
-        const saveCharacter = () => {
+        let savingCharacter = false;
+        const saveCharacter = async () => {
+            if (savingCharacter) return;
             const characterRegexScripts = (editingCharacter.data.regexScripts || [])
                 .map(script => normalizeRegexScript({ ...script, scope: 'character' }, 'character'))
                 .filter(script => script.scope !== 'global');
             const normalizedCharacterData = {
                 ...editingCharacter.data,
+                ...cardUtils.greetingFields(editingCharacter.data),
                 regexScripts: characterRegexScripts,
                 uiTemplates: (editingCharacter.data.uiTemplates || []).map(template => normalizeUiTemplate({ ...template, scope: 'character' }))
             };
             delete normalizedCharacterData.scenario;
-            if (editingCharacter.id !== undefined) {
-                characters.value[editingCharacter.id] = normalizedCharacterData;
-            } else {
-                characters.value.push(normalizedCharacterData);
+            const index = editingCharacter.id ?? characters.value.length;
+            const previous = characters.value[index];
+            savingCharacter = true;
+            suspendCharacterAutoSave = true;
+            try {
+                characters.value[index] = normalizedCharacterData;
+                await saveCharactersNow();
+                showCharacterEditor.value = false;
+                showToast('角色已保存', 'success');
+            } catch (error) {
+                if (previous) characters.value[index] = previous;
+                else characters.value.splice(index, 1);
+                showToast(`角色保存失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                suspendCharacterAutoSave = false;
+                savingCharacter = false;
             }
-            showCharacterEditor.value = false;
-            showToast('角色已保存', 'success');
         };
 
         const createUiTemplate = () => {
@@ -6430,6 +7981,7 @@ const app = createApp({
 
         const deleteCharacterData = async (char, legacyIndex, knownStorageKeys = null) => {
             if (!getMainDb()) await initDB();
+            await tavern.revoke(char.uuid);
             let savedBranches = null;
             if (char.uuid) {
                 try { savedBranches = await getScopedStoredValue('branches', char.uuid); } catch (_) { }
@@ -6439,7 +7991,11 @@ const app = createApp({
                 : (Array.isArray(savedBranches?.branches) ? savedBranches.branches : []);
             const branchScopeIds = new Set(branchList
                 .filter(branch => branch?.id && branch.id !== STORY_BRANCH_MAIN_ID)
-                .map(branch => getStoryBranchScopeId(char.uuid, branch.id)));
+                .map(branch => getStoryBranchScopeIdForSession(
+                    char.uuid,
+                    currentCharacter.value?.uuid === char.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID,
+                    branch.id
+                )));
             if (char.uuid) {
                 const storageKeys = knownStorageKeys || (await Promise.all([
                     readStorageKeys(getMainDb()),
@@ -6450,7 +8006,7 @@ const app = createApp({
                     const storageName = CHARACTER_SCOPED_STORAGE_NAMES
                         .find(name => logicalKey.startsWith(`${name}_`));
                     const scopeId = storageName ? logicalKey.slice(storageName.length + 1) : '';
-                    if (scopeId && getStoryBranchOwnerId(scopeId) === char.uuid && scopeId !== char.uuid) {
+                    if (scopeId && getStorySessionOwnerId(scopeId) === char.uuid && scopeId !== char.uuid) {
                         branchScopeIds.add(scopeId);
                     }
                 });
@@ -6496,6 +8052,9 @@ const app = createApp({
             currentCharacterIndex.value = -1;
             chatHistory.value = [];
             classicMemories.value = [];
+            storySessions.value = [];
+            activeStorySessionId.value = STORY_SESSION_MAIN_ID;
+            selectedStorySessionId.value = STORY_SESSION_MAIN_ID;
             storyBranches.value = [];
             activeStoryBranchId.value = STORY_BRANCH_MAIN_ID;
             selectedStoryBranchId.value = STORY_BRANCH_MAIN_ID;
@@ -6503,6 +8062,7 @@ const app = createApp({
             storyRouteMapDragging.value = false;
             suppressStoryRouteNodeClick = false;
             showStoryBranchModal.value = false;
+            showSessionManagerModal.value = false;
             _classicMemoriesLoaded = false;
         };
 
@@ -6618,7 +8178,7 @@ const app = createApp({
             const imageGenRegexContent = {
                 name: imageGenRegexName,
                 regex: getImageTagRegex().toString(),
-                replacement: `<div class="generated-image-card is-generating" data-image-tag="$1" style="width:100%;height:auto;max-width:100%;box-sizing:border-box;padding:2px;border:1px solid rgba(255,255,255,.58);background:transparent;position:relative;border-radius:12px;overflow:hidden;display:flex;justify-content:center;align-items:center;box-shadow:0 4px 14px rgba(148,163,184,.06)"><img alt="" style="max-width:100%;height:100%;width:100%;display:block;object-fit:contain;border-radius:9px;transition:transform .3s ease"><div class="generated-image-progress" aria-live="polite"><svg class="generated-image-spinner" viewBox="0 0 50 50" aria-hidden="true"><circle class="generated-image-spinner-path" cx="25" cy="25" r="20" fill="none" stroke-width="2"></circle></svg><span class="generated-image-progress-label">等待生成</span><span class="generated-image-progress-track"><i class="generated-image-progress-bar"></i></span></div><button type="button" class="generated-image-reroll" title="重新生成图片" aria-label="重新生成图片"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg></button></div>`,
+                replacement: imageCardTemplate,
                 placement: [2],
                 markdownOnly: true,
                 promptOnly: false,
@@ -6665,10 +8225,10 @@ const app = createApp({
 
         };
 
-        watch(() => settings.imageGenKey, () => {
+        watch(() => imageProviderKeys['sta1n-nai'], () => {
             if (!_initComplete) return; // 恢复密钥时，全局资料还没有读完。
-            saveData();
-            fetchQuota();
+            saveData({ saveChat: false, saveCharacters: false });
+            if (settings.imageProviderId === 'sta1n-nai') fetchQuota();
         });
 
         const prepareLoadedChatHistoryForDisplay = (messages = []) => messages
@@ -6695,11 +8255,79 @@ const app = createApp({
                 return msg;
             });
 
-        const createInitialChatHistory = (char) => char?.first_mes ? [{
-            role: 'assistant',
-            name: char.name,
-            content: char.first_mes
-        }] : [];
+        const createInitialChatHistory = (char, greetingIndex = 0) => {
+            const content = char && cardUtils.playableGreetings(char)[greetingIndex];
+            return content ? [{ role: 'assistant', name: char.name, content, greetingIndex }] : [];
+        };
+
+        const greetingChoice = computed(() => {
+            if (!currentCharacter.value || chatHistory.value.length !== 1 || isConversationBusy.value
+                || switchingConversation.value) return null;
+            const first = chatHistory.value[0];
+            if (first.role !== 'assistant' || first.greetingLocked || first.isEditing_Message) return null;
+            const items = cardUtils.playableGreetings(currentCharacter.value);
+            if (items.length < 2) return null;
+            // Match older chats and reordered cards by text, without replacing a custom opening.
+            const current = items[first.greetingIndex] === first.content ? first.greetingIndex : items.indexOf(first.content);
+            return current < 0 ? null : {
+                current, count: items.length, labels: items.map(cardUtils.greetingLabel),
+                helperTextMode: helperTextMode.value && !tavern.ui.active
+            };
+        });
+
+        const switchGreeting = (step) => {
+            const choice = greetingChoice.value;
+            if (!choice) return;
+            const index = (choice.current + step + choice.count) % choice.count;
+            if (index === choice.current) return;
+            clearPendingCardInteraction();
+            cancelBookSavesFrom(0);
+            chatHistory.value = createInitialChatHistory(currentCharacter.value, index);
+            saveChatHistoryNow();
+            scrollChatToBottom();
+        };
+
+        const tavern = window.useTavernHelper({
+            card: currentCharacter, characters, history: chatHistory, user, input: userInput,
+            presets, settings, isPresetEnabled,
+            scope: getCurrentStoryBranchScopeId, generating: isGenerating,
+            switching: () => switchingConversation.value,
+            canSwipe: () => !!greetingChoice.value,
+            selectOpening: index => switchGreeting(index - greetingChoice.value.current),
+            save: saveChatHistoryNow, saveBook: saveTavernBook, toast: showToast,
+            mainText: msg => msg.role === 'assistant' ? parseCot(msg.content || '').main : msg.content || ''
+        });
+
+        const tavernHintDismissed = ref(false);
+        const isTavernPanelCollapsed = ref(false);
+        const tavernSettingsFromChat = ref(false);
+        watch([currentView, () => currentCharacter.value?.uuid], ([view]) => {
+            tavernHintDismissed.value = false;
+            if (view !== 'settings') tavernSettingsFromChat.value = false;
+        });
+        const openTavernSettings = async () => {
+            const exited = await exitChatFullscreen();
+            if (!exited || isChatFullscreen.value || currentView.value !== 'chat') return;
+            tavernSettingsFromChat.value = true;
+            currentView.value = 'settings';
+            await nextTick();
+            const section = document.getElementById('tavern-helper-settings');
+            section?.scrollIntoView({ block: 'start' });
+            section?.focus({ preventScroll: true });
+        };
+        const tavernHint = computed(() => {
+            const helper = tavern.ui;
+            if (currentView.value !== 'chat' || switchingConversation.value || !helper.available
+                || tavernHintDismissed.value || showAutoImageGenModal.value || showUserSetupModal.value) return null;
+            if (!helper.installed) return { label: '安装助手', run: helper.install };
+            if (!helper.enabled) return { label: '全局启用', run: helper.toggle };
+            const needsPack = helper.mode === 'enhanced' && (!helper.pack.enabled || (helper.authorized && !helper.enhanced));
+            if (helper.mode === 'native' || needsPack) {
+                return { label: '前往设置', run: openTavernSettings, settingsOnly: true };
+            }
+            if (!helper.authorized) return { label: '授权此卡', run: helper.authorize };
+            return null;
+        });
 
         const getStoredChatHistoryWithRetry = async (id) => {
             for (let attempt = 1; attempt <= 3; attempt++) {
@@ -6729,26 +8357,90 @@ const app = createApp({
                 : createInitialChatHistory(char);
         };
 
-        const saveStoryBranchesForCharacter = async (char = currentCharacter.value, branchState = {}) => {
+        const createMainStorySession = (char) => ({
+            id: STORY_SESSION_MAIN_ID,
+            name: '主会话',
+            createdAt: Number(char?.createdAt) || Date.now(),
+            updatedAt: Date.now()
+        });
+
+        const normalizeStorySessions = (char, saved) => {
+            const source = Array.isArray(saved?.sessions) ? saved.sessions : [];
+            const seen = new Set();
+            const sessions = source.map((session, index) => {
+                const id = String(session?.id || '').trim();
+                if (!id || seen.has(id)) return null;
+                seen.add(id);
+                return {
+                    id,
+                    name: id === STORY_SESSION_MAIN_ID
+                        ? '主会话'
+                        : String(session?.name || `新会话 ${index}`).trim().slice(0, 30) || `新会话 ${index}`,
+                    createdAt: Number(session?.createdAt) || Date.now(),
+                    updatedAt: Number(session?.updatedAt) || Number(session?.createdAt) || Date.now()
+                };
+            }).filter(Boolean);
+            if (!seen.has(STORY_SESSION_MAIN_ID)) sessions.unshift(createMainStorySession(char));
+            return sessions;
+        };
+
+        const saveStorySessionsForCharacter = async (char = currentCharacter.value, sessionState = {}) => {
             if (!char?.uuid) return;
-            await setScopedStoredValue('branches', char.uuid, {
+            if (!getMainDb()) await initDB();
+            await setScopedStoredValue('sessions', char.uuid, {
+                version: 1,
+                activeSessionId: sessionState.activeSessionId
+                    ?? (currentCharacter.value?.uuid === char.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID),
+                sessions: cloneForStorage(sessionState.sessions ?? (
+                    currentCharacter.value?.uuid === char.uuid ? storySessions.value : [createMainStorySession(char)]
+                ))
+            }, { clone: false });
+        };
+
+        const readStorySessionsForCharacter = async (char) => {
+            if (!getMainDb()) await initDB();
+            const saved = await getScopedStoredValue('sessions', char.uuid);
+            const sessions = normalizeStorySessions(char, saved);
+            const requestedActiveId = String(saved?.activeSessionId || STORY_SESSION_MAIN_ID);
+            const activeSessionId = sessions.some(session => session.id === requestedActiveId)
+                ? requestedActiveId
+                : STORY_SESSION_MAIN_ID;
+            if (!saved || !saved.sessions?.some(session => String(session?.id) === STORY_SESSION_MAIN_ID)) {
+                await saveStorySessionsForCharacter(char, { activeSessionId, sessions });
+            }
+            return { activeSessionId, sessions };
+        };
+
+        const saveStoryBranchesForCharacter = async (
+            char = currentCharacter.value,
+            branchState = {},
+            sessionId = currentCharacter.value?.uuid === char?.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID
+        ) => {
+            if (!char?.uuid) return;
+            if (!getMainDb()) await initDB();
+            const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+            await setScopedStoredValue('branches', sessionScopeId, {
                 version: 1,
                 activeBranchId: branchState.activeBranchId ?? activeStoryBranchId.value,
                 branches: branchState.branches ?? storyBranches.value
             });
         };
 
-        const saveStoryBranchesAndRuntime = char => Promise.all([
-            saveStoryBranchesForCharacter(char),
-            setStoredValues({
-                characters: characters.value,
-                global_ui_templates: globalUiTemplates.value,
-                memory_settings: memorySettings
-            })
+        const saveStoryBranchesAndRuntime = (char, branchState, sessionId = activeStorySessionId.value) => Promise.all([
+            saveStoryBranchesForCharacter(char, branchState, sessionId),
+            saveStorySessionsForCharacter(char, { activeSessionId: sessionId }),
+            saveMemorySettingsNow(),
+            setStoredValue('global_ui_templates', globalUiTemplates.value),
+            saveCharactersNow()
         ]);
 
-        const readStoryBranchesForCharacter = async (char) => {
-            const saved = await getScopedStoredValue('branches', char.uuid);
+        const readStoryBranchesForCharacter = async (
+            char,
+            sessionId = currentCharacter.value?.uuid === char?.uuid ? activeStorySessionId.value : STORY_SESSION_MAIN_ID
+        ) => {
+            if (!getMainDb()) await initDB();
+            const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+            const saved = await getScopedStoredValue('branches', sessionScopeId);
             const branches = normalizeStoryBranches(char, saved);
             const requestedActiveId = String(saved?.activeBranchId || STORY_BRANCH_MAIN_ID);
             const activeBranchId = branches.some(branch => branch.id === requestedActiveId)
@@ -6758,9 +8450,15 @@ const app = createApp({
                 String(branch?.id) === STORY_BRANCH_MAIN_ID && branch?.name !== '主线'
             ));
             if (!saved || mainNameWasChanged) {
-                await saveStoryBranchesForCharacter(char, { activeBranchId, branches });
+                await saveStoryBranchesForCharacter(char, { activeBranchId, branches }, sessionId);
             }
             return { activeBranchId, branches };
+        };
+
+        const updateBranchCounts = (branch, messages) => {
+            branch.floorCount = postprocessChatHistory(messages, { includeSystem: false }).length;
+            branch.messageCount = messages.filter(message => ['user', 'assistant'].includes(message?.role)).length;
+            branch.wordCount = getConversationBodyLength(messages);
         };
 
         const updateCurrentStoryBranchSummary = () => {
@@ -6770,6 +8468,8 @@ const app = createApp({
             branch.floorCount = chatRoundStats.value.floors;
             branch.messageCount = chatRoundStats.value.messageCount;
             branch.wordCount = conversationBodyLength.value;
+            const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
+            if (session) session.updatedAt = branch.updatedAt;
         };
 
         const clearStoryBranchTransientContext = () => {
@@ -6805,6 +8505,253 @@ const app = createApp({
             if (!isCurrentRequest()) return false;
             await saveStoryBranchesAndRuntime(char);
             return isCurrentRequest();
+        };
+
+        const openStorySessionManager = async (index) => {
+            if (storySessionSwitching.value || switchingCharacterIndex.value !== -1) return;
+            if (Number.isInteger(index) && !await selectCharacter(index, false, { silent: true })) return;
+            if (!currentCharacter.value) {
+                showToast('请先选择角色卡', 'warning');
+                return;
+            }
+            selectedStorySessionId.value = activeStorySessionId.value;
+            showSessionNameEditor.value = false;
+            showSessionManagerModal.value = true;
+        };
+
+        const quickNewSession = async (index) => {
+            if (storySessionSwitching.value || switchingCharacterIndex.value !== -1 || isBatchDeleteMode.value) return;
+            const target = characters.value[index];
+            if (!target) return;
+            const previous = currentCharacter.value;
+            try {
+                if (previous !== target && !await selectCharacter(index, false, { silent: true })) return;
+                if (currentCharacter.value !== target || await createStorySession()) return;
+            } catch (error) {
+                showToast(`切换角色失败：${error.message || '请稍后重试'}`, 'error');
+            }
+            if (previous && previous !== target && currentCharacter.value === target) {
+                const previousIndex = characters.value.indexOf(previous);
+                if (previousIndex >= 0) {
+                    try {
+                        await selectCharacter(previousIndex, false, { silent: true });
+                    } catch (error) {
+                        showToast(`恢复原角色失败：${error.message || '请重新选择角色'}`, 'error');
+                    }
+                }
+            }
+        };
+
+        const switchStorySession = async (sessionId, options = {}) => {
+            const { closeModal = true, notify = true, lockOwned = false, alreadySaved = false } = options;
+            const char = currentCharacter.value;
+            const target = storySessions.value.find(session => session.id === sessionId);
+            if (!char?.uuid || !target || (switchingConversation.value && !lockOwned)) return;
+            if (sessionId === activeStorySessionId.value) {
+                currentView.value = 'chat';
+                showSessionManagerModal.value = false;
+                return scrollChatToBottom();
+            }
+            clearPendingChatImages();
+            clearPendingCardInteraction();
+            if (!lockOwned) storySessionSwitching.value = true;
+            try {
+                if (!alreadySaved && !await saveCurrentStoryBranchState()) return;
+                const branchState = await readStoryBranchesForCharacter(char, sessionId);
+                const storyScopeId = getStoryBranchScopeIdForSession(char.uuid, sessionId, branchState.activeBranchId);
+                const [loadedChatHistory, loadedMemories] = await Promise.all([
+                    loadStoredChatHistory(char, null, storyScopeId),
+                    readCharacterMemories(storyScopeId)
+                ]);
+
+                await saveStorySessionsForCharacter(char, { activeSessionId: sessionId });
+                _isApplyingCharacterScopedData = true;
+                activeStorySessionId.value = sessionId;
+                activeStoryBranchId.value = branchState.activeBranchId;
+                selectedStoryBranchId.value = branchState.activeBranchId;
+                storyBranches.value = branchState.branches;
+                resetChatRenderWindow();
+                chatHistory.value = loadedChatHistory;
+                classicMemories.value = loadedMemories.summaryMemories;
+                _classicMemoriesLoaded = loadedMemories.summaryLoaded;
+                loadGlobalUiTemplateRuntimeForCharacter(char);
+                clearStoryBranchTransientContext();
+                finishApplyingCharacterScopedData();
+                currentView.value = 'chat';
+                await scrollChatToBottom();
+                selectedStorySessionId.value = sessionId;
+                if (closeModal) showSessionManagerModal.value = false;
+                if (notify) showToast(`已进入“${target.name}”`, 'success');
+            } catch (error) {
+                _isApplyingCharacterScopedData = false;
+                console.error('Failed to switch story session:', error);
+                if (lockOwned) throw error;
+                showToast(`切换会话失败：${error.message || '当前会话已保留'}`, 'error');
+            } finally {
+                if (!lockOwned) storySessionSwitching.value = false;
+            }
+        };
+
+        const createStorySession = async () => {
+            const char = currentCharacter.value;
+            if (!char?.uuid || switchingConversation.value) return;
+            storySessionSwitching.value = true;
+            const sessionId = generateUUID();
+            let sessionScopeId = null;
+            try {
+                if (!await saveCurrentStoryBranchState()) return;
+                let sessionNumber = 1;
+                while (storySessions.value.some(session => session.name === `新会话 ${sessionNumber}`)) {
+                    sessionNumber++;
+                }
+                const now = Date.now();
+                const session = {
+                    id: sessionId,
+                    name: `新会话 ${sessionNumber}`,
+                    createdAt: now,
+                    updatedAt: now
+                };
+                sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+                const branches = normalizeStoryBranches(char, { branches: [] });
+                const initialHistory = createInitialChatHistory(char);
+                await Promise.all([
+                    setScopedStoredValue('chat', sessionScopeId, cloneForStorage(initialHistory), { clone: false }),
+                    setScopedStoredValue('classic_memories', sessionScopeId, [], { clone: false }),
+                    setScopedStoredValue('branches', sessionScopeId, {
+                        version: 1,
+                        activeBranchId: STORY_BRANCH_MAIN_ID,
+                        branches: cloneForStorage(branches)
+                    }, { clone: false })
+                ]);
+                getUiTemplatesForRuntime(char).forEach(template => {
+                    if (!template.runtimeByCharacter || typeof template.runtimeByCharacter !== 'object') {
+                        template.runtimeByCharacter = {};
+                    }
+                    template.runtimeByCharacter[sessionScopeId] = {
+                        variableState: cloneForStorage(template.initialVariableState || {}),
+                        changeLog: []
+                    };
+                });
+                await setStoredValue('global_ui_templates', globalUiTemplates.value);
+                storySessions.value.push(session);
+                await switchStorySession(sessionId, { notify: false, lockOwned: true, alreadySaved: true });
+                selectedStorySessionId.value = sessionId;
+                showSessionManagerModal.value = false;
+                showToast(`已创建并进入“${session.name}”`, 'success');
+                return true;
+            } catch (error) {
+                if (activeStorySessionId.value === sessionId) {
+                    showToast('会话已保存，显示失败，请刷新页面', 'error');
+                    return true;
+                }
+                storySessions.value = storySessions.value.filter(session => session.id !== sessionId);
+                if (sessionScopeId) {
+                    getUiTemplatesForRuntime(char).forEach(template => {
+                        if (template.runtimeByCharacter) delete template.runtimeByCharacter[sessionScopeId];
+                    });
+                    await Promise.allSettled([
+                        deleteScopedStoredValue('chat', sessionScopeId),
+                        deleteScopedStoredValue('classic_memories', sessionScopeId),
+                        deleteScopedStoredValue('branches', sessionScopeId),
+                        setStoredValue('global_ui_templates', globalUiTemplates.value)
+                    ]);
+                }
+                console.error('Failed to create story session:', error);
+                showToast(`创建会话失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                storySessionSwitching.value = false;
+            }
+        };
+
+        const openStorySessionNameEditor = () => {
+            const session = storySessions.value.find(item => item.id === selectedStorySessionId.value);
+            if (!session || session.id === STORY_SESSION_MAIN_ID) {
+                showToast('主会话名称不能修改', 'warning');
+                return;
+            }
+            sessionNameDraft.value = session.name;
+            showSessionNameEditor.value = true;
+        };
+
+        const saveStorySessionName = async () => {
+            const session = storySessions.value.find(item => item.id === selectedStorySessionId.value);
+            const name = sessionNameDraft.value.trim();
+            if (!session || session.id === STORY_SESSION_MAIN_ID) return;
+            if (!name) {
+                showToast('会话名称不能为空', 'warning');
+                return;
+            }
+            if (storySessionSwitching.value) return;
+            storySessionSwitching.value = true;
+            const previous = { ...session };
+            session.name = name.slice(0, 30);
+            session.updatedAt = Date.now();
+            try {
+                await saveStorySessionsForCharacter(currentCharacter.value, {
+                    activeSessionId: activeStorySessionId.value,
+                    sessions: storySessions.value
+                });
+                showSessionNameEditor.value = false;
+                showToast('会话名称已更新', 'success');
+            } catch (error) {
+                Object.assign(session, previous);
+                console.error('Failed to rename story session:', error);
+                showToast(`修改会话名称失败：${error.message || '请稍后重试'}`, 'error');
+            } finally {
+                storySessionSwitching.value = false;
+            }
+        };
+
+        const deleteSelectedStorySession = () => {
+            const target = storySessions.value.find(session => session.id === selectedStorySessionId.value);
+            const char = currentCharacter.value;
+            if (!target || target.id === STORY_SESSION_MAIN_ID || !char?.uuid || storySessionSwitching.value) return;
+            confirmAction(
+                `确定删除“${target.name}”及其中的聊天、剧情分支、记忆和变量记录吗？此操作无法撤销。`,
+                async () => {
+                    storySessionSwitching.value = true;
+                    try {
+                        if (target.id === activeStorySessionId.value) {
+                            await switchStorySession(STORY_SESSION_MAIN_ID, {
+                                closeModal: false,
+                                notify: false,
+                                lockOwned: true
+                            });
+                            if (activeStorySessionId.value !== STORY_SESSION_MAIN_ID) {
+                                throw new Error('无法切回主会话');
+                            }
+                        }
+                        const sessionScopeId = getStorySessionScopeId(char.uuid, target.id);
+                        const branchState = await readStoryBranchesForCharacter(char, target.id);
+                        const branchScopes = branchState.branches.map(branch => (
+                            getStoryBranchScopeIdForSession(char.uuid, target.id, branch.id)
+                        ));
+                        const remaining = storySessions.value.filter(session => session.id !== target.id);
+                        await saveStorySessionsForCharacter(char, { sessions: remaining });
+                        storySessions.value = remaining;
+                        selectedStorySessionId.value = activeStorySessionId.value;
+                        await Promise.all([
+                            ...branchScopes.flatMap(scopeId => [
+                                deleteScopedStoredValue('chat', scopeId),
+                                deleteScopedStoredValue('classic_memories', scopeId)
+                            ]),
+                            deleteScopedStoredValue('branches', sessionScopeId)
+                        ]);
+                        getUiTemplatesForRuntime(char).forEach(template => {
+                            if (!template.runtimeByCharacter) return;
+                            branchScopes.forEach(scopeId => delete template.runtimeByCharacter[scopeId]);
+                        });
+                        await setStoredValue('global_ui_templates', globalUiTemplates.value);
+                        await saveCharactersNow();
+                        showToast(`已删除“${target.name}”`, 'success');
+                    } catch (error) {
+                        console.error('Failed to delete story session:', error);
+                        showToast(`删除会话失败：${error.message || '请稍后重试'}`, 'error');
+                    } finally {
+                        storySessionSwitching.value = false;
+                    }
+                }
+            );
         };
 
         const selectStoryBranchNode = (branchId) => {
@@ -7109,6 +9056,7 @@ const app = createApp({
         };
 
         const selectCharacter = async (index, isNewImport = false, { silent = false } = {}) => {
+            if (storySessionSwitching.value) return false;
             if (!_initComplete) return false;
             const char = characters.value[index];
             if (!char) {
@@ -7135,6 +9083,7 @@ const app = createApp({
             if (previousCharacterIndex !== -1 && !await saveCurrentStoryBranchState(switchEpoch)) return;
             if (!isLatestSwitch()) return;
 
+            let sessionState;
             let branchState;
             let loadedChatHistory;
             let loadedMemories;
@@ -7144,9 +9093,14 @@ const app = createApp({
                     await saveCharactersNow();
                     if (!isLatestSwitch()) return;
                 }
-                branchState = await readStoryBranchesForCharacter(char);
+                sessionState = await readStorySessionsForCharacter(char);
+                branchState = await readStoryBranchesForCharacter(char, sessionState.activeSessionId);
                 if (!isLatestSwitch()) return;
-                const storyScopeId = getStoryBranchScopeId(char.uuid, branchState.activeBranchId);
+                const storyScopeId = getStoryBranchScopeIdForSession(
+                    char.uuid,
+                    sessionState.activeSessionId,
+                    branchState.activeBranchId
+                );
                 [loadedChatHistory, loadedMemories] = await Promise.all([
                     loadStoredChatHistory(char, index, storyScopeId),
                     readCharacterMemories(storyScopeId)
@@ -7161,6 +9115,9 @@ const app = createApp({
 
             _isApplyingCharacterScopedData = true;
             currentCharacterIndex.value = index;
+            storySessions.value = sessionState.sessions;
+            activeStorySessionId.value = sessionState.activeSessionId;
+            selectedStorySessionId.value = sessionState.activeSessionId;
             storyBranches.value = branchState.branches;
             activeStoryBranchId.value = branchState.activeBranchId;
             selectedStoryBranchId.value = branchState.activeBranchId;
@@ -7196,11 +9153,11 @@ const app = createApp({
                 if (isNewImport) showAutoImageGenModal.value = true;
             }
 
-            _characterSwitchSavePromise = setStoredValue('last_active_char', index).catch(error => {
-                console.error('保存当前角色失败', error);
-                showToast('上次使用的角色未能保存', 'warning');
-            });
-            await _characterSwitchSavePromise;
+            // A failed preference write must not reject every subsequent character switch.
+            _characterSwitchSavePromise = setStoredValue('last_active_char', index).catch(() => false);
+            if (!await _characterSwitchSavePromise && isLatestSwitch()) {
+                showToast('已切换角色，但未能记住本次选择，刷新后请重新选择', 'warning');
+            }
             return isLatestSwitch();
             } finally {
                 if (isLatestSwitch()) switchingCharacterIndex.value = -1;
@@ -7275,10 +9232,12 @@ const app = createApp({
             const char = {
                 name: imported.name,
                 description: imported.description,
-                first_mes: imported.first_mes,
+                ...cardUtils.greetingFields(imported),
+                ...cardUtils.dialogueFields(imported),
                 avatar: avatarUrl || defaultAvatar,
                 personality: imported.personality,
                 creator_notes: imported.creator_notes,
+                extensions: imported.extensions,
                 worldInfo: imported.worldInfoEntries
                     .map(entry => normalizeWorldInfoEntry({ ...entry, scope: 'character' }))
                     .filter(entry => entry.scope !== 'global'),
@@ -7319,7 +9278,7 @@ const app = createApp({
             return char;
         };
 
-        const importCharacter = (event) => {
+        const importCharacter = async (event) => {
             const file = event.target.files[0];
             if (!file) return;
 
@@ -7329,6 +9288,32 @@ const app = createApp({
             event.target.value = '';
 
             if (file.name.toLowerCase().endsWith('.jsonl')) {
+                const char = currentCharacter.value;
+                const scopeId = getCurrentStoryBranchScopeId();
+                let ownsLock = false;
+                const checkImportScope = () => {
+                    if (currentCharacter.value !== char || getCurrentStoryBranchScopeId() !== scopeId
+                        || switchingCharacterIndex.value !== -1 || (storySessionSwitching.value && !ownsLock)) {
+                        throw new Error('当前会话已切换，请重新导入');
+                    }
+                };
+                const commitImport = async (chatByBranch, branches, activeBranchId) => {
+                    await window.rebindTavernBooks(char, chatByBranch.values());
+                    checkImportScope();
+                    ownsLock = storySessionSwitching.value = true;
+                    if (!await stopCurrentCharacterWork()) return false;
+                    checkImportScope();
+                    // Do not queue an autosave of the old history behind the incoming snapshot.
+                    importingChatScope = scopeId;
+                    const writes = [...chatByBranch].map(([id, messages]) =>
+                        [`chat_${getStoryBranchScopeId(char.uuid, id)}`, messages]);
+                    writes.push([`branches_${getCurrentStorySessionScopeId(char.uuid)}`, {
+                        version: 1, activeBranchId, branches: cloneForStorage(branches)
+                    }]);
+                    await commitBackup(writes);
+                    checkImportScope();
+                    return true;
+                };
                 const reader = new FileReader();
                 reader.onload = async (e) => {
                     try {
@@ -7337,13 +9322,12 @@ const app = createApp({
                             .filter(line => line.trim())
                             .map(line => JSON.parse(line));
                         if (!records.length) throw new Error('文件中没有有效的聊天记录');
-                        if (currentCharacterIndex.value < 0) {
+                        if (!char) {
                             showToast('请先选择一个角色才能导入聊天记录', 'warning');
                             return;
                         }
-
-                        const char = currentCharacter.value;
-                        if (!char?.uuid) throw new Error('当前角色缺少有效标识');
+                        if (!char.uuid) throw new Error('当前角色缺少有效标识');
+                        checkImportScope();
 
                         if (records[0]?.type === STORY_BRANCH_CHAT_EXPORT_TYPE) {
                             const manifest = records[0];
@@ -7370,11 +9354,7 @@ const app = createApp({
                             const importedBranches = normalizeStoryBranches(char, { branches: manifest.branches });
                             importedBranches.forEach(branch => {
                                 if (!chatByBranch.has(branch.id)) throw new Error(`缺少分支“${branch.name}”的聊天记录`);
-                                const messages = chatByBranch.get(branch.id);
-                                const stats = getChatStats(messages);
-                                branch.floorCount = stats.floors;
-                                branch.messageCount = stats.messageCount;
-                                branch.wordCount = getConversationBodyLength(messages);
+                                updateBranchCounts(branch, chatByBranch.get(branch.id));
                             });
                             const importedIds = new Set(importedBranches.map(branch => branch.id));
                             if ([...chatByBranch.keys()].some(branchId => !importedIds.has(branchId))) {
@@ -7384,22 +9364,7 @@ const app = createApp({
                                 ? String(manifest.activeBranchId)
                                 : STORY_BRANCH_MAIN_ID;
 
-                            if (!await stopCurrentCharacterWork()) return;
-                            if (!getMainDb()) await initDB();
-                            await Promise.all([
-                                ...importedBranches.map(branch => setScopedStoredValue(
-                                    'chat',
-                                    getStoryBranchScopeId(char.uuid, branch.id),
-                                    chatByBranch.get(branch.id),
-                                    { clone: false }
-                                )),
-                                setScopedStoredValue('branches', char.uuid, {
-                                    version: 1,
-                                    activeBranchId: importedActiveId,
-                                    branches: cloneForStorage(importedBranches)
-                                }, { clone: false })
-                            ]);
-
+                            if (!await commitImport(chatByBranch, importedBranches, importedActiveId)) return;
                             _isApplyingCharacterScopedData = true;
                             storyBranches.value = importedBranches;
                             activeStoryBranchId.value = importedActiveId;
@@ -7425,58 +9390,77 @@ const app = createApp({
                             throw new Error('聊天记录包含无效消息');
                         }
                         const importedChat = cloneForStorage(records);
-                        if (!await stopCurrentCharacterWork()) return;
+                        const id = activeStoryBranchId.value;
+                        const branches = cloneForStorage(storyBranches.value);
+                        const branch = branches.find(entry => entry.id === id);
+                        if (!branch) throw new Error('当前分支不存在');
+                        branch.updatedAt = Date.now();
+                        updateBranchCounts(branch, importedChat);
+                        if (!await commitImport(new Map([[id, importedChat]]), branches, id)) return;
                         _isApplyingCharacterScopedData = true;
+                        resetChatRenderWindow();
                         chatHistory.value = prepareLoadedChatHistoryForDisplay(importedChat);
-                        await setScopedStoredValue('chat', getCurrentStoryBranchScopeId(), importedChat, { clone: false });
-                        updateCurrentStoryBranchSummary();
-                        await saveStoryBranchesForCharacter(char);
+                        storyBranches.value = branches;
+                        const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
+                        if (session) session.updatedAt = branch.updatedAt;
+                        clearStoryBranchTransientContext();
                         finishApplyingCharacterScopedData();
                         showToast(`成功为 ${char.name} 导入 ${importedChat.length} 条聊天记录`, 'success');
                     } catch (err) {
-                        _isApplyingCharacterScopedData = false;
+                        if (ownsLock) _isApplyingCharacterScopedData = false;
                         console.error('Chat import error:', err);
-                        showToast('聊天记录解析失败: ' + err.message, 'error');
+                        showToast('聊天记录导入失败: ' + err.message, 'error');
+                    } finally {
+                        if (ownsLock) {
+                            importingChatScope = null;
+                            storySessionSwitching.value = false;
+                        }
                     }
                 };
                 reader.readAsText(file);
-            } else if (file.type === 'application/json' || file.name.toLowerCase().endsWith('.json')) {
-                const reader = new FileReader();
-                reader.onload = async (e) => {
-                    try {
-                        const data = JSON.parse(e.target.result);
-                        await importCharacterData(data, null);
-                    } catch (err) {
-                        showToast('JSON解析失败: ' + err.message, 'error');
-                    }
-                };
-                reader.readAsText(file);
-            } else if (file.type === 'image/png' || file.name.endsWith('.png')) {
-                const reader = new FileReader();
-                reader.onload = async (e) => {
-                    try {
-                        const buffer = e.target.result;
-                        const { data } = cardUtils.parsePngCharacterData(buffer);
-                        const blob = new Blob([buffer], { type: 'image/png' });
-                        const avatarUrl = await cardUtils.blobToDataUrl(blob);
-                        await importCharacterData(data, avatarUrl);
-                    } catch (err) {
-                        if (err.chunks) console.warn("Available chunks:", Object.keys(err.chunks));
-                        console.error(err);
-                        showToast('PNG解析失败: ' + err.message, 'error');
-                    }
-                };
-                reader.readAsArrayBuffer(file);
-            } else {
-                showToast('不支持的文件格式', 'error');
+                return;
+            }
+
+            try {
+                const { data, avatarUrl } = await cardUtils.readCharacterCardFile(file);
+                await importCharacterData(data, avatarUrl);
+            } catch (err) {
+                showToast(err.message || '角色卡导入失败', 'error', 4000);
             }
         };
 
-        const buildCharacterExportData = (char) => cardUtils.buildCharacterCardData(char, {
-            worldInfoMapper: (entry) => toWorldInfoExportEntry({ ...entry, scope: 'character' }),
-            uiTemplateMapper: (template) => toUiTemplateExportEntry({ ...template, scope: 'character' }),
-            regexScriptMapper: (script) => toRegexExportEntry({ ...script, scope: 'character' }, 'character')
-        });
+        // Export avatar/image fields without credential-bearing URLs (token=, signed query, /generate? URLs).
+        const sanitizeExportedAvatar = value => {
+            if (typeof value !== 'string' || !value) return value || '';
+            if (/^data:image\//i.test(value)) return value;
+            if (/([?&](?:token|key|api_?key|auth|secret|signature)=)|\/generate\?/i.test(value)) return '';
+            try {
+                const url = new URL(value);
+                if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
+                url.username = '';
+                url.password = '';
+                for (const key of [...url.searchParams.keys()]) {
+                    if (/token|key|auth|secret|password|sign/i.test(key)) return '';
+                }
+                return url.href;
+            } catch (_) {
+                return '';
+            }
+        };
+        const buildCharacterExportData = (char) => {
+            const card = cardUtils.buildCharacterCardData(char, {
+                worldInfoMapper: (entry) => toWorldInfoExportEntry({ ...entry, scope: 'character' }),
+                uiTemplateMapper: (template) => toUiTemplateExportEntry({ ...template, scope: 'character' }),
+                regexScriptMapper: (script) => toRegexExportEntry({ ...script, scope: 'character' }, 'character')
+            });
+            for (const bag of [card, card?.data, card?.data?.extensions, card?.extensions]) {
+                if (!bag || typeof bag !== 'object') continue;
+                for (const field of ['avatar', 'avatar_url', 'image']) {
+                    if (typeof bag[field] === 'string') bag[field] = sanitizeExportedAvatar(bag[field]);
+                }
+            }
+            return card;
+        };
 
         const exportCharacterJson = (index) => {
             const char = characters.value[index];
@@ -7498,25 +9482,33 @@ const app = createApp({
             if (!char) return;
 
             try {
-                if (!getMainDb()) await initDB();
-                const isCurrentCharacter = currentCharacterIndex.value === index;
-                if (isCurrentCharacter) await flushPendingChatHistorySave();
-                const savedBranches = char.uuid ? await getScopedStoredValue('branches', char.uuid) : null;
-                const branches = isCurrentCharacter
-                    ? cloneForStorage(storyBranches.value)
-                    : normalizeStoryBranches(char, savedBranches);
-                const activeBranchId = isCurrentCharacter
-                    ? activeStoryBranchId.value
-                    : String(savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
+                // Bind the live branch before any await; the user may switch while another branch loads.
+                const active = currentCharacter.value === char ? {
+                    sessionId: activeStorySessionId.value,
+                    branchId: activeStoryBranchId.value,
+                    branches: cloneForStorage(storyBranches.value),
+                    // Rebinding portable books must never mutate the live session.
+                    history: chatHistory.value.map(msg => msg?.tavernBook
+                        ? { ...msg, tavernBook: { ...msg.tavernBook } } : msg)
+                } : null;
+                if (active) await flushPendingChatHistorySave();
+                const sessionId = active?.sessionId ?? (await readStorySessionsForCharacter(char)).activeSessionId;
+                const sessionScopeId = getStorySessionScopeId(char.uuid, sessionId);
+                const savedBranches = !active && char.uuid ? await getScopedStoredValue('branches', sessionScopeId) : null;
+                const branches = active?.branches ?? normalizeStoryBranches(char, savedBranches);
+                const activeBranchId = active?.branchId ?? String(savedBranches?.activeBranchId || STORY_BRANCH_MAIN_ID);
 
                 const branchChats = await Promise.all(branches.map(async branch => {
                     let messages;
-                    if (isCurrentCharacter && branch.id === activeStoryBranchId.value) {
-                        messages = cloneForStorage(chatHistory.value);
+                    if (active && branch.id === activeBranchId) {
+                        messages = active.history;
                     } else if (char.uuid) {
-                        messages = await getScopedStoredValue('chat', getStoryBranchScopeId(char.uuid, branch.id));
+                        messages = await getScopedStoredValue(
+                            'chat',
+                            getStoryBranchScopeIdForSession(char.uuid, sessionId, branch.id)
+                        );
                     }
-                    if (messages === undefined && branch.id === STORY_BRANCH_MAIN_ID) {
+                    if (messages === undefined && sessionId === STORY_SESSION_MAIN_ID && branch.id === STORY_BRANCH_MAIN_ID) {
                         messages = await getScopedStoredValue('chat', index);
                     }
                     return {
@@ -7529,6 +9521,7 @@ const app = createApp({
                     showToast('当前角色没有可导出的聊天记录', 'warning');
                     return;
                 }
+                await window.rebindTavernBooks(char, branchChats.map(branch => branch.messages));
 
                 const chatByBranch = new Map(branchChats.map(branch => [branch.branchId, branch.messages]));
                 const branchMetadata = branches.map(branch => {
@@ -7549,9 +9542,15 @@ const app = createApp({
                     activeBranchId: branchMetadata.some(branch => branch.id === activeBranchId)
                         ? activeBranchId
                         : STORY_BRANCH_MAIN_ID,
-                    branches: branchMetadata
+                    branches: branchMetadata,
+                    imageAssetsEmbedded: false,
+                    imageAssetsNote: '完整图片媒体包由后续 ZIP 备份支持；JSONL 中的 assetId 仅对原设备 IndexedDB 有效。'
                 };
-                const chatLines = [manifest, ...branchChats].map(record => JSON.stringify(record)).join('\n');
+                const sanitizedBranchChats = branchChats.map(branch => ({
+                    ...branch,
+                    messages: sanitizeMessageGeneratedImages(branch.messages)
+                }));
+                const chatLines = [manifest, ...sanitizedBranchChats].map(record => JSON.stringify(record)).join('\n');
                 const chatBlob = new Blob([chatLines], { type: 'application/x-ndjson;charset=utf-8' });
                 cardUtils.downloadBlob(chatBlob, (char.name || 'character') + '_全部分支_chat.jsonl');
                 showToast(`已导出 ${branches.length} 个分支，共 ${totalMessages} 条聊天记录`, 'success');
@@ -7629,11 +9628,13 @@ const app = createApp({
         // Lifecycle
         onMounted(async () => {
             document.addEventListener('visibilitychange', saveOnHide);
+            document.addEventListener('visibilitychange', refreshNotificationPermissionOnVisible);
             document.addEventListener('fullscreenchange', syncChatFullscreenState);
             document.addEventListener('webkitfullscreenchange', syncChatFullscreenState);
 
             if (!await loadData()) return;
             fetchQuota(); // Fetch quota after saved settings are loaded
+            refreshImageCacheStats();
 
             updateModalRef.value?.check(); // 必须在 loadData 之后检查，否则同步存储尚未加载
 
@@ -7788,8 +9789,6 @@ const app = createApp({
                 if (await selectCharacter(index, false, { silent: true })) await scrollChatToBottom();
             }
 
-            fetchModels();
-
             // Initial Status Check
             checkAllStatuses();
 
@@ -7826,10 +9825,22 @@ const app = createApp({
             historyRowObserver?.disconnect();
             generatedImageObserver?.disconnect();
             generatedImageTasks.clear();
+            clearTimeout(imageKeysSaveTimer);
+            saveImageProviderKeysNow().catch(() => { });
+            imageObjectUrlRegistry.revokeAll();
+            cancelImageProviderOperations();
+            revokeImageTestPreviewUrl();
+            workshopImageControllers.forEach(controller => controller.abort());
+            workshopObjectUrls.forEach(url => { try { URL.revokeObjectURL(url); } catch (_) { } });
+            workshopObjectUrls.clear();
             closeNavigation();
             document.removeEventListener('visibilitychange', saveOnHide);
+            document.removeEventListener('visibilitychange', refreshNotificationPermissionOnVisible);
             document.removeEventListener('fullscreenchange', syncChatFullscreenState);
             document.removeEventListener('webkitfullscreenchange', syncChatFullscreenState);
+            if (isNativeSystemBarsFullscreen || fullscreenTransition) {
+                exitChatFullscreen({ silent: true }).catch(() => { });
+            }
             if (window.visualViewport) {
                 window.visualViewport.removeEventListener('resize', handleMobileViewportResize);
                 window.visualViewport.removeEventListener('scroll', handleMobileViewportResize);
@@ -8053,6 +10064,13 @@ const app = createApp({
             showExportModal, exportItems, selectedExportIndices, // Export Modal
             showContextViewerModal, lastContextMessages, lastTriggeredWorldInfos,
             lastContextTotalLength, // Context Viewer
+            showSessionManagerModal, showSessionNameEditor, sessionNameDraft,
+            storySessions, activeStorySessionId, selectedStorySessionId, currentStorySession,
+            storySessionSwitching, switchingConversation, selectedStorySessionCanDelete,
+            openStorySessionManager, createStorySession, switchStorySession, quickNewSession,
+            greetingChoice, switchGreeting, tavernHelper: tavern.ui, tavernMount: tavern.mount,
+            tavernHint, tavernHintDismissed, openTavernSettings, tavernSettingsFromChat,
+            openStorySessionNameEditor, saveStorySessionName, deleteSelectedStorySession,
             showStoryBranchModal, showStoryBranchNameEditor, storyBranchNameDraft,
             storyBranches, storyRouteMap, currentStoryBranch, selectedStoryRouteNode,
             storyBranchSwitching, storyRouteMapDragging,
@@ -8066,12 +10084,27 @@ const app = createApp({
             filteredTokenUsageHistory, tokenUsageStats, displayedTokenUsageHistory,
             latestMainTokenUsage, formatLatestTokenCount,
             getUncachedInputTokens, formatTokenCount, formatTokenAggregate, formatTokenUsageTime, getTokenUsageCategory, clearTokenUsageHistory,
-            cloudBackup, openCloudBackup, closeCloudBackup, startCloudBackup, startCloudRestore, copyCloudBackupKey, formatCloudBackupTime,
+            ...backupActions,
             showCharacterExportModal, openCharacterExportModal, confirmCharacterExport, // Character Export Modal
             updateModalRef, latestUpdateConfig,
-            showConfirmModal, confirmMessage, modelMode, isGeminiModel, isTruncationEnabled, isPresetEnabled, chatModelSlots, selectChatModelSlot, reasoningEffortSlider, reasoningEffortLabel, // Export for template
+            updateAppInfo, updateCheckState, updateChecking, notificationPermissionState, isNativeApp,
+            updateChannelOptions, updateNotifyChannelOptions, currentAppVersionText,
+            notificationPermissionText, showNotificationPermissionGuide, updateStatusText, updateLastCheckedText, updateReleaseUrl,
+            checkAppUpdateNow, requestUpdateNotificationPermission, openUpdateNotificationSettings,
+            openUpdateReleasePage, onUpdateChannelChange,
+            handleUpdateAppInfo, handleUpdateCheckState, handleUpdateChannelInit,
+            showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
+            modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, imageModelOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
+            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
+            isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
+            aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
+            imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
+            onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
+            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
+            probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
+            apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, activeProtocolImageStyleOptions, naturalStylePresets, applyNaturalStylePreset, onActiveProtocolStyleChange, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
@@ -8107,7 +10140,10 @@ const app = createApp({
                 });
             },
             toggleNavigation, closeNavigation,
-            fetchModels, selectModel, selectQuickModels, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
+            anko, rollAnko: () => anko.toss(generateRandomResultForTool),
+            replyAssist, useReplySuggestion, latestReply, latestTurnReply, requestLatestSuggestions,
+            isChatFullscreenTransitioning, isTavernPanelCollapsed,
+            fetchModels, selectModel, sendMessage, autoResizeInput, handleChatInputFocus, handleChatInputBlur, stopGeneration, clearChat, toggleChatFullscreen,
             handleConfirm, handleCancel, // Export handlers
             copyMessage, playMessageActionFeedback, canDeleteMessage, deleteMessage, regenerateMessage,
             editMessage, saveEditMessage, cancelEditMessage,

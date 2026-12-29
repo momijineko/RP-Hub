@@ -91,9 +91,12 @@
         else options.signal?.addEventListener('abort', abort, { once: true });
         touch();
         try {
+            const headers = { 'Content-Type': 'application/json' };
+            const key = String(options.apiKey || '').trim();
+            if (key) headers.Authorization = `Bearer ${key}`;
             const response = await fetch(options.url, {
                 method: options.body === undefined ? 'GET' : 'POST',
-                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${options.apiKey}` },
+                headers,
                 ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
                 signal: controller.signal
             });

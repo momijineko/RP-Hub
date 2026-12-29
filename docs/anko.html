@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RP Hub · 安科试玩</title><link rel="stylesheet" href="../assets/css/theme.css">
+<style>
+body{margin:0;background:rgb(var(--gray-50));color:#303044;font:15px/1.8 var(--font-sans)}main{max-width:590px;margin:auto;padding:24px 16px}header,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:8px}header{border-bottom:1px solid #dedee7;padding-bottom:14px}small,aside{color:#707083;font-size:13px}article{margin:20px 4px;line-height:2}section{background:white;border:1px solid #dedfee;box-shadow:0 8px 32px #37376809;border-radius:20px;padding:18px}h2{font:700 21px/1.5 var(--font-serif);margin:10px 0}strong,b{color:#4659e2}button{font:inherit;font-size:14px;border:0;background:#f0f0f6;border-radius:12px;padding:8px 14px;cursor:pointer;color:inherit}button:hover{filter:brightness(.96)}button:disabled{opacity:.5;cursor:wait}.primary{background:#4659e2;color:white;flex:1}.row{display:grid;grid-template-columns:50px 1fr auto;align-items:center;padding:9px 7px;border-radius:9px;gap:4px;font-size:14px}.row span,code{font:600 14px var(--font-mono);color:#4659e2}.row small{font:12px var(--font-mono)}.hit,#result{background:#eff2ff;color:#3545b9}.track{display:flex;gap:3px;margin:15px 0 8px}.track i{flex:1;text-align:center;font:13px/2 var(--font-mono);border-radius:5px;background:#eef0fa}.track .on{background:#4659e2;color:white}footer{margin-top:16px}#result{border-radius:12px;padding:10px;margin-top:10px}aside{text-align:center;margin:16px 0}summary{cursor:pointer}details{margin-top:8px}.bar button{color:#4659e2;background:#eff2ff;padding:4px 10px}p{margin:6px 0}
+</style>
+<main>
+<header><b>RP Hub　/　雾港来信</b><small>主线 · 试玩</small></header>
+<article><small>莉亚　·　旧车站，23:57</small><br>“最后一班车，三年前就停了。”<br>莉亚把那张没有日期的车票翻过来。背面还残留着一点体温。就在这时，铁轨开始轻轻震动。</article>
+<section>
+<div class="bar"><strong>⚄　安科　<code>1D10</code></strong><button id="swap">换个问题 ↻</button></div>
+<h2 id="question"></h2><div id="table"></div>
+<div id="result" aria-live="polite" hidden></div>
+<footer><button id="back">收起</button><button class="primary" id="go">掷骰</button></footer>
+</section>
+<article id="story" hidden></article>
+<aside>离线试玩 · 骰点由浏览器随机生成，剧情为预写示例</aside>
+</main>
+<script>
+const sets = [
+ ['驶进站台的，会是什么？',
+ [4,'一辆空车，只有一盏灯亮着','列车滑进站台，没有一个乘客。只有第三节车厢亮着灯。莉亚看了看票面，座位号前的小字刚好是「03」。'],
+ [3,'当年失踪的末班车','车头那道斜斜的刮痕还在。莉亚从衣袋里抽出一张泛黄的寻车启事，照片和眼前的列车分毫不差。'],
+ [2,'一台送来包裹的检修车','一台检修车吱呀停下，驾驶座上绑着个纸包。莉亚凑近去看，收件人一栏只写了四个字：「持票的人」。'],
+ [1,'整座站台开始移动','没有车来。远处的钟楼却在缓缓后退。莉亚一把攥紧了长椅扶手：“等等……开走的是我们这座站台。”']],
+ ['莉亚认得这张车票吗？',
+ [3,'认得，是她小时候用过的票','“这是我的。”她把票举到灯下。两个并排的小孔透出光来。“我小时候总想把票剪成兔子。”'],
+ [4,'只认得背面的笔迹','“这种票我没见过。可这个字……”她用指腹蹭了蹭票角那个模糊的「归」字。“是我母亲写的。”'],
+ [2,'完全陌生，她决定找人问问','莉亚摇了摇头。售票处里还有一线微光，她朝窗口扬了扬车票：“请问，这张票还能用吗？”'],
+ [1,'票是她刚刚亲手签发的','莉亚沉默了几秒，摊开手，指尖还沾着蓝墨水。“十分钟前，我亲手签了这张票。可我明明把它锁进抽屉了。”']]
+];
+const el=id=>document.getElementById(id);
+let index=0, roll=0, phase='ready';
+function draw(){
+ const [q,...rows]=sets[index];let start=1,chosen;
+ el('question').textContent=q;
+ el('table').innerHTML='<div class="track">'+Array.from({length:10},(_,i)=>`<i class="${i+1===roll?'on':''}">${i+1}</i>`).join('')+'</div>'+rows.map(row=>{
+ const [n,text]=row,end=start+n-1,hit=roll>=start&&roll<=end;
+ if(hit) chosen=row;
+ const range=n===1?start:`${start}–${end}`;start=end+1;
+ return `<div class="row ${hit?'hit':''}"><span>${range}</span>${text}<small>${n*10}%</small></div>`;
+ }).join('');
+ el('result').hidden=!roll;
+ if(roll) el('result').textContent=`1D10 → ${roll}　${chosen[1]}`;
+ el('swap').hidden=!!roll;
+ el('go').textContent=roll?'按结果续写':'掷骰 · 1D10';el('back').textContent=roll?'重掷':'收起';
+ return chosen;
+}
+function reset(){roll=0;phase='ready';el('story').hidden=true;el('table').hidden=false;draw()}
+el('swap').onclick=()=>{index=1-index;draw()};
+el('back').onclick=()=>{
+ if(phase==='done'){reset();return}
+ if(roll){toss();return}
+ el('table').hidden=!el('table').hidden;el('back').textContent=el('table').hidden?'展开':'收起';
+};
+function toss(){
+ el('table').hidden=false;
+ const r=new Uint32Array(1);do{crypto.getRandomValues(r)}while(r[0]>=4294967290);
+ roll=r[0]%10+1;draw();
+}
+el('go').onclick=()=>{
+ if(phase==='done'){index=1-index;reset();return}
+ if(!roll){toss();return}
+ const chosen=draw();phase='done';el('table').hidden=true;
+ el('story').textContent=chosen[2];el('story').hidden=false;
+ el('back').textContent='回到掷骰前';el('go').textContent='试玩另一题';el('story').scrollIntoView({block:'nearest'});
+};draw();
+</script></html>
