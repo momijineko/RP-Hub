@@ -111,7 +111,8 @@
         }
         const isIOS = window.Capacitor?.getPlatform?.() === 'ios';
         if (status >= 400 && !isIOS) {
-            if (/\+json\b/i.test(String(contentType || ''))) {
+            const mediaType = String(contentType || '').split(';')[0].trim();
+            if (/^[^/\s]+\/[^/\s]+\+json$/i.test(mediaType)) {
                 return utf8Encode(data === undefined ? 'null' : JSON.stringify(data));
             }
             return utf8Encode(typeof data === 'string' ? data : JSON.stringify(data));
@@ -603,15 +604,16 @@
         return out;
     };
 
-    // Extract header names without touching iterables meant for browser fetch.
+    // Extract header names without consuming one-shot iterables meant for browser fetch.
+    // Returns null when headers are an opaque iterable whose names cannot be inspected safely.
     const getHeaderNames = raw => {
         if (!raw) return [];
         try {
             if (typeof Headers !== 'undefined' && raw instanceof Headers) return [...raw.keys()];
             if (Array.isArray(raw)) return raw.map(entry => Array.isArray(entry) ? String(entry[0]) : '').filter(Boolean);
             if (typeof raw === 'object' && typeof raw[Symbol.iterator] !== 'function') return Object.keys(raw);
-            return [];
-        } catch (_) { return []; }
+            return null;
+        } catch (_) { return null; }
     };
 
     const getProbeHeader = (headers, name) => {
@@ -669,8 +671,8 @@
                 ? window.location.origin
                 : 'https://localhost';
             const reqHeaderNames = getHeaderNames(init.headers);
-            let useNative = false;
-            try {
+            let useNative = reqHeaderNames === null;
+            if (!useNative) try {
                 const probeRes = await requestNativeHttp(nativeHttp, {
                     url: parsedUrl.href,
                     method: 'OPTIONS',
