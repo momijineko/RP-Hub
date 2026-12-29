@@ -534,6 +534,39 @@
         }
     };
 
+    const normalizeRequestHeaders = raw => {
+        const out = {};
+        if (!raw) return out;
+        if (typeof Headers !== 'undefined' && raw instanceof Headers) {
+            raw.forEach((value, key) => { out[key] = value; });
+            return out;
+        }
+        const entries = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.entries(raw) : []);
+        for (const entry of entries) {
+            if (!Array.isArray(entry) || entry.length < 2) continue;
+            const [k, v] = entry;
+            if (typeof k === 'string' && k.trim() && v != null) out[k] = String(v);
+        }
+        return out;
+    };
+
+    const nativeFetch = async (input, init = {}) => {
+        const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
+        const method = String(init.method || 'GET').toUpperCase();
+        const headers = normalizeRequestHeaders(init.headers);
+        let body;
+        if (init.body !== undefined && init.body !== null) {
+            if (typeof init.body === 'string') {
+                try { body = JSON.parse(init.body); }
+                catch (_) { return fetch(input, init); }
+            } else {
+                // Keep FormData / binary uploads on standard fetch.
+                return fetch(input, init);
+            }
+        }
+        return fetchWithNativeFallback({ url, method, body }, headers, init.signal);
+    };
+
     window.RPHubApiUtils = Object.freeze({ buildApiEndpoint, buildUserInputToolMessages });
-    window.RPHubApiClient = Object.freeze({ requestChatCompletion, requestJson });
+    window.RPHubApiClient = Object.freeze({ requestChatCompletion, requestJson, fetchWithNativeFallback: nativeFetch });
 })();

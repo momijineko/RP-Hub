@@ -1053,7 +1053,8 @@ const app = createApp({
                 get imageProviders() { return settings.imageProviders; }
             },
             keys: imageProviderKeyResolver,
-            assets: lockedImageAssetStore
+            assets: lockedImageAssetStore,
+            fetchImpl: window.RPHubApiClient?.fetchWithNativeFallback
         });
         window.RPHubImageService = { service: imageGenerationService, providers: RPHubImageProviders, keys: imageProviderKeys };
 
