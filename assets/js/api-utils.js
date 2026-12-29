@@ -109,9 +109,15 @@
             const json = data === undefined ? 'null' : JSON.stringify(data);
             return utf8Encode(json === undefined ? '' : json);
         }
+        const isIOS = window.Capacitor?.getPlatform?.() === 'ios';
+        if (status >= 400 && !isIOS) {
+            if (/\+json\b/i.test(String(contentType || ''))) {
+                return utf8Encode(data === undefined ? 'null' : JSON.stringify(data));
+            }
+            return utf8Encode(typeof data === 'string' ? data : JSON.stringify(data));
+        }
         if (data == null) return new Uint8Array(0);
         if (status >= 400 && !isBinaryContentType(contentType)) {
-            const isIOS = window.Capacitor?.getPlatform?.() === 'ios';
             if (isIOS && typeof data === 'string') {
                 try { return decodeBase64ToBytes(data); }
                 catch (_) { return utf8Encode(data); }
@@ -684,10 +690,10 @@
                 const acaoOk = acao === '*' || acao.toLowerCase() === originOfPage.toLowerCase();
                 const allowHeaders = getProbeHeader(probeHeaders, 'access-control-allow-headers')
                     .split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
-                const nonSafelisted = reqHeaderNames
-                    .map(name => name.toLowerCase())
-                    .filter(name => !['accept', 'accept-language', 'content-language'].includes(name));
-                const allowHeadersOk = nonSafelisted.every(name => allowHeaders.includes('*') || allowHeaders.includes(name));
+                const covers = name => name === 'authorization'
+                    ? allowHeaders.includes('authorization')
+                    : (allowHeaders.includes('*') || allowHeaders.includes(name));
+                const allowHeadersOk = reqHeaderNames.every(name => covers(name.toLowerCase()));
                 const probeStatus = probeRes?.status;
                 useNative = !probeRes || !Number.isInteger(probeStatus) || probeStatus < 200 || probeStatus >= 300 || !acaoOk || !allowHeadersOk;
             } catch (probeError) {
