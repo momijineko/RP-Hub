@@ -598,7 +598,8 @@ const app = createApp({
             applyMobileKeyboardInset(keyboardInsetForLayout, { force });
             applyMobileBackgroundHeight(backgroundHeight, { force });
             isMobileKeyboardOpen.value = !!(inputFocused || keyboardOpen);
-            if (!isMobileKeyboardOpen.value && pendingOutsideCollapse) {
+            const isComposerFocused = !!(document.activeElement && inputIsland.value?.contains(document.activeElement));
+            if (!isMobileKeyboardOpen.value && !isComposerFocused && pendingOutsideCollapse) {
                 pendingOutsideCollapse = false;
                 collapseMobileComposer({ fromOutsideTap: true });
             }
