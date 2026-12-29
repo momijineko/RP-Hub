@@ -366,8 +366,8 @@ const app = createApp({
         const isMobileComposerCollapsed = ref(false);
         let suppressMobileAutoExpandAtBottom = false;
         let hasLeftBottomAfterOutsideCollapse = false;
-        let accumulatedUpwardScroll = 0;
         let lastChatScrollTop = 0;
+        let programmaticScrollUntil = 0;
         const inputBox = ref(null);
         const messageElements = ref([]);
         let mobileViewportRaf = null;
@@ -455,23 +455,26 @@ const app = createApp({
             isMobileComposerCollapsed.value = false;
             suppressMobileAutoExpandAtBottom = false;
             hasLeftBottomAfterOutsideCollapse = false;
-            accumulatedUpwardScroll = 0;
             lastChatScrollTop = chatContainer.value ? chatContainer.value.scrollTop : 0;
         };
 
         const expandMobileComposer = () => {
             suppressMobileAutoExpandAtBottom = false;
             hasLeftBottomAfterOutsideCollapse = false;
-            accumulatedUpwardScroll = 0;
             isMobileComposerCollapsed.value = false;
         };
 
         const collapseMobileComposer = ({ fromOutsideTap = false } = {}) => {
             if (!canAutoCollapseMobileComposer()) return;
-            accumulatedUpwardScroll = 0;
             if (fromOutsideTap) {
-                suppressMobileAutoExpandAtBottom = true;
-                hasLeftBottomAfterOutsideCollapse = false;
+                const container = chatContainer.value;
+                const distanceFromBottom = container
+                    ? container.scrollHeight - container.clientHeight - container.scrollTop
+                    : 0;
+                if (distanceFromBottom <= 40) {
+                    suppressMobileAutoExpandAtBottom = true;
+                    hasLeftBottomAfterOutsideCollapse = false;
+                }
             }
             isMobileComposerCollapsed.value = true;
         };
@@ -585,9 +588,9 @@ const app = createApp({
         };
 
         const handleChatInputFocus = () => {
-            if (!isMobileComposerViewport()) return;
+            if (!isMobileViewport()) return;
             clearTimeout(mobileKeyboardBlurTimer);
-            expandMobileComposer();
+            if (isMobileComposerViewport()) expandMobileComposer();
             isMobileKeyboardOpen.value = true;
             scheduleMobileVisualViewportSync({ force: true });
         };
@@ -4096,6 +4099,7 @@ const app = createApp({
 
             const restoreByHeight = () => {
                 if (!scrollSnapshot) return;
+                programmaticScrollUntil = Date.now() + 150;
                 container.scrollTop = scrollSnapshot.scrollTop + (container.scrollHeight - scrollSnapshot.scrollHeight);
             };
 
@@ -4112,6 +4116,7 @@ const app = createApp({
 
             const containerTop = container.getBoundingClientRect().top;
             const newTopOffset = anchorElement.getBoundingClientRect().top - containerTop;
+            programmaticScrollUntil = Date.now() + 150;
             container.scrollTop += newTopOffset - anchor.topOffset;
         };
 
@@ -4154,26 +4159,20 @@ const app = createApp({
                 const delta = scrollTop - lastChatScrollTop;
                 lastChatScrollTop = scrollTop;
 
-                if (delta < 0) {
-                    accumulatedUpwardScroll += -delta;
-                } else if (delta > 0) {
-                    accumulatedUpwardScroll = 0;
-                }
-
-                if (distanceFromBottom <= 40) {
-                    accumulatedUpwardScroll = 0;
-                    if (!suppressMobileAutoExpandAtBottom) {
-                        isMobileComposerCollapsed.value = false;
-                    } else if (hasLeftBottomAfterOutsideCollapse) {
-                        suppressMobileAutoExpandAtBottom = false;
-                        hasLeftBottomAfterOutsideCollapse = false;
-                        isMobileComposerCollapsed.value = false;
-                    }
-                } else {
-                    if (distanceFromBottom > 40) hasLeftBottomAfterOutsideCollapse = true;
-                    if (accumulatedUpwardScroll > 12 && distanceFromBottom > 80) {
-                        accumulatedUpwardScroll = 0;
-                        collapseMobileComposer();
+                if (Date.now() >= programmaticScrollUntil) {
+                    if (distanceFromBottom <= 40) {
+                        if (!suppressMobileAutoExpandAtBottom) {
+                            isMobileComposerCollapsed.value = false;
+                        } else if (hasLeftBottomAfterOutsideCollapse) {
+                            suppressMobileAutoExpandAtBottom = false;
+                            hasLeftBottomAfterOutsideCollapse = false;
+                            isMobileComposerCollapsed.value = false;
+                        }
+                    } else {
+                        if (distanceFromBottom > 40) hasLeftBottomAfterOutsideCollapse = true;
+                        if (delta < 0 && distanceFromBottom > 80) {
+                            collapseMobileComposer();
+                        }
                     }
                 }
             }
@@ -5147,8 +5146,9 @@ const app = createApp({
             await nextTick();
             const container = chatContainer.value;
             if (!container) return;
+            programmaticScrollUntil = Date.now() + 150;
             container.scrollTop = chatHistory.value.length > 1 ? container.scrollHeight : 0;
-            resetMobileComposerCollapseState();
+            lastChatScrollTop = container.scrollTop;
         };
 
         const clearChat = () => {

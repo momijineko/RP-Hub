@@ -2668,7 +2668,19 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
     [class*="blur-"]:not(.char-bg-blur) { filter: none !important; }
 
     :is(.msg-name-tag, .typing-timer-badge) { background: var(--glass-bg-strong); }
-    .desc-panel { background: var(--c-surface) !important; }
+    :is(.desc-panel, .input-island) { background: var(--c-surface) !important; }
+    :is(.app-navigation-panel, .app-nav-trigger--embedded) { background: linear-gradient(150deg, var(--glass-sheen), transparent 55%), var(--c-surface); }
+    .desc-panel-overlay { background-color: rgba(0, 0, 0, 0.14) !important; }
+
+    .input-area-mobile {
+        bottom: var(--keyboard-inset) !important;
+        border-top: none !important;
+        background-color: transparent !important;
+    }
+    .island-button { width: 2.25rem; height: 2.25rem; }
+}
+
+@media (max-width: 767px) {
     /* Keep a lightweight translucent frost on the single bottom composer for reading comfort. */
     .input-island {
         background:
@@ -2707,15 +2719,6 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         white-space: nowrap;
         text-overflow: ellipsis;
     }
-    :is(.app-navigation-panel, .app-nav-trigger--embedded) { background: linear-gradient(150deg, var(--glass-sheen), transparent 55%), var(--c-surface); }
-    .desc-panel-overlay { background-color: rgba(0, 0, 0, 0.14) !important; }
-
-    .input-area-mobile {
-        bottom: var(--keyboard-inset) !important;
-        border-top: none !important;
-        background-color: transparent !important;
-    }
-    .island-button { width: 2.25rem; height: 2.25rem; }
 }
 
 /* Anko: anchor to the composer, keeping the chat scroll position unchanged. */
