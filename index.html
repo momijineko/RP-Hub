@@ -274,7 +274,7 @@
                 </aside>
 
                 <!-- Chat Messages -->
-                <div ref="chatContainer" @click="showChatModelSelector = false"
+                <div ref="chatContainer" @click="handleChatContainerClick"
                     @scroll="handleChatScroll"
                     class="chat-messages-scroll flex-1 overflow-y-auto overflow-x-hidden px-2 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="[!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : '',
@@ -729,7 +729,10 @@
                 <!-- Input Area (Floating Island) -->
                 <div
                     class="input-area-mobile absolute bottom-0 left-0 right-0 w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
-                    <div class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col">
+                    <div ref="inputIsland"
+                        class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col"
+                        :class="{ 'is-composer-collapsed': isMobileComposerCollapsed }"
+                        @pointerdown="expandMobileComposer()">
                         <transition enter-active-class="transition duration-300 ease-spring"
                             enter-from-class="opacity-0 translate-y-2 scale-95"
                             enter-to-class="opacity-100 translate-y-0 scale-100"
@@ -769,16 +772,20 @@
                             </div>
                         </div>
                         <div v-if="settings.showLatestUsageBar && latestMainTokenUsage"
-                            class="island-usage grid text-xs text-gray-500 md:text-[13px]"
-                            style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-                            <span v-for="part in [
-                                    { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
-                                    { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
-                                    { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
-                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.label + ' Token'">
-                                <i :class="'usage-swatch usage-tone--' + part.tone"></i>
-                                <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
-                            </span>
+                            class="island-collapse-row island-usage-row">
+                            <div class="island-collapse-inner">
+                                <div class="island-usage grid text-xs text-gray-500 md:text-[13px]"
+                                    style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+                                    <span v-for="part in [
+                                            { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
+                                            { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
+                                            { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
+                                        class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.label + ' Token'">
+                                        <i :class="'usage-swatch usage-tone--' + part.tone"></i>
+                                        <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
+                                    </span>
+                                </div>
+                            </div>
                         </div>
                         <!-- Quick panel anchors to the whole composer so it never covers the text -->
                         <transition enter-active-class="transition duration-300 ease-spring"
@@ -888,7 +895,9 @@
                             :placeholder="'输入消息...'"
                             class="island-input chat-input-scrollbar"
                             rows="1" ref="inputBox"></textarea>
-                        <div class="island-toolbar">
+                        <div class="island-collapse-row island-toolbar-row">
+                            <div class="island-collapse-inner">
+                                <div class="island-toolbar">
                             <div class="island-tools flex items-center gap-0.5">
                                 <!-- Send Image Button -->
                                 <button type="button" @click="requestChatImageSelection($refs.chatImageInput)"
@@ -978,6 +987,8 @@
                                 <button v-else @click="stopGeneration" class="island-send island-send--stop" title="中止生成">
                                     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"></rect></svg>
                                 </button>
+                                    </button>
+                                </div>
                             </div>
                         </div>
                     </div>

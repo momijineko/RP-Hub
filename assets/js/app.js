@@ -362,6 +362,10 @@ const app = createApp({
         const chatContainer = ref(null);
         const isChatFullscreen = ref(false);
         const isMobileKeyboardOpen = ref(false);
+        const inputIsland = ref(null);
+        const isMobileComposerCollapsed = ref(false);
+        let suppressMobileAutoExpandAtBottom = false;
+        let lastChatScrollTop = 0;
         const inputBox = ref(null);
         const messageElements = ref([]);
         let mobileViewportRaf = null;
@@ -433,7 +437,41 @@ const app = createApp({
             }
         };
 
-        watch(userInput, () => {
+        const canAutoCollapseMobileComposer = () => {
+            if (!isMobileViewport()) return false;
+            if (isMobileKeyboardOpen.value) return false;
+            if (document.activeElement === inputBox.value) return false;
+            if (userInput.value.trim()) return false;
+            if (pendingChatImages.value.length > 0 || pendingChatImageReadCount.value > 0) return false;
+            if (pendingCardInteraction.value) return false;
+            if (showChatModelSelector.value) return false;
+            if (anko?.draft?.open) return false;
+            return true;
+        };
+
+        const expandMobileComposer = () => {
+            suppressMobileAutoExpandAtBottom = false;
+            isMobileComposerCollapsed.value = false;
+        };
+
+        const collapseMobileComposer = ({ fromOutsideTap = false } = {}) => {
+            if (!canAutoCollapseMobileComposer()) return;
+            if (fromOutsideTap) suppressMobileAutoExpandAtBottom = true;
+            isMobileComposerCollapsed.value = true;
+        };
+
+        const handleChatContainerClick = () => {
+            if (showChatModelSelector.value) {
+                showChatModelSelector.value = false;
+                return;
+            }
+            collapseMobileComposer({ fromOutsideTap: true });
+        };
+
+        watch(userInput, (value) => {
+            if (value && isMobileComposerCollapsed.value) {
+                expandMobileComposer();
+            }
             nextTick(autoResizeInput);
         });
 
@@ -483,6 +521,8 @@ const app = createApp({
             if (!isMobileViewport()) {
                 closeNavigation();
                 isMobileKeyboardOpen.value = false;
+                isMobileComposerCollapsed.value = false;
+                suppressMobileAutoExpandAtBottom = false;
                 lastAppliedMobileViewportHeight = 0;
                 lastAppliedMobileKeyboardInset = 0;
                 lastAppliedMobileBackgroundHeight = 0;
@@ -528,6 +568,7 @@ const app = createApp({
         const handleChatInputFocus = () => {
             if (!isMobileViewport()) return;
             clearTimeout(mobileKeyboardBlurTimer);
+            expandMobileComposer();
             isMobileKeyboardOpen.value = true;
             scheduleMobileVisualViewportSync({ force: true });
         };
@@ -4085,7 +4126,27 @@ const app = createApp({
 
         const handleChatScroll = () => {
             const container = chatContainer.value;
-            if (!container || hiddenChatMessageCount.value <= 0) return;
+            if (!container) return;
+
+            if (isMobileViewport() && currentView.value === 'chat') {
+                const scrollTop = container.scrollTop;
+                const distanceFromBottom = container.scrollHeight - container.clientHeight - scrollTop;
+                const delta = scrollTop - lastChatScrollTop;
+                lastChatScrollTop = scrollTop;
+
+                if (distanceFromBottom <= 40) {
+                    if (!suppressMobileAutoExpandAtBottom) {
+                        isMobileComposerCollapsed.value = false;
+                    }
+                } else if (delta < -6 && distanceFromBottom > 80) {
+                    suppressMobileAutoExpandAtBottom = false;
+                    collapseMobileComposer();
+                } else if (distanceFromBottom > 80 && suppressMobileAutoExpandAtBottom) {
+                    suppressMobileAutoExpandAtBottom = false;
+                }
+            }
+
+            if (hiddenChatMessageCount.value <= 0) return;
             if (container.scrollTop > 160) {
                 isChatTopUnlockArmed = true;
                 return;
@@ -10109,7 +10170,7 @@ const app = createApp({
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
-            editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
+            editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputIsland, isMobileComposerCollapsed, expandMobileComposer, handleChatContainerClick, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
             isSquareLoading, squareUrl, onSquareLoad, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports
