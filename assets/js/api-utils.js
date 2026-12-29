@@ -77,6 +77,61 @@
         }
     };
 
+    const getNativeHttp = () => (
+        typeof window !== 'undefined'
+        && window.Capacitor?.isNativePlatform?.()
+        && typeof window.Capacitor?.Plugins?.CapacitorHttp?.request === 'function'
+    ) ? window.Capacitor.Plugins.CapacitorHttp : null;
+
+    const toResponseText = data => {
+        if (typeof data === 'string') return data;
+        if (data == null) return '';
+        try { return JSON.stringify(data); } catch (_) { return String(data); }
+    };
+
+    const fetchWithNativeFallback = async (options, headers, signal) => {
+        const method = options.body === undefined ? 'GET' : 'POST';
+        try {
+            return await fetch(options.url, {
+                method,
+                headers,
+                ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
+                signal
+            });
+        } catch (fetchError) {
+            const nativeHttp = getNativeHttp();
+            if (!nativeHttp || signal.aborted || fetchError?.name !== 'TypeError') throw fetchError;
+            // Fallback to Capacitor native HTTP in Android/iOS APK to bypass WebView CORS restrictions.
+            const fallbackBody = options.body && options.body.stream
+                ? { ...options.body, stream: false }
+                : options.body;
+            const nativeRes = await nativeHttp.request({
+                url: options.url,
+                method,
+                headers,
+                ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
+                responseType: 'text',
+                connectTimeout: 120000,
+                readTimeout: 120000
+            });
+            if (signal.aborted) {
+                const aborted = new Error('The operation was aborted.');
+                aborted.name = 'AbortError';
+                throw aborted;
+            }
+            const status = Number(nativeRes?.status) || 0;
+            if (status < 100 || status > 599) throw fetchError;
+            const resHeaders = new Headers();
+            if (nativeRes?.headers && typeof nativeRes.headers === 'object') {
+                for (const [k, v] of Object.entries(nativeRes.headers)) {
+                    if (v != null) resHeaders.set(k, Array.isArray(v) ? v.join(', ') : String(v));
+                }
+            }
+            const canHaveBody = status !== 204 && status !== 205 && status !== 304;
+            return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
+        }
+    };
+
     // 超时按“多久没有响应”计算，持续输出的长回复不会因总时长被中断。
     const withApiResponse = async (options, read) => {
         const controller = new AbortController();
@@ -94,12 +149,7 @@
             const headers = { 'Content-Type': 'application/json' };
             const key = String(options.apiKey || '').trim();
             if (key) headers.Authorization = `Bearer ${key}`;
-            const response = await fetch(options.url, {
-                method: options.body === undefined ? 'GET' : 'POST',
-                headers,
-                ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-                signal: controller.signal
-            });
+            const response = await fetchWithNativeFallback(options, headers, controller.signal);
             touch();
             if (!response.ok) {
                 const text = await response.text();
@@ -300,6 +350,7 @@
             }, body: {
                 model: options.model, messages: options.messages, temperature: options.temperature,
                 ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+                ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
                 ...(tools.length ? {
                     tools,
                     tool_choice: options.requireTool || (options.replyInTool && options.tools?.length) ? 'required'

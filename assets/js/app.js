@@ -5120,7 +5120,7 @@ const app = createApp({
                     .map(item => `${item.name || item.role}：${parseCot(item.content).main}`)
                     .join('\n')
                     .slice(-8000);
-                const response = await requestTrackedChatCompletion({
+                const baseRequest = {
                     ...resolveModel('assistModel'),
                     temperature: Math.min(settings.temperature, 0.8),
                     stream: false,
@@ -5131,10 +5131,26 @@ const app = createApp({
 只返回 JSON：{"suggestions":["选项一","选项二","选项三"]}。` },
                         { role: 'user', content: `${getCurrentCharacterPrompt()}\n用户设定：${buildUserInfoPrompt()}\n对话：\n${history}${refresh}` }
                     ]
-                }, 'reply_assist');
-                const text = parseCot(response.content).main.trim()
-                    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-                return JSON.parse(text)?.suggestions;
+                };
+                let response;
+                try {
+                    response = await requestTrackedChatCompletion({
+                        ...baseRequest,
+                        responseFormat: { type: 'json_object' }
+                    }, 'reply_assist');
+                } catch (error) {
+                    if (signal?.aborted || !/response_format|json_object/i.test(String(error?.message || ''))) throw error;
+                    response = await requestTrackedChatCompletion(baseRequest, 'reply_assist');
+                }
+                const rawMain = parseCot(response.content).main.trim();
+                const fenced = rawMain.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+                try {
+                    return JSON.parse(fenced)?.suggestions;
+                } catch (_) {
+                    const match = rawMain.match(/\{[\s\S]*"suggestions"[\s\S]*\}/);
+                    if (!match) throw new SyntaxError();
+                    return JSON.parse(match[0])?.suggestions;
+                }
             }
         });
         const latestReply = computed(() => {
