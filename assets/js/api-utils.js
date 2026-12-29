@@ -148,12 +148,6 @@
             if (!Number.isInteger(status) || status < 200 || status > 599) {
                 throw fetchError || new Error(`原生 HTTP 返回了无效的状态码：${status}`);
             }
-            if (!nativeHttpOrigins.has(origin)) {
-                nativeHttpOrigins.add(origin);
-                try {
-                    localStorage.setItem('rphub:native-http-origins', JSON.stringify([...nativeHttpOrigins]));
-                } catch (_) { }
-            }
             const isHeaderPrimitive = v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
             const resHeaders = new Headers();
             const headerEntries = Array.isArray(nativeRes?.headers)
@@ -172,6 +166,12 @@
                 } else if (isHeaderPrimitive(rawVal)) {
                     try { resHeaders.append(rawKey, String(rawVal)); } catch (_) { }
                 }
+            }
+            if (!resHeaders.has('access-control-allow-origin') && !nativeHttpOrigins.has(origin)) {
+                nativeHttpOrigins.add(origin);
+                try {
+                    localStorage.setItem('rphub:native-http-origins', JSON.stringify([...nativeHttpOrigins]));
+                } catch (_) { }
             }
             const canHaveBody = status !== 204 && status !== 205 && status !== 304;
             return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });

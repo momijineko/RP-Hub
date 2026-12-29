@@ -5197,7 +5197,7 @@ const app = createApp({
                 } catch (error) {
                     const msg = typeof error?.message === 'string' ? error.message : '';
                     const responseFormatUnsupported = error?.apiError?.param === 'response_format'
-                        || /(?:response_format|json_object)\s+(?:is\s+)?(?:not\s+supported|unsupported|unknown|unrecognized|invalid)|(?:unsupported|unknown|unrecognized|invalid)\s+(?:(?:parameter|field|value|type)\s*(?:for\s+)?|for\s+)[:'"`\s]*(?:response_format|json_object)\b|(?:unsupported|unknown|unrecognized|invalid)\s+(?:response_format|json_object)\b/i.test(msg);
+                        || /(?:['"`]?(?:response_format|json_object)['"`]?\s+(?:is\s+)?(?:not\s+supported|unsupported|unknown|unrecognized|invalid)|(?:does\s+not|doesn't|do\s+not|don't)\s+support\s+(?:the\s+)?['"`]?(?:response_format|json_object)['"`]?|(?:unsupported|unknown|unrecognized|invalid)\s+(?:(?:parameter|field|value|type)\s*(?::|for)?\s*)?['"`]?(?:response_format|json_object)['"`]?\b)/i.test(msg);
                     if (signal?.aborted || !(error?.status === 400 || error?.status === 422) || !responseFormatUnsupported) throw error;
                     response = await requestTrackedChatCompletion(baseRequest, 'reply_assist');
                 }
