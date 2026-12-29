@@ -90,6 +90,14 @@
     };
 
     const nativeHttpOrigins = new Set();
+    try {
+        const savedOrigins = JSON.parse(localStorage.getItem('rphub:native-http-origins') || '[]');
+        if (Array.isArray(savedOrigins)) {
+            for (const item of savedOrigins) {
+                if (typeof item === 'string' && item) nativeHttpOrigins.add(item);
+            }
+        }
+    } catch (_) { }
 
     const createAbortError = () => {
         const aborted = new Error('The operation was aborted.');
@@ -114,7 +122,7 @@
 
     const fetchWithNativeFallback = async (options, headers, signal) => {
         // Validate and serialize before fetch so malformed input fails fast without native replay.
-        const url = new URL(options.url);
+        const url = new URL(options.url, typeof window !== 'undefined' ? window.location?.href : undefined);
         const origin = url.origin;
         const method = String(options.method || (options.body === undefined ? 'GET' : 'POST')).toUpperCase();
         const serializedBody = options.body === undefined ? undefined : JSON.stringify(options.body);
@@ -140,16 +148,30 @@
             if (!Number.isInteger(status) || status < 200 || status > 599) {
                 throw fetchError || new Error(`原生 HTTP 返回了无效的状态码：${status}`);
             }
-            nativeHttpOrigins.add(origin);
+            if (!nativeHttpOrigins.has(origin)) {
+                nativeHttpOrigins.add(origin);
+                try {
+                    localStorage.setItem('rphub:native-http-origins', JSON.stringify([...nativeHttpOrigins]));
+                } catch (_) { }
+            }
+            const isHeaderPrimitive = v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
             const resHeaders = new Headers();
             const headerEntries = Array.isArray(nativeRes?.headers)
                 ? nativeRes.headers
                 : (nativeRes?.headers && typeof nativeRes.headers === 'object' ? Object.entries(nativeRes.headers) : []);
             for (const entry of headerEntries) {
                 if (!Array.isArray(entry) || entry.length < 2) continue;
-                const [k, v] = entry;
-                if (typeof k !== 'string' || !k || k.toLowerCase() === 'set-cookie' || v == null) continue;
-                try { resHeaders.set(k, Array.isArray(v) ? v.join(', ') : String(v)); } catch (_) { }
+                const [rawKey, rawVal] = entry;
+                if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.toLowerCase() === 'set-cookie') continue;
+                if (Array.isArray(rawVal)) {
+                    for (const item of rawVal) {
+                        if (isHeaderPrimitive(item)) {
+                            try { resHeaders.append(rawKey, String(item)); } catch (_) { }
+                        }
+                    }
+                } else if (isHeaderPrimitive(rawVal)) {
+                    try { resHeaders.append(rawKey, String(rawVal)); } catch (_) { }
+                }
             }
             const canHaveBody = status !== 204 && status !== 205 && status !== 304;
             return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
@@ -169,7 +191,8 @@
         } catch (fetchError) {
             if (!nativeHttp || signal?.aborted || fetchError?.name !== 'TypeError') throw fetchError;
             // Never blindly replay a billable POST after a failed fetch; only GET may discover CORS failure.
-            if (method !== 'GET' && !nativeHttpOrigins.has(origin)) throw fetchError;
+            // Already-known non-CORS origins are routed to native HTTP before fetch above.
+            if (method !== 'GET') throw fetchError;
             return sendNative(fetchError);
         }
     };

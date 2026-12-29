@@ -5195,9 +5195,9 @@ const app = createApp({
                         responseFormat: { type: 'json_object' }
                     }, 'reply_assist');
                 } catch (error) {
+                    const msg = typeof error?.message === 'string' ? error.message : '';
                     const responseFormatUnsupported = error?.apiError?.param === 'response_format'
-                        || (typeof error?.message === 'string'
-                            && /(?:unsupported|unknown|unrecognized|invalid|not\s+supported).{0,30}(?:response_format|json_object)|(?:response_format|json_object).{0,30}(?:unsupported|unknown|unrecognized|invalid|not\s+supported)/i.test(error.message));
+                        || /(?:response_format|json_object)\s+(?:is\s+)?(?:not\s+supported|unsupported|unknown|unrecognized|invalid)|(?:unsupported|unknown|unrecognized|invalid)\s+(?:(?:parameter|field|value|type)\s*(?:for\s+)?|for\s+)[:'"`\s]*(?:response_format|json_object)\b|(?:unsupported|unknown|unrecognized|invalid)\s+(?:response_format|json_object)\b/i.test(msg);
                     if (signal?.aborted || !(error?.status === 400 || error?.status === 422) || !responseFormatUnsupported) throw error;
                     response = await requestTrackedChatCompletion(baseRequest, 'reply_assist');
                 }
