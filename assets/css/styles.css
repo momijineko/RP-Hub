@@ -1775,17 +1775,19 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 .input-island:focus-within { border-color: rgb(var(--primary-500) / 0.32); }
 
 /* Collapsible row wrappers for mobile single-line composer morph. */
-.island-collapse-row {
-    display: grid;
-    grid-template-rows: 1fr;
-    opacity: 1;
-    transition:
-        grid-template-rows var(--dur-3) var(--ease-spring),
-        opacity var(--dur-2) ease;
-}
-.island-collapse-inner {
-    min-height: 0;
-    overflow: hidden;
+@media (max-width: 767px) {
+    .island-collapse-row {
+        display: grid;
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transition:
+            grid-template-rows var(--dur-3) var(--ease-spring),
+            opacity var(--dur-2) ease;
+    }
+    .island-collapse-inner {
+        min-height: 0;
+        overflow: hidden;
+    }
 }
 
 .island-usage { margin: 0.125rem 0.5rem 0; padding: 0.25rem 0 0.5rem; }
@@ -2649,7 +2651,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         contain: paint;
     }
 
-    .mobile-keyboard-active :is(.app-main, .chat-view-root, .input-area-mobile, .input-island, .island-collapse-row, .island-input, .char-bg-blur) {
+    .mobile-keyboard-active :is(.app-main, .chat-view-root, .input-area-mobile, .input-island, .char-bg-blur) {
         transition: none !important;
         animation: none !important;
     }

@@ -365,6 +365,8 @@ const app = createApp({
         const inputIsland = ref(null);
         const isMobileComposerCollapsed = ref(false);
         let suppressMobileAutoExpandAtBottom = false;
+        let hasLeftBottomAfterOutsideCollapse = false;
+        let accumulatedUpwardScroll = 0;
         let lastChatScrollTop = 0;
         const inputBox = ref(null);
         const messageElements = ref([]);
@@ -438,9 +440,9 @@ const app = createApp({
         };
 
         const canAutoCollapseMobileComposer = () => {
-            if (!isMobileViewport()) return false;
+            if (!isMobileComposerViewport()) return false;
             if (isMobileKeyboardOpen.value) return false;
-            if (document.activeElement === inputBox.value) return false;
+            if (document.activeElement && inputIsland.value?.contains(document.activeElement)) return false;
             if (userInput.value.trim()) return false;
             if (pendingChatImages.value.length > 0 || pendingChatImageReadCount.value > 0) return false;
             if (pendingCardInteraction.value) return false;
@@ -449,14 +451,28 @@ const app = createApp({
             return true;
         };
 
+        const resetMobileComposerCollapseState = () => {
+            isMobileComposerCollapsed.value = false;
+            suppressMobileAutoExpandAtBottom = false;
+            hasLeftBottomAfterOutsideCollapse = false;
+            accumulatedUpwardScroll = 0;
+            lastChatScrollTop = chatContainer.value ? chatContainer.value.scrollTop : 0;
+        };
+
         const expandMobileComposer = () => {
             suppressMobileAutoExpandAtBottom = false;
+            hasLeftBottomAfterOutsideCollapse = false;
+            accumulatedUpwardScroll = 0;
             isMobileComposerCollapsed.value = false;
         };
 
         const collapseMobileComposer = ({ fromOutsideTap = false } = {}) => {
             if (!canAutoCollapseMobileComposer()) return;
-            if (fromOutsideTap) suppressMobileAutoExpandAtBottom = true;
+            accumulatedUpwardScroll = 0;
+            if (fromOutsideTap) {
+                suppressMobileAutoExpandAtBottom = true;
+                hasLeftBottomAfterOutsideCollapse = false;
+            }
             isMobileComposerCollapsed.value = true;
         };
 
@@ -478,6 +494,10 @@ const app = createApp({
         const isMobileViewport = () => (
             (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
             || window.innerWidth <= 768
+        );
+        const isMobileComposerViewport = () => (
+            (window.matchMedia && window.matchMedia('(max-width: 767px)').matches)
+            || window.innerWidth <= 767
         );
 
         const toggleNavigation = () => {
@@ -521,8 +541,7 @@ const app = createApp({
             if (!isMobileViewport()) {
                 closeNavigation();
                 isMobileKeyboardOpen.value = false;
-                isMobileComposerCollapsed.value = false;
-                suppressMobileAutoExpandAtBottom = false;
+                resetMobileComposerCollapseState();
                 lastAppliedMobileViewportHeight = 0;
                 lastAppliedMobileKeyboardInset = 0;
                 lastAppliedMobileBackgroundHeight = 0;
@@ -566,7 +585,7 @@ const app = createApp({
         };
 
         const handleChatInputFocus = () => {
-            if (!isMobileViewport()) return;
+            if (!isMobileComposerViewport()) return;
             clearTimeout(mobileKeyboardBlurTimer);
             expandMobileComposer();
             isMobileKeyboardOpen.value = true;
@@ -583,6 +602,7 @@ const app = createApp({
 
         const handleMobileViewportResize = () => {
             isDesktopCharacterLayout.value = window.innerWidth >= 768;
+            if (!isMobileComposerViewport()) resetMobileComposerCollapseState();
             scheduleMobileVisualViewportSync();
         };
         const handleMobileOrientationChange = () => {
@@ -4128,21 +4148,33 @@ const app = createApp({
             const container = chatContainer.value;
             if (!container) return;
 
-            if (isMobileViewport() && currentView.value === 'chat') {
+            if (isMobileComposerViewport() && currentView.value === 'chat') {
                 const scrollTop = container.scrollTop;
                 const distanceFromBottom = container.scrollHeight - container.clientHeight - scrollTop;
                 const delta = scrollTop - lastChatScrollTop;
                 lastChatScrollTop = scrollTop;
 
+                if (delta < 0) {
+                    accumulatedUpwardScroll += -delta;
+                } else if (delta > 0) {
+                    accumulatedUpwardScroll = 0;
+                }
+
                 if (distanceFromBottom <= 40) {
+                    accumulatedUpwardScroll = 0;
                     if (!suppressMobileAutoExpandAtBottom) {
                         isMobileComposerCollapsed.value = false;
+                    } else if (hasLeftBottomAfterOutsideCollapse) {
+                        suppressMobileAutoExpandAtBottom = false;
+                        hasLeftBottomAfterOutsideCollapse = false;
+                        isMobileComposerCollapsed.value = false;
                     }
-                } else if (delta < -6 && distanceFromBottom > 80) {
-                    suppressMobileAutoExpandAtBottom = false;
-                    collapseMobileComposer();
-                } else if (distanceFromBottom > 80 && suppressMobileAutoExpandAtBottom) {
-                    suppressMobileAutoExpandAtBottom = false;
+                } else {
+                    if (distanceFromBottom > 40) hasLeftBottomAfterOutsideCollapse = true;
+                    if (accumulatedUpwardScroll > 12 && distanceFromBottom > 80) {
+                        accumulatedUpwardScroll = 0;
+                        collapseMobileComposer();
+                    }
                 }
             }
 
@@ -5116,6 +5148,7 @@ const app = createApp({
             const container = chatContainer.value;
             if (!container) return;
             container.scrollTop = chatHistory.value.length > 1 ? container.scrollHeight : 0;
+            resetMobileComposerCollapseState();
         };
 
         const clearChat = () => {
@@ -5126,6 +5159,7 @@ const app = createApp({
                 resetChatRenderWindow();
                 cancelBookSavesFrom(0);
                 chatHistory.value = createInitialChatHistory(currentCharacter.value);
+                resetMobileComposerCollapseState();
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
                 saveData();
@@ -8633,6 +8667,7 @@ const app = createApp({
                 storyBranches.value = branchState.branches;
                 resetChatRenderWindow();
                 chatHistory.value = loadedChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = loadedMemories.summaryMemories;
                 _classicMemoriesLoaded = loadedMemories.summaryLoaded;
                 loadGlobalUiTemplateRuntimeForCharacter(char);
@@ -9006,6 +9041,7 @@ const app = createApp({
                 _isApplyingCharacterScopedData = true;
                 resetChatRenderWindow();
                 chatHistory.value = sourceChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(branchClassicMemories));
                 _classicMemoriesLoaded = true;
                 clearStoryBranchTransientContext();
@@ -9059,6 +9095,7 @@ const app = createApp({
                 activeStoryBranchId.value = branchId;
                 resetChatRenderWindow();
                 chatHistory.value = loadedChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(savedClassicMemories));
                 _classicMemoriesLoaded = true;
                 loadGlobalUiTemplateRuntimeForCharacter(char);
@@ -9187,6 +9224,7 @@ const app = createApp({
                 loadGlobalUiTemplateRuntimeForCharacter(char);
             }
             chatHistory.value = loadedChatHistory;
+            resetMobileComposerCollapseState();
             classicMemories.value = loadedMemories.summaryMemories;
             _classicMemoriesLoaded = loadedMemories.summaryLoaded;
 
@@ -9435,6 +9473,7 @@ const app = createApp({
                             chatHistory.value = activeChat.length
                                 ? prepareLoadedChatHistoryForDisplay(activeChat)
                                 : createInitialChatHistory(char);
+                            resetMobileComposerCollapseState();
                             await loadCharacterMemories(getStoryBranchScopeId(char.uuid, importedActiveId), ' during branch chat import');
                             loadGlobalUiTemplateRuntimeForCharacter(char);
                             clearStoryBranchTransientContext();
@@ -9461,6 +9500,7 @@ const app = createApp({
                         _isApplyingCharacterScopedData = true;
                         resetChatRenderWindow();
                         chatHistory.value = prepareLoadedChatHistoryForDisplay(importedChat);
+                        resetMobileComposerCollapseState();
                         storyBranches.value = branches;
                         const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
                         if (session) session.updatedAt = branch.updatedAt;
