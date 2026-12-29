@@ -174,6 +174,62 @@ const RollingText = {
         </span>`
 };
 
+const extractSuggestionsFromText = rawMain => {
+    const text = String(rawMain ?? '').trim();
+    const tryParse = source => {
+        try {
+            const parsed = JSON.parse(source);
+            return Array.isArray(parsed?.suggestions) ? parsed.suggestions : null;
+        } catch (_) {
+            return null;
+        }
+    };
+
+    // 1. Direct JSON (allowing a single outer Markdown fence).
+    const unfenced = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const direct = tryParse(unfenced);
+    if (direct) return direct;
+
+    // 2. Any fenced JSON block in the reply.
+    for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+        const fenced = tryParse(match[1]);
+        if (fenced) return fenced;
+    }
+
+    // 3. Balanced { ... } objects, ignoring braces inside strings and escaped quotes.
+    const findBalancedObject = start => {
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = start; i < text.length; i++) {
+            const ch = text[i];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (ch === '\\') escaped = true;
+                else if (ch === '"') inString = false;
+                continue;
+            }
+            if (ch === '"') inString = true;
+            else if (ch === '{') depth++;
+            else if (ch === '}') {
+                depth--;
+                if (depth === 0) return text.slice(start, i + 1);
+                if (depth < 0) return null;
+            }
+        }
+        return null;
+    };
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] !== '{') continue;
+        const candidate = findBalancedObject(i);
+        if (!candidate) continue;
+        const parsed = tryParse(candidate);
+        if (parsed) return parsed;
+    }
+
+    throw new SyntaxError();
+};
+
 const app = createApp({
     components: {
         ActionConfirmModal,
@@ -5139,18 +5195,14 @@ const app = createApp({
                         responseFormat: { type: 'json_object' }
                     }, 'reply_assist');
                 } catch (error) {
-                    if (signal?.aborted || !/response_format|json_object/i.test(String(error?.message || ''))) throw error;
+                    const responseFormatUnsupported = error?.apiError?.param === 'response_format'
+                        || (typeof error?.message === 'string'
+                            && /(?:unsupported|unknown|unrecognized|invalid|not\s+supported).{0,30}(?:response_format|json_object)|(?:response_format|json_object).{0,30}(?:unsupported|unknown|unrecognized|invalid|not\s+supported)/i.test(error.message));
+                    if (signal?.aborted || !(error?.status === 400 || error?.status === 422) || !responseFormatUnsupported) throw error;
                     response = await requestTrackedChatCompletion(baseRequest, 'reply_assist');
                 }
                 const rawMain = parseCot(response.content).main.trim();
-                const fenced = rawMain.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-                try {
-                    return JSON.parse(fenced)?.suggestions;
-                } catch (_) {
-                    const match = rawMain.match(/\{[\s\S]*"suggestions"[\s\S]*\}/);
-                    if (!match) throw new SyntaxError();
-                    return JSON.parse(match[0])?.suggestions;
-                }
+                return extractSuggestionsFromText(rawMain);
             }
         });
         const latestReply = computed(() => {

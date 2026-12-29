@@ -89,46 +89,88 @@
         try { return JSON.stringify(data); } catch (_) { return String(data); }
     };
 
-    const fetchWithNativeFallback = async (options, headers, signal) => {
-        const method = options.body === undefined ? 'GET' : 'POST';
+    const nativeHttpOrigins = new Set();
+
+    const createAbortError = () => {
+        const aborted = new Error('The operation was aborted.');
+        aborted.name = 'AbortError';
+        return aborted;
+    };
+
+    const requestNativeHttp = async (nativeHttp, requestOptions, signal) => {
+        if (!signal) return nativeHttp.request(requestOptions);
+        if (signal.aborted) throw createAbortError();
+        let onAbort;
+        const abortPromise = new Promise((_, reject) => {
+            onAbort = () => reject(createAbortError());
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
         try {
-            return await fetch(options.url, {
-                method,
-                headers,
-                ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-                signal
-            });
-        } catch (fetchError) {
-            const nativeHttp = getNativeHttp();
-            if (!nativeHttp || signal.aborted || fetchError?.name !== 'TypeError') throw fetchError;
+            return await Promise.race([nativeHttp.request(requestOptions), abortPromise]);
+        } finally {
+            signal.removeEventListener('abort', onAbort);
+        }
+    };
+
+    const fetchWithNativeFallback = async (options, headers, signal) => {
+        // Validate and serialize before fetch so malformed input fails fast without native replay.
+        const url = new URL(options.url);
+        const origin = url.origin;
+        const method = String(options.method || (options.body === undefined ? 'GET' : 'POST')).toUpperCase();
+        const serializedBody = options.body === undefined ? undefined : JSON.stringify(options.body);
+        const nativeHttp = getNativeHttp();
+
+        const sendNative = async fetchError => {
             // Fallback to Capacitor native HTTP in Android/iOS APK to bypass WebView CORS restrictions.
+            // Native streaming is not consumed here, so force non-streaming responses.
             const fallbackBody = options.body && options.body.stream
-                ? { ...options.body, stream: false }
+                ? (({ stream_options, ...rest }) => ({ ...rest, stream: false }))(options.body)
                 : options.body;
-            const nativeRes = await nativeHttp.request({
-                url: options.url,
+            const nativeRes = await requestNativeHttp(nativeHttp, {
+                url: url.href,
                 method,
                 headers,
                 ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
                 responseType: 'text',
                 connectTimeout: 120000,
                 readTimeout: 120000
-            });
-            if (signal.aborted) {
-                const aborted = new Error('The operation was aborted.');
-                aborted.name = 'AbortError';
-                throw aborted;
+            }, signal);
+            if (signal?.aborted) throw createAbortError();
+            const status = nativeRes?.status;
+            if (!Number.isInteger(status) || status < 200 || status > 599) {
+                throw fetchError || new Error(`原生 HTTP 返回了无效的状态码：${status}`);
             }
-            const status = Number(nativeRes?.status) || 0;
-            if (status < 100 || status > 599) throw fetchError;
+            nativeHttpOrigins.add(origin);
             const resHeaders = new Headers();
-            if (nativeRes?.headers && typeof nativeRes.headers === 'object') {
-                for (const [k, v] of Object.entries(nativeRes.headers)) {
-                    if (v != null) resHeaders.set(k, Array.isArray(v) ? v.join(', ') : String(v));
-                }
+            const headerEntries = Array.isArray(nativeRes?.headers)
+                ? nativeRes.headers
+                : (nativeRes?.headers && typeof nativeRes.headers === 'object' ? Object.entries(nativeRes.headers) : []);
+            for (const entry of headerEntries) {
+                if (!Array.isArray(entry) || entry.length < 2) continue;
+                const [k, v] = entry;
+                if (typeof k !== 'string' || !k || k.toLowerCase() === 'set-cookie' || v == null) continue;
+                try { resHeaders.set(k, Array.isArray(v) ? v.join(', ') : String(v)); } catch (_) { }
             }
             const canHaveBody = status !== 204 && status !== 205 && status !== 304;
             return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
+        };
+
+        if (nativeHttp && (nativeHttpOrigins.has(origin) || options.preferNativeHttp)) {
+            return sendNative();
+        }
+
+        try {
+            return await fetch(url.href, {
+                method,
+                headers,
+                ...(serializedBody === undefined ? {} : { body: serializedBody }),
+                signal
+            });
+        } catch (fetchError) {
+            if (!nativeHttp || signal?.aborted || fetchError?.name !== 'TypeError') throw fetchError;
+            // Never blindly replay a billable POST after a failed fetch; only GET may discover CORS failure.
+            if (method !== 'GET' && !nativeHttpOrigins.has(origin)) throw fetchError;
+            return sendNative(fetchError);
         }
     };
 
@@ -156,7 +198,10 @@
                 options.onErrorResponse?.(text);
                 let payload;
                 try { payload = JSON.parse(text); } catch (_) { }
-                throw new Error(extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text));
+                const error = new Error(extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text));
+                error.status = response.status;
+                error.apiError = payload?.error || null;
+                throw error;
             }
             return await read(response, touch);
         } catch (error) {
