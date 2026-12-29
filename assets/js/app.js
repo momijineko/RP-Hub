@@ -445,7 +445,7 @@ const app = createApp({
             if (wasCollapsed && !collapsed) {
                 nextTick(autoResizeInput);
                 clearTimeout(composerResizeTimer);
-                composerResizeTimer = setTimeout(autoResizeInput, 320);
+                composerResizeTimer = setTimeout(autoResizeInput, 400);
             }
         });
 
