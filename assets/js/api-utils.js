@@ -97,28 +97,25 @@
     };
 
     const utf8Encode = text => new TextEncoder().encode(text);
-    const isJsonContentType = contentType => /application\/json|\+json\b/i.test(String(contentType || ''));
+    const isExactJsonContentType = contentType => /^application\/json(?:\s*;|\s*$)/i.test(String(contentType || ''));
     const isBinaryContentType = contentType => /^(?:image\/|audio\/|video\/|font\/|application\/(?:octet-stream|zip|pdf))/i.test(String(contentType || '').trim());
 
-    // Capacitor returns base64 for binary responses, but still parses application/json
-    // payloads (and returns raw strings for non-JSON HTTP error bodies).
+    // Capacitor returns base64 for binary responses, but still parses exact application/json
+    // payloads (and returns raw strings on Android or base64 strings on iOS for HTTP error bodies).
     const decodeNativeArrayBuffer = (data, status, contentType) => {
         if (data instanceof ArrayBuffer) return new Uint8Array(data);
         if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        if (isJsonContentType(contentType)) {
-            if (typeof data !== 'string') {
-                const json = data === undefined ? 'null' : JSON.stringify(data);
-                return utf8Encode(json === undefined ? '' : json);
-            }
-            try {
-                JSON.parse(data);
-                return utf8Encode(data);
-            } catch (_) {
-                return utf8Encode(JSON.stringify(data));
-            }
+        if (isExactJsonContentType(contentType)) {
+            const json = data === undefined ? 'null' : JSON.stringify(data);
+            return utf8Encode(json === undefined ? '' : json);
         }
         if (data == null) return new Uint8Array(0);
         if (status >= 400 && !isBinaryContentType(contentType)) {
+            const isIOS = window.Capacitor?.getPlatform?.() === 'ios';
+            if (isIOS && typeof data === 'string') {
+                try { return decodeBase64ToBytes(data); }
+                catch (_) { return utf8Encode(data); }
+            }
             return utf8Encode(typeof data === 'string' ? data : toResponseText(data));
         }
         if (typeof data === 'string') {
@@ -611,6 +608,25 @@
         } catch (_) { return []; }
     };
 
+    const getProbeHeader = (headers, name) => {
+        if (!headers) return '';
+        const lower = name.toLowerCase();
+        if (Array.isArray(headers)) {
+            const entry = headers.find(item => Array.isArray(item) && String(item[0]).toLowerCase() === lower);
+            return entry ? String(entry[1] ?? '') : '';
+        }
+        if (typeof headers.get === 'function') {
+            const value = headers.get(name);
+            if (value != null) return String(value);
+        }
+        if (typeof headers === 'object') {
+            for (const key of Object.keys(headers)) {
+                if (key.toLowerCase() === lower) return String(headers[key] ?? '');
+            }
+        }
+        return '';
+    };
+
     const nativeFetch = async (input, init = {}) => {
         // Preserve Request instances, opaque reachability probes, cookie exclusion, and non-string bodies.
         if (typeof Request !== 'undefined' && input instanceof Request) return fetch(input, init);
@@ -664,19 +680,16 @@
                 }, init.signal);
                 if (init.signal?.aborted) throw createAbortError();
                 const probeHeaders = probeRes?.headers;
-                let hasAcao = false;
-                if (Array.isArray(probeHeaders)) {
-                    hasAcao = probeHeaders.some(entry => Array.isArray(entry)
-                        && String(entry[0]).toLowerCase() === 'access-control-allow-origin' && !!entry[1]);
-                } else if (probeHeaders && typeof probeHeaders === 'object') {
-                    hasAcao = Object.keys(probeHeaders).some(key =>
-                        key.toLowerCase() === 'access-control-allow-origin' && !!probeHeaders[key]);
-                }
-                if (!hasAcao && typeof probeHeaders?.get === 'function') {
-                    hasAcao = !!probeHeaders.get('access-control-allow-origin');
-                }
+                const acao = getProbeHeader(probeHeaders, 'access-control-allow-origin').trim();
+                const acaoOk = acao === '*' || acao.toLowerCase() === originOfPage.toLowerCase();
+                const allowHeaders = getProbeHeader(probeHeaders, 'access-control-allow-headers')
+                    .split(',').map(value => value.trim().toLowerCase()).filter(Boolean);
+                const nonSafelisted = reqHeaderNames
+                    .map(name => name.toLowerCase())
+                    .filter(name => !['accept', 'accept-language', 'content-language'].includes(name));
+                const allowHeadersOk = nonSafelisted.every(name => allowHeaders.includes('*') || allowHeaders.includes(name));
                 const probeStatus = probeRes?.status;
-                useNative = !probeRes || !Number.isInteger(probeStatus) || probeStatus < 200 || probeStatus >= 300 || !hasAcao;
+                useNative = !probeRes || !Number.isInteger(probeStatus) || probeStatus < 200 || probeStatus >= 300 || !acaoOk || !allowHeadersOk;
             } catch (probeError) {
                 if (init.signal?.aborted || probeError?.name === 'AbortError') throw probeError;
                 useNative = true;
