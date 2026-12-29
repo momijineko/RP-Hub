@@ -96,19 +96,36 @@
         return bytes;
     };
 
+    const utf8Encode = text => new TextEncoder().encode(text);
+    const isJsonContentType = contentType => /application\/json|\+json\b/i.test(String(contentType || ''));
+    const isBinaryContentType = contentType => /^(?:image\/|audio\/|video\/|font\/|application\/(?:octet-stream|zip|pdf))/i.test(String(contentType || '').trim());
+
     // Capacitor returns base64 for binary responses, but still parses application/json
     // payloads (and returns raw strings for non-JSON HTTP error bodies).
-    const toArrayBufferBytes = (data, headers) => {
-        if (data == null) return new Uint8Array(0);
+    const decodeNativeArrayBuffer = (data, status, contentType) => {
         if (data instanceof ArrayBuffer) return new Uint8Array(data);
         if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
-        if (typeof data === 'string') {
-            const contentType = headers?.get?.('content-type') || '';
-            if (/application\/json/i.test(contentType)) return new TextEncoder().encode(data);
-            try { return decodeBase64ToBytes(data); }
-            catch (_) { return new TextEncoder().encode(data); }
+        if (isJsonContentType(contentType)) {
+            if (typeof data !== 'string') {
+                const json = data === undefined ? 'null' : JSON.stringify(data);
+                return utf8Encode(json === undefined ? '' : json);
+            }
+            try {
+                JSON.parse(data);
+                return utf8Encode(data);
+            } catch (_) {
+                return utf8Encode(JSON.stringify(data));
+            }
         }
-        return new TextEncoder().encode(toResponseText(data));
+        if (data == null) return new Uint8Array(0);
+        if (status >= 400 && !isBinaryContentType(contentType)) {
+            return utf8Encode(typeof data === 'string' ? data : toResponseText(data));
+        }
+        if (typeof data === 'string') {
+            try { return decodeBase64ToBytes(data); }
+            catch (_) { return utf8Encode(data); }
+        }
+        return utf8Encode(toResponseText(data));
     };
 
     const nativeHttpOrigins = new Set();
@@ -161,10 +178,14 @@
                 : (options.body && options.body.stream
                     ? (({ stream_options, ...rest }) => ({ ...rest, stream: false }))(options.body)
                     : options.body);
+            const nativeHeaders = normalizeRequestHeaders(typeof headers === 'function' ? headers() : headers);
+            if (options.rawBody !== undefined && !('content-type' in nativeHeaders)) {
+                nativeHeaders['content-type'] = 'text/plain;charset=UTF-8';
+            }
             const nativeRes = await requestNativeHttp(nativeHttp, {
                 url: url.href,
                 method,
-                headers,
+                headers: nativeHeaders,
                 ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
                 responseType: options.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
                 ...(disableRedirects ? { disableRedirects: true } : {}),
@@ -208,7 +229,7 @@
             }
             const canHaveBody = status !== 204 && status !== 205 && status !== 304;
             if (options.responseType === 'arraybuffer') {
-                return new Response(canHaveBody ? toArrayBufferBytes(nativeRes?.data, resHeaders) : null, { status, headers: resHeaders });
+                return new Response(canHaveBody ? decodeNativeArrayBuffer(nativeRes?.data, status, resHeaders.get('content-type') || '') : null, { status, headers: resHeaders });
             }
             return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
         };
@@ -579,14 +600,28 @@
         return out;
     };
 
+    // Extract header names without touching iterables meant for browser fetch.
+    const getHeaderNames = raw => {
+        if (!raw) return [];
+        try {
+            if (typeof Headers !== 'undefined' && raw instanceof Headers) return [...raw.keys()];
+            if (Array.isArray(raw)) return raw.map(entry => Array.isArray(entry) ? String(entry[0]) : '').filter(Boolean);
+            if (typeof raw === 'object' && typeof raw[Symbol.iterator] !== 'function') return Object.keys(raw);
+            return [];
+        } catch (_) { return []; }
+    };
+
     const nativeFetch = async (input, init = {}) => {
         // Preserve Request instances, opaque reachability probes, cookie exclusion, and non-string bodies.
         if (typeof Request !== 'undefined' && input instanceof Request) return fetch(input, init);
-        if (init?.mode === 'no-cors') return fetch(input, init);
+        if (init?.mode === 'same-origin' || init?.mode === 'no-cors') return fetch(input, init);
         if (init?.credentials === 'omit') return fetch(input, init);
         if (init?.body !== undefined && init?.body !== null && typeof init.body !== 'string') {
             return fetch(input, init);
         }
+
+        const nativeHttp = getNativeHttp();
+        if (!nativeHttp) return fetch(input, init);
 
         const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
         let parsedUrl;
@@ -594,7 +629,6 @@
         catch (_) { return fetch(input, init); }
 
         const method = String(init.method || 'GET').toUpperCase();
-        const nativeHttp = getNativeHttp();
         const rawBody = typeof init.body === 'string' ? init.body : undefined;
         const transportOptions = {
             url: parsedUrl.href,
@@ -606,33 +640,57 @@
             browserFetch: () => fetch(input, init)
         };
 
-        // On an unknown origin, probe CORS with a non-billing OPTIONS request before a billable POST
+        // On an unknown origin, probe CORS with a non-billing native OPTIONS request before a billable POST
         // so non-CORS endpoints go straight to native HTTP without a failed/duplicated POST.
-        if (nativeHttp && method === 'POST' && !nativeHttpOrigins.has(parsedUrl.origin)) {
-            const headersObj = normalizeRequestHeaders(init.headers);
+        if (method === 'POST' && !nativeHttpOrigins.has(parsedUrl.origin)) {
+            const originOfPage = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+                ? window.location.origin
+                : 'https://localhost';
+            const reqHeaderNames = getHeaderNames(init.headers);
             let useNative = false;
             try {
-                const probeRes = await fetch(parsedUrl.href, {
+                const probeRes = await requestNativeHttp(nativeHttp, {
+                    url: parsedUrl.href,
                     method: 'OPTIONS',
                     headers: {
+                        Origin: originOfPage,
                         'Access-Control-Request-Method': 'POST',
-                        ...(Object.keys(headersObj).length ? { 'Access-Control-Request-Headers': Object.keys(headersObj).join(',') } : {})
+                        ...(reqHeaderNames.length ? { 'Access-Control-Request-Headers': reqHeaderNames.join(',') } : {})
                     },
-                    signal: init.signal
-                });
-                useNative = !probeRes.ok || !probeRes.headers.get('access-control-allow-origin');
+                    disableRedirects: true,
+                    responseType: 'text',
+                    connectTimeout: 10000,
+                    readTimeout: 10000
+                }, init.signal);
+                if (init.signal?.aborted) throw createAbortError();
+                const probeHeaders = probeRes?.headers;
+                let hasAcao = false;
+                if (Array.isArray(probeHeaders)) {
+                    hasAcao = probeHeaders.some(entry => Array.isArray(entry)
+                        && String(entry[0]).toLowerCase() === 'access-control-allow-origin' && !!entry[1]);
+                } else if (probeHeaders && typeof probeHeaders === 'object') {
+                    hasAcao = Object.keys(probeHeaders).some(key =>
+                        key.toLowerCase() === 'access-control-allow-origin' && !!probeHeaders[key]);
+                }
+                if (!hasAcao && typeof probeHeaders?.get === 'function') {
+                    hasAcao = !!probeHeaders.get('access-control-allow-origin');
+                }
+                const probeStatus = probeRes?.status;
+                useNative = !probeRes || !Number.isInteger(probeStatus) || probeStatus < 200 || probeStatus >= 300 || !hasAcao;
             } catch (probeError) {
                 if (init.signal?.aborted || probeError?.name === 'AbortError') throw probeError;
-                if (!(probeError instanceof TypeError) && probeError?.name !== 'TypeError') throw probeError;
                 useNative = true;
             }
             if (useNative) {
-                return fetchWithNativeFallback({ ...transportOptions, preferNativeHttp: true }, headersObj, init.signal);
+                return fetchWithNativeFallback(
+                    { ...transportOptions, preferNativeHttp: true },
+                    () => normalizeRequestHeaders(init.headers),
+                    init.signal
+                );
             }
         }
 
-        const headers = normalizeRequestHeaders(init.headers);
-        return fetchWithNativeFallback(transportOptions, headers, init.signal);
+        return fetchWithNativeFallback(transportOptions, () => normalizeRequestHeaders(init.headers), init.signal);
     };
 
     window.RPHubApiUtils = Object.freeze({ buildApiEndpoint, buildUserInputToolMessages });
