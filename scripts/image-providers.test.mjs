@@ -71,7 +71,7 @@ test('registry constants, UMD window mount and presets are complete and frozen',
     ]);
 
     assert.equal(PRESETS['sta1n-ai'].driver, 'openai-images');
-    assert.equal(PRESETS['sta1n-ai'].baseUrl, 'https://sta1n.ai/v1');
+    assert.equal(PRESETS['sta1n-ai'].baseUrl, 'https://cdn.sta1n.cn/v1');
     assert.equal(PRESETS['sta1n-ai'].authType, 'bearer');
     assert.equal(PRESETS['sta1n-ai'].supportsModelsFetch, true);
     assert.equal(PRESETS['sta1n-ai'].supportsBalance, false);
@@ -563,4 +563,40 @@ test('sta1n-nai preserves DEFAULT_NEGATIVE_PROMPT when negativePrompt is empty o
         { key: 'tok', baseUrl: 'https://nai.sta1n.cn', config: { negativePrompt: '' }, fetchImpl }
     );
     for (const body of bodies) assert.equal(body.negative, sta1n.DEFAULT_NEGATIVE_PROMPT);
+});
+
+test('sta1n-ai legacy baseUrl migrates on startup and restore while preserving custom provider URLs', () => {
+    const localBackup = require('../assets/js/local-backup.js');
+    const openaiDriver = require('../assets/js/image-drivers/openai-images.js');
+    const savedSettings = {
+        imageProviderVersion: providers.IMAGE_PROVIDER_VERSION,
+        imageProviderId: 'sta1n-ai',
+        imageProviders: {
+            'sta1n-ai': {
+                id: 'sta1n-ai',
+                driver: 'openai-images',
+                baseUrl: 'https://sta1n.ai/v1/',
+                model: 'gpt-image-1',
+                params: { endpointOverride: 'https://sta1n.ai/v1/custom/images?mode=fast' }
+            },
+            'custom-relay': { id: 'custom-relay', driver: 'openai-images', baseUrl: 'https://sta1n.ai/v1/', model: 'gpt-image-1' }
+        }
+    };
+
+    const { settingsPatch } = providers.migrateLegacyImageSettings(savedSettings);
+    const migratedSlot = settingsPatch.imageProviders['sta1n-ai'];
+    assert.equal(migratedSlot.baseUrl, 'https://cdn.sta1n.cn/v1');
+    assert.equal(migratedSlot.params.endpointOverride, 'https://cdn.sta1n.cn/v1/custom/images?mode=fast');
+    assert.equal(
+        openaiDriver.normalizeEndpoint(migratedSlot).generationsUrl,
+        'https://cdn.sta1n.cn/v1/custom/images?mode=fast'
+    );
+    assert.equal(settingsPatch.imageProviders['custom-relay'].baseUrl, 'https://sta1n.ai/v1');
+
+    // Original source params should not be mutated in place.
+    assert.equal(savedSettings.imageProviders['sta1n-ai'].params.endpointOverride, 'https://sta1n.ai/v1/custom/images?mode=fast');
+
+    const restored = localBackup.sanitizePreferencesForBackup(savedSettings);
+    assert.equal(restored.imageProviders['sta1n-ai'].baseUrl, 'https://cdn.sta1n.cn/v1');
+    assert.equal(restored.imageProviders['custom-relay'].baseUrl, 'https://sta1n.ai/v1');
 });

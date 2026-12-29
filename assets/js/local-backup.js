@@ -29,7 +29,7 @@
     ]);
     const BUILT_IN_IMAGE_PROVIDERS = {
         'sta1n-nai': { driver: 'sta1n-nai', baseUrl: 'https://nai.sta1n.cn' },
-        'sta1n-ai': { driver: 'openai-images', baseUrl: 'https://sta1n.ai/v1' },
+        'sta1n-ai': { driver: 'openai-images', baseUrl: 'https://cdn.sta1n.cn/v1' },
         aihubmix: { driver: 'aihubmix', baseUrl: 'https://aihubmix.com/ai/v1' },
         novelai: { driver: 'novelai', baseUrl: 'https://image.novelai.net' },
         'sd-webui': { driver: 'sd-webui', baseUrl: '' },

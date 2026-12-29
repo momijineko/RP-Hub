@@ -5,7 +5,7 @@
 (function (root) {
     'use strict';
 
-    const DEFAULT_BASE_URL = 'https://sta1n.ai/v1';
+    const DEFAULT_BASE_URL = 'https://cdn.sta1n.cn/v1';
     const AUTH_TYPES = ['bearer', 'api-key', 'none'];
     const SIZE_PRESETS = {
         '竖图': '832x1216',

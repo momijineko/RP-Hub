@@ -38,7 +38,7 @@
             id: 'sta1n-ai',
             name: 'STA1N.AI',
             driver: 'openai-images',
-            baseUrl: 'https://sta1n.ai/v1',
+            baseUrl: 'https://cdn.sta1n.cn/v1',
             authType: 'bearer',
             supportsBalance: false,
             supportsStyles: false,
@@ -260,6 +260,26 @@
 
     const hasOwn = (obj, key) => Object.prototype.hasOwnProperty.call(obj, key);
 
+    const LEGACY_STA1N_AI_BASE_URLS = new Set(['https://sta1n.ai/v1']);
+    const LEGACY_STA1N_AI_ORIGINS = new Set(['https://sta1n.ai']);
+
+    const migrateLegacySta1nEndpointOverride = (params, targetBaseUrl) => {
+        if (!isPlainObject(params) || typeof params.endpointOverride !== 'string') return params;
+        const raw = params.endpointOverride.trim();
+        if (!raw) return params;
+        try {
+            const parsed = new URL(raw);
+            if (!LEGACY_STA1N_AI_ORIGINS.has(parsed.origin.toLowerCase())) return params;
+            const targetOrigin = new URL(targetBaseUrl).origin;
+            return {
+                ...params,
+                endpointOverride: `${targetOrigin}${parsed.pathname}${parsed.search}${parsed.hash}`
+            };
+        } catch (_) {
+            return params;
+        }
+    };
+
     // Merge missing preset defaults into an existing per-provider config without dropping unknown fields.
     const mergeProviderConfig = (id, existing) => {
         const source = isPlainObject(existing) ? existing : {};
@@ -273,6 +293,10 @@
             if (merged[key] === undefined) merged[key] = defaults[key];
         }
         merged.baseUrl = normalizeBaseUrl(merged.baseUrl);
+        if (id === 'sta1n-ai' && LEGACY_STA1N_AI_BASE_URLS.has(merged.baseUrl.toLowerCase())) {
+            merged.baseUrl = defaults.baseUrl;
+            merged.params = migrateLegacySta1nEndpointOverride(merged.params, defaults.baseUrl);
+        }
         merged.size = normalizeSize(merged.size || merged.defaultSize);
         merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
         if (merged.model === undefined || merged.model === null) merged.model = defaults.model ?? '';
