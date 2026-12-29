@@ -598,7 +598,10 @@ const app = createApp({
             applyMobileKeyboardInset(keyboardInsetForLayout, { force });
             applyMobileBackgroundHeight(backgroundHeight, { force });
             isMobileKeyboardOpen.value = !!(inputFocused || keyboardOpen);
-
+            if (!isMobileKeyboardOpen.value && pendingOutsideCollapse) {
+                pendingOutsideCollapse = false;
+                collapseMobileComposer({ fromOutsideTap: true });
+            }
         };
 
         const scheduleMobileVisualViewportSync = (options = {}) => {
@@ -621,11 +624,6 @@ const app = createApp({
         const handleChatInputBlur = () => {
             clearTimeout(mobileKeyboardBlurTimer);
             mobileKeyboardBlurTimer = setTimeout(() => {
-                isMobileKeyboardOpen.value = false;
-                if (pendingOutsideCollapse) {
-                    pendingOutsideCollapse = false;
-                    collapseMobileComposer({ fromOutsideTap: true });
-                }
                 scheduleMobileVisualViewportSync({ force: true });
             }, 180);
         };
@@ -4185,7 +4183,7 @@ const app = createApp({
                 const distanceFromBottom = container.scrollHeight - container.clientHeight - scrollTop;
                 const delta = scrollTop - lastChatScrollTop;
                 const isProgrammaticScroll = expectedProgrammaticScrollTop !== null
-                    && Math.abs(scrollTop - expectedProgrammaticScrollTop) <= 1;
+                    && scrollTop === expectedProgrammaticScrollTop;
                 expectedProgrammaticScrollTop = null;
                 lastChatScrollTop = scrollTop;
 
