@@ -890,11 +890,41 @@
                                 </template>
                             </div>
                         </section>
-                        <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
-                            @blur="handleChatInputBlur" enterkeyhint="enter"
-                            :placeholder="'输入消息...'"
-                            class="island-input chat-input-scrollbar"
-                            rows="1" ref="inputBox"></textarea>
+                        <div class="island-input-row">
+                            <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
+                                @blur="handleChatInputBlur" enterkeyhint="enter"
+                                :placeholder="'输入消息...'"
+                                class="island-input chat-input-scrollbar"
+                                rows="1" ref="inputBox"></textarea>
+                            <div class="island-collapsed-actions" :inert="!isMobileComposerCollapsed">
+                                <button type="button" class="island-reply island-reply--compact"
+                                    @pointerdown.stop @click="requestLatestSuggestions"
+                                    :disabled="isConversationBusy || !latestReply || latestReply.isEditing_Message || replyAssist.isLoading(latestReply)"
+                                    :aria-busy="replyAssist.isLoading(latestReply)"
+                                    :aria-label="replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复'"
+                                    :title="replyAssist.hasOptions(latestReply) ? '帮我回复 · 重新生成建议' : '帮我回复'">
+                                    <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                        stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                        :class="{ 'animate-spin': replyAssist.isLoading(latestReply) }">
+                                        <path v-if="replyAssist.isLoading(latestReply)" d="M12 3a9 9 0 1 1-9 9"/>
+                                        <path v-else-if="replyAssist.hasOptions(latestReply)" d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6"/>
+                                        <path v-else fill="currentColor" stroke="none" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/>
+                                    </svg>
+                                </button>
+                                <button v-if="!isConversationBusy" type="button" class="island-send"
+                                    @pointerdown.stop @click="sendMessage"
+                                    :disabled="switchingConversation || (!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
+                                    title="发送" aria-label="发送">
+                                    <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19V5m-6 6 6-6 6 6"></path>
+                                    </svg>
+                                </button>
+                                <button v-else type="button" class="island-send island-send--stop"
+                                    @pointerdown.stop @click="stopGeneration" title="中止生成" aria-label="中止生成">
+                                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"></rect></svg>
+                                </button>
+                            </div>
+                        </div>
                         <div class="island-collapse-row island-toolbar-row" :inert="isMobileComposerCollapsed">
                             <div class="island-collapse-inner">
                                 <div class="island-toolbar">

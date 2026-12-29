@@ -509,8 +509,9 @@ const app = createApp({
                 && (isMobileKeyboardOpen.value || document.activeElement === inputBox.value);
         };
 
+        let fillingFromReplySuggestion = false;
         watch(userInput, (value) => {
-            if (value && isMobileComposerCollapsed.value) {
+            if (value && isMobileComposerCollapsed.value && !fillingFromReplySuggestion) {
                 expandMobileComposer();
             }
             nextTick(autoResizeInput);
@@ -5166,9 +5167,15 @@ const app = createApp({
             const draft = suggestedDraft?.value === userInput.value ? suggestedDraft.prefix : userInput.value;
             const prefix = draft && !draft.endsWith('\n') ? `${draft}\n` : draft;
             suggestedDraft = { prefix, value: prefix + text };
-            userInput.value = suggestedDraft.value;
-            await nextTick();
-            inputBox.value?.focus();
+            fillingFromReplySuggestion = true;
+            try {
+                userInput.value = suggestedDraft.value;
+                await nextTick();
+                if (isMobileComposerCollapsed.value && isMobileComposerViewport()) return;
+                inputBox.value?.focus();
+            } finally {
+                fillingFromReplySuggestion = false;
+            }
         };
 
         const scrollChatToBottom = async () => {
