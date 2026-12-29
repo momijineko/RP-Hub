@@ -274,7 +274,7 @@
                 </aside>
 
                 <!-- Chat Messages -->
-                <div ref="chatContainer" @click="showChatModelSelector = false"
+                <div ref="chatContainer" @click="handleChatContainerClick"
                     @scroll="handleChatScroll"
                     class="chat-messages-scroll flex-1 overflow-y-auto overflow-x-hidden px-2 pb-52 md:pb-60 relative z-0 space-y-12 md:space-y-14"
                     :class="[!settings.useCharacterBackground || !currentCharacter?.avatar ? 'chat-ambient' : '',
@@ -729,7 +729,10 @@
                 <!-- Input Area (Floating Island) -->
                 <div
                     class="input-area-mobile absolute bottom-0 left-0 right-0 w-full p-2 md:p-3 z-30 pointer-events-none flex justify-center flex-shrink-0">
-                    <div class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col">
+                    <div ref="inputIsland"
+                        class="input-island relative w-full max-w-lg md:max-w-[32rem] pointer-events-auto flex flex-col"
+                        :class="{ 'is-composer-collapsed': isMobileComposerCollapsed }"
+                        @pointerdown="expandMobileComposer()">
                         <transition enter-active-class="transition duration-300 ease-spring"
                             enter-from-class="opacity-0 translate-y-2 scale-95"
                             enter-to-class="opacity-100 translate-y-0 scale-100"
@@ -769,16 +772,20 @@
                             </div>
                         </div>
                         <div v-if="settings.showLatestUsageBar && latestMainTokenUsage"
-                            class="island-usage grid text-xs text-gray-500 md:text-[13px]"
-                            style="grid-template-columns: repeat(3, minmax(0, 1fr));">
-                            <span v-for="part in [
-                                    { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
-                                    { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
-                                    { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
-                                class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.label + ' Token'">
-                                <i :class="'usage-swatch usage-tone--' + part.tone"></i>
-                                <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
-                            </span>
+                            class="island-collapse-row island-usage-row" :inert="isMobileComposerCollapsed">
+                            <div class="island-collapse-inner">
+                                <div class="island-usage grid text-xs text-gray-500 md:text-[13px]"
+                                    style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+                                    <span v-for="part in [
+                                            { tone: 'input', label: '输入', value: getUncachedInputTokens(latestMainTokenUsage) },
+                                            { tone: 'cache', label: '缓存', value: latestMainTokenUsage.cacheReadTokens },
+                                            { tone: 'output', label: '输出', value: latestMainTokenUsage.outputTokens }]" :key="part.tone"
+                                        class="flex min-w-0 items-center justify-center gap-1 whitespace-nowrap px-1" :title="part.label + ' Token'">
+                                        <i :class="'usage-swatch usage-tone--' + part.tone"></i>
+                                        <rolling-text class="font-mono font-semibold tabular-nums text-gray-700" :value="formatLatestTokenCount(part.value)"></rolling-text>
+                                    </span>
+                                </div>
+                            </div>
                         </div>
                         <!-- Quick panel anchors to the whole composer so it never covers the text -->
                         <transition enter-active-class="transition duration-300 ease-spring"
@@ -883,81 +890,18 @@
                                 </template>
                             </div>
                         </section>
-                        <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
-                            @blur="handleChatInputBlur" enterkeyhint="enter"
-                            :placeholder="'输入消息...'"
-                            class="island-input chat-input-scrollbar"
-                            rows="1" ref="inputBox"></textarea>
-                        <div class="island-toolbar">
-                            <div class="island-tools flex items-center gap-0.5">
-                                <!-- Send Image Button -->
-                                <button type="button" @click="requestChatImageSelection($refs.chatImageInput)"
-                                    :disabled="isConversationBusy" class="island-button"
-                                    :title="`发送图片（${pendingChatImages.length + pendingChatImageReadCount}/3）`">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94a3 3 0 114.243 4.243L8.552 18.32a1.5 1.5 0 01-2.121-2.121l7.693-7.693">
-                                        </path>
-                                    </svg>
-                                </button>
-                                <input ref="chatImageInput" type="file" accept="image/*" multiple class="hidden"
-                                    @change="handleChatImageSelection">
-                                <!-- Auto Image Button -->
-                                <button @click="toggleAutoImageGen" class="island-button"
-                                    :class="{ 'is-active': isAutoImageGenEnabled }" :aria-pressed="isAutoImageGenEnabled"
-                                    title="自动生图开关">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z">
-                                        </path>
-                                    </svg>
-                                </button>
-                                <!-- Context Viewer Button -->
-                                <button @click="showContextViewerModal = true" class="island-button"
-                                    title="上下文查看器">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z">
-                                        </path>
-                                    </svg>
-                                </button>
-                                <button @click="openStorySessionManager()" class="island-button"
-                                    :title="'会话管理：' + (currentStorySession?.name || '主会话')">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"></path>
-                                    </svg>
-                                </button>
-                                <button @click="openStoryBranchModal" class="island-button"
-                                    :title="'剧情分支：' + (currentStoryBranch?.name || '主线')">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                                        <use href="#icon-story-branch"></use>
-                                    </svg>
-                                </button>
-                                <button v-if="settings.showAnkoButton" @click="showChatModelSelector = false; anko.draft.open = !anko.draft.open"
-                                    class="island-button" :class="{'is-active': anko.draft.open || anko.draft.roll}"
-                                    :disabled="isConversationBusy || !currentCharacter" title="安科 · 掷骰决定剧情"
-                                    aria-label="安科" :aria-expanded="anko.draft.open">
-                                    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                                        <rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
-                                        <circle v-for="n in [8,12,16]" :key="n" :cx="n" :cy="n" r="1.6"/>
-                                    </svg>
-                                </button>
-                            </div>
-                            <div class="island-actions flex items-center gap-1.5">
-                                <button @click.stop="anko.draft.open = false; showChatModelSelector = !showChatModelSelector"
-                                    class="island-button" :class="{ 'is-active': showChatModelSelector }"
-                                    title="快捷面板" aria-label="快捷面板" aria-controls="chat-quick-panel" :aria-expanded="showChatModelSelector">
-                                    <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
-                                        aria-hidden="true">
-                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                            d="M4 6h5m4 0h7M9 4v4M4 12h10m4 0h2m-6-2v4M4 18h3m4 0h9m-13-2v4">
-                                        </path>
-                                    </svg>
-                                </button>
-                                <button type="button" class="island-reply" @click="requestLatestSuggestions"
+                        <div class="island-input-row">
+                            <textarea v-model="userInput" @input="autoResizeInput" @focus="handleChatInputFocus"
+                                @blur="handleChatInputBlur" enterkeyhint="enter"
+                                :placeholder="'输入消息...'"
+                                class="island-input chat-input-scrollbar"
+                                rows="1" ref="inputBox"></textarea>
+                            <div class="island-collapsed-actions" :inert="!isMobileComposerCollapsed">
+                                <button type="button" class="island-reply island-reply--compact"
+                                    @pointerdown.stop @click="requestLatestSuggestions"
                                     :disabled="isConversationBusy || !latestReply || latestReply.isEditing_Message || replyAssist.isLoading(latestReply)"
                                     :aria-busy="replyAssist.isLoading(latestReply)"
+                                    :aria-label="replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复'"
                                     :title="replyAssist.hasOptions(latestReply) ? '帮我回复 · 重新生成建议' : '帮我回复'">
                                     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
                                         stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
@@ -966,18 +910,115 @@
                                         <path v-else-if="replyAssist.hasOptions(latestReply)" d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6"/>
                                         <path v-else fill="currentColor" stroke="none" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/>
                                     </svg>
-                                    <span>{{ replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复' }}</span>
                                 </button>
-                                <button v-if="!isConversationBusy" @click="sendMessage"
+                                <button v-if="!isConversationBusy" type="button" class="island-send"
+                                    @pointerdown.stop @click="sendMessage"
                                     :disabled="switchingConversation || (!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
-                                    class="island-send" title="发送">
+                                    title="发送" aria-label="发送">
                                     <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
                                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19V5m-6 6 6-6 6 6"></path>
                                     </svg>
                                 </button>
-                                <button v-else @click="stopGeneration" class="island-send island-send--stop" title="中止生成">
+                                <button v-else type="button" class="island-send island-send--stop"
+                                    @pointerdown.stop @click="stopGeneration" title="中止生成" aria-label="中止生成">
                                     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"></rect></svg>
                                 </button>
+                            </div>
+                        </div>
+                        <div class="island-collapse-row island-toolbar-row" :inert="isMobileComposerCollapsed">
+                            <div class="island-collapse-inner">
+                                <div class="island-toolbar">
+                                    <div class="island-tools flex items-center gap-0.5">
+                                        <!-- Send Image Button -->
+                                        <button type="button" @click="requestChatImageSelection($refs.chatImageInput)"
+                                            :disabled="isConversationBusy" class="island-button"
+                                            :title="`发送图片（${pendingChatImages.length + pendingChatImageReadCount}/3）`">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M18.375 12.739l-7.693 7.693a4.5 4.5 0 01-6.364-6.364l10.94-10.94a3 3 0 114.243 4.243L8.552 18.32a1.5 1.5 0 01-2.121-2.121l7.693-7.693">
+                                                </path>
+                                            </svg>
+                                        </button>
+                                        <input ref="chatImageInput" type="file" accept="image/*" multiple class="hidden"
+                                            @change="handleChatImageSelection">
+                                        <!-- Auto Image Button -->
+                                        <button @click="toggleAutoImageGen" class="island-button"
+                                            :class="{ 'is-active': isAutoImageGenEnabled }" :aria-pressed="isAutoImageGenEnabled"
+                                            title="自动生图开关">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M4 16l4.586-4.586a2 2 0 012.828 0L16 16m-2-2l1.586-1.586a2 2 0 012.828 0L20 14m-6-6h.01M6 20h12a2 2 0 002-2V6a2 2 0 00-2-2H6a2 2 0 00-2 2v12a2 2 0 002 2z">
+                                                </path>
+                                            </svg>
+                                        </button>
+                                        <!-- Context Viewer Button -->
+                                        <button @click="showContextViewerModal = true" class="island-button"
+                                            title="上下文查看器">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z">
+                                                </path>
+                                            </svg>
+                                        </button>
+                                        <button @click="openStorySessionManager()" class="island-button"
+                                            :title="'会话管理：' + (currentStorySession?.name || '主会话')">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M8 10h8m-8 4h5m-9 6 1.5-4.5A8 8 0 1 1 20 15.5L21 20l-4.5-1A8 8 0 0 1 4 20z"></path>
+                                            </svg>
+                                        </button>
+                                        <button @click="openStoryBranchModal" class="island-button"
+                                            :title="'剧情分支：' + (currentStoryBranch?.name || '主线')">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <use href="#icon-story-branch"></use>
+                                            </svg>
+                                        </button>
+                                        <button v-if="settings.showAnkoButton" @click="showChatModelSelector = false; anko.draft.open = !anko.draft.open"
+                                            class="island-button" :class="{'is-active': anko.draft.open || anko.draft.roll}"
+                                            :disabled="isConversationBusy || !currentCharacter" title="安科 · 掷骰决定剧情"
+                                            aria-label="安科" :aria-expanded="anko.draft.open">
+                                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                                <rect x="3" y="3" width="18" height="18" rx="4" fill="none" stroke="currentColor" stroke-width="2"/>
+                                                <circle v-for="n in [8,12,16]" :key="n" :cx="n" :cy="n" r="1.6"/>
+                                            </svg>
+                                        </button>
+                                    </div>
+                                    <div class="island-actions flex items-center gap-1.5">
+                                        <button @click.stop="anko.draft.open = false; showChatModelSelector = !showChatModelSelector"
+                                            class="island-button" :class="{ 'is-active': showChatModelSelector }"
+                                            title="快捷面板" aria-label="快捷面板" aria-controls="chat-quick-panel" :aria-expanded="showChatModelSelector">
+                                            <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"
+                                                aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M4 6h5m4 0h7M9 4v4M4 12h10m4 0h2m-6-2v4M4 18h3m4 0h9m-13-2v4">
+                                                </path>
+                                            </svg>
+                                        </button>
+                                        <button type="button" class="island-reply" @click="requestLatestSuggestions"
+                                            :disabled="isConversationBusy || !latestReply || latestReply.isEditing_Message || replyAssist.isLoading(latestReply)"
+                                            :aria-busy="replyAssist.isLoading(latestReply)"
+                                            :title="replyAssist.hasOptions(latestReply) ? '帮我回复 · 重新生成建议' : '帮我回复'">
+                                            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+                                                stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+                                                :class="{ 'animate-spin': replyAssist.isLoading(latestReply) }">
+                                                <path v-if="replyAssist.isLoading(latestReply)" d="M12 3a9 9 0 1 1-9 9"/>
+                                                <path v-else-if="replyAssist.hasOptions(latestReply)" d="M21 4v6h-6M21 10a9 9 0 1 0-.5 6"/>
+                                                <path v-else fill="currentColor" stroke="none" d="M12 1Q13 11 23 12Q13 13 12 23Q11 13 1 12Q11 11 12 1Z"/>
+                                            </svg>
+                                            <span>{{ replyAssist.isLoading(latestReply) ? '生成中…' : replyAssist.hasOptions(latestReply) ? '换一组' : '帮我回复' }}</span>
+                                        </button>
+                                        <button v-if="!isConversationBusy" @click="sendMessage"
+                                            :disabled="switchingConversation || (!userInput.trim() && pendingChatImages.length === 0 && !pendingCardInteraction) || pendingChatImageReadCount > 0"
+                                            class="island-send" title="发送">
+                                            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2.2" d="M12 19V5m-6 6 6-6 6 6"></path>
+                                            </svg>
+                                        </button>
+                                        <button v-else @click="stopGeneration" class="island-send island-send--stop" title="中止生成">
+                                            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2.5"></rect></svg>
+                                        </button>
+                                    </div>
+                                </div>
                             </div>
                         </div>
                     </div>

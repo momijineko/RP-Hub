@@ -362,10 +362,18 @@ const app = createApp({
         const chatContainer = ref(null);
         const isChatFullscreen = ref(false);
         const isMobileKeyboardOpen = ref(false);
+        const inputIsland = ref(null);
+        const isMobileComposerCollapsed = ref(false);
+        let suppressMobileAutoExpandAtBottom = false;
+        let hasLeftBottomAfterOutsideCollapse = false;
+        let lastChatScrollTop = 0;
+        let expectedProgrammaticScrollTop = null;
+        let pendingOutsideCollapse = false;
         const inputBox = ref(null);
         const messageElements = ref([]);
         let mobileViewportRaf = null;
         let mobileKeyboardBlurTimer = null;
+        let composerResizeTimer = null;
         let lastAppliedMobileViewportHeight = 0;
         let lastAppliedMobileKeyboardInset = 0;
         let lastAppliedMobileBackgroundHeight = 0;
@@ -425,7 +433,7 @@ const app = createApp({
         const autoResizeInput = () => {
             if (inputBox.value) {
                 inputBox.value.style.height = 'auto';
-                if (userInput.value === '') {
+                if (userInput.value === '' || isMobileComposerCollapsed.value) {
                     inputBox.value.style.height = '';
                 } else {
                     inputBox.value.style.height = inputBox.value.scrollHeight + 'px';
@@ -433,13 +441,98 @@ const app = createApp({
             }
         };
 
-        watch(userInput, () => {
+        watch(isMobileComposerCollapsed, (collapsed, wasCollapsed) => {
+            if (wasCollapsed && !collapsed) {
+                nextTick(autoResizeInput);
+                clearTimeout(composerResizeTimer);
+                composerResizeTimer = setTimeout(autoResizeInput, 400);
+            }
+        });
+
+        const canAutoCollapseMobileComposer = () => {
+            if (!isMobileComposerViewport()) return false;
+            if (isMobileKeyboardOpen.value) return false;
+            if (document.activeElement && inputIsland.value?.contains(document.activeElement)) return false;
+            if (userInput.value.trim()) return false;
+            if (pendingChatImages.value.length > 0 || pendingChatImageReadCount.value > 0) return false;
+            if (pendingCardInteraction.value) return false;
+            if (showChatModelSelector.value) return false;
+            if (anko?.draft?.open) return false;
+            return true;
+        };
+
+        const markProgrammaticChatScroll = (container) => {
+            if (!container) return;
+            expectedProgrammaticScrollTop = container.scrollTop;
+            lastChatScrollTop = container.scrollTop;
+        };
+
+        const resetMobileComposerCollapseState = () => {
+            isMobileComposerCollapsed.value = false;
+            suppressMobileAutoExpandAtBottom = false;
+            hasLeftBottomAfterOutsideCollapse = false;
+            pendingOutsideCollapse = false;
+            expectedProgrammaticScrollTop = null;
+            lastChatScrollTop = chatContainer.value ? chatContainer.value.scrollTop : 0;
+        };
+
+        const expandMobileComposer = () => {
+            suppressMobileAutoExpandAtBottom = false;
+            hasLeftBottomAfterOutsideCollapse = false;
+            pendingOutsideCollapse = false;
+            isMobileComposerCollapsed.value = false;
+        };
+
+        const collapseMobileComposer = ({ fromOutsideTap = false } = {}) => {
+            if (!canAutoCollapseMobileComposer()) return;
+            if (fromOutsideTap) {
+                const container = chatContainer.value;
+                const distanceFromBottom = container
+                    ? container.scrollHeight - container.clientHeight - container.scrollTop
+                    : 0;
+                if (distanceFromBottom <= 40) {
+                    suppressMobileAutoExpandAtBottom = true;
+                    hasLeftBottomAfterOutsideCollapse = false;
+                }
+            }
+            isMobileComposerCollapsed.value = true;
+        };
+
+        const handleChatContainerClick = () => {
+            if (showChatModelSelector.value) {
+                showChatModelSelector.value = false;
+                return;
+            }
+            collapseMobileComposer({ fromOutsideTap: true });
+            if (isMobileComposerCollapsed.value) {
+                pendingOutsideCollapse = false;
+                return;
+            }
+            const hasComposerContent = !!userInput.value.trim()
+                || pendingChatImages.value.length > 0
+                || pendingChatImageReadCount.value > 0
+                || !!pendingCardInteraction.value
+                || !!anko?.draft?.open;
+            pendingOutsideCollapse = isMobileComposerViewport()
+                && !hasComposerContent
+                && (isMobileKeyboardOpen.value || document.activeElement === inputBox.value);
+        };
+
+        let fillingFromReplySuggestion = false;
+        watch(userInput, (value) => {
+            if (value && isMobileComposerCollapsed.value && !fillingFromReplySuggestion) {
+                expandMobileComposer();
+            }
             nextTick(autoResizeInput);
         });
 
         const isMobileViewport = () => (
             (window.matchMedia && window.matchMedia('(max-width: 768px)').matches)
             || window.innerWidth <= 768
+        );
+        const isMobileComposerViewport = () => (
+            (window.matchMedia && window.matchMedia('(max-width: 767px)').matches)
+            || window.innerWidth <= 767
         );
 
         const toggleNavigation = () => {
@@ -483,6 +576,7 @@ const app = createApp({
             if (!isMobileViewport()) {
                 closeNavigation();
                 isMobileKeyboardOpen.value = false;
+                resetMobileComposerCollapseState();
                 lastAppliedMobileViewportHeight = 0;
                 lastAppliedMobileKeyboardInset = 0;
                 lastAppliedMobileBackgroundHeight = 0;
@@ -514,7 +608,11 @@ const app = createApp({
             applyMobileKeyboardInset(keyboardInsetForLayout, { force });
             applyMobileBackgroundHeight(backgroundHeight, { force });
             isMobileKeyboardOpen.value = !!(inputFocused || keyboardOpen);
-
+            const isComposerFocused = !!(document.activeElement && inputIsland.value?.contains(document.activeElement));
+            if (!isMobileKeyboardOpen.value && !isComposerFocused && pendingOutsideCollapse) {
+                pendingOutsideCollapse = false;
+                collapseMobileComposer({ fromOutsideTap: true });
+            }
         };
 
         const scheduleMobileVisualViewportSync = (options = {}) => {
@@ -528,6 +626,7 @@ const app = createApp({
         const handleChatInputFocus = () => {
             if (!isMobileViewport()) return;
             clearTimeout(mobileKeyboardBlurTimer);
+            pendingOutsideCollapse = false;
             isMobileKeyboardOpen.value = true;
             scheduleMobileVisualViewportSync({ force: true });
         };
@@ -535,13 +634,13 @@ const app = createApp({
         const handleChatInputBlur = () => {
             clearTimeout(mobileKeyboardBlurTimer);
             mobileKeyboardBlurTimer = setTimeout(() => {
-                isMobileKeyboardOpen.value = false;
                 scheduleMobileVisualViewportSync({ force: true });
             }, 180);
         };
 
         const handleMobileViewportResize = () => {
             isDesktopCharacterLayout.value = window.innerWidth >= 768;
+            if (!isMobileComposerViewport()) resetMobileComposerCollapseState();
             scheduleMobileVisualViewportSync();
         };
         const handleMobileOrientationChange = () => {
@@ -4036,6 +4135,7 @@ const app = createApp({
             const restoreByHeight = () => {
                 if (!scrollSnapshot) return;
                 container.scrollTop = scrollSnapshot.scrollTop + (container.scrollHeight - scrollSnapshot.scrollHeight);
+                markProgrammaticChatScroll(container);
             };
 
             if (!anchor) {
@@ -4052,6 +4152,7 @@ const app = createApp({
             const containerTop = container.getBoundingClientRect().top;
             const newTopOffset = anchorElement.getBoundingClientRect().top - containerTop;
             container.scrollTop += newTopOffset - anchor.topOffset;
+            markProgrammaticChatScroll(container);
         };
 
         const loadEarlierChatMessages = async (batchSize = CHAT_RENDER_BATCH_SIZE) => {
@@ -4085,7 +4186,36 @@ const app = createApp({
 
         const handleChatScroll = () => {
             const container = chatContainer.value;
-            if (!container || hiddenChatMessageCount.value <= 0) return;
+            if (!container) return;
+
+            if (isMobileComposerViewport() && currentView.value === 'chat') {
+                const scrollTop = container.scrollTop;
+                const distanceFromBottom = container.scrollHeight - container.clientHeight - scrollTop;
+                const delta = scrollTop - lastChatScrollTop;
+                const isProgrammaticScroll = expectedProgrammaticScrollTop !== null
+                    && scrollTop === expectedProgrammaticScrollTop;
+                expectedProgrammaticScrollTop = null;
+                lastChatScrollTop = scrollTop;
+
+                if (!isProgrammaticScroll) {
+                    if (distanceFromBottom <= 40) {
+                        if (!suppressMobileAutoExpandAtBottom) {
+                            isMobileComposerCollapsed.value = false;
+                        } else if (hasLeftBottomAfterOutsideCollapse) {
+                            suppressMobileAutoExpandAtBottom = false;
+                            hasLeftBottomAfterOutsideCollapse = false;
+                            isMobileComposerCollapsed.value = false;
+                        }
+                    } else {
+                        if (distanceFromBottom > 40) hasLeftBottomAfterOutsideCollapse = true;
+                        if (delta < 0 && distanceFromBottom > 80) {
+                            collapseMobileComposer();
+                        }
+                    }
+                }
+            }
+
+            if (hiddenChatMessageCount.value <= 0) return;
             if (container.scrollTop > 160) {
                 isChatTopUnlockArmed = true;
                 return;
@@ -5033,7 +5163,8 @@ const app = createApp({
             if (!options || !inputBox.value) return;
             const rect = options.getBoundingClientRect();
             if (rect.top < 0 || rect.bottom > inputBox.value.getBoundingClientRect().top) {
-                options.scrollIntoView({ block: 'center' });
+                options.scrollIntoView({ block: 'center', behavior: 'auto' });
+                markProgrammaticChatScroll(chatContainer.value);
             }
         };
         let suggestedDraft = null;
@@ -5045,9 +5176,15 @@ const app = createApp({
             const draft = suggestedDraft?.value === userInput.value ? suggestedDraft.prefix : userInput.value;
             const prefix = draft && !draft.endsWith('\n') ? `${draft}\n` : draft;
             suggestedDraft = { prefix, value: prefix + text };
-            userInput.value = suggestedDraft.value;
-            await nextTick();
-            inputBox.value?.focus();
+            fillingFromReplySuggestion = true;
+            try {
+                userInput.value = suggestedDraft.value;
+                await nextTick();
+                if (isMobileComposerCollapsed.value && isMobileComposerViewport()) return;
+                inputBox.value?.focus();
+            } finally {
+                fillingFromReplySuggestion = false;
+            }
         };
 
         const scrollChatToBottom = async () => {
@@ -5055,6 +5192,7 @@ const app = createApp({
             const container = chatContainer.value;
             if (!container) return;
             container.scrollTop = chatHistory.value.length > 1 ? container.scrollHeight : 0;
+            markProgrammaticChatScroll(container);
         };
 
         const clearChat = () => {
@@ -5065,6 +5203,7 @@ const app = createApp({
                 resetChatRenderWindow();
                 cancelBookSavesFrom(0);
                 chatHistory.value = createInitialChatHistory(currentCharacter.value);
+                resetMobileComposerCollapseState();
                 classicMemories.value = [];
                 resetUiTemplateRuntimeState();
                 saveData();
@@ -8572,6 +8711,7 @@ const app = createApp({
                 storyBranches.value = branchState.branches;
                 resetChatRenderWindow();
                 chatHistory.value = loadedChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = loadedMemories.summaryMemories;
                 _classicMemoriesLoaded = loadedMemories.summaryLoaded;
                 loadGlobalUiTemplateRuntimeForCharacter(char);
@@ -8945,6 +9085,7 @@ const app = createApp({
                 _isApplyingCharacterScopedData = true;
                 resetChatRenderWindow();
                 chatHistory.value = sourceChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(branchClassicMemories));
                 _classicMemoriesLoaded = true;
                 clearStoryBranchTransientContext();
@@ -8998,6 +9139,7 @@ const app = createApp({
                 activeStoryBranchId.value = branchId;
                 resetChatRenderWindow();
                 chatHistory.value = loadedChatHistory;
+                resetMobileComposerCollapseState();
                 classicMemories.value = numberClassicMemories(prepareClassicMemoriesForRuntime(savedClassicMemories));
                 _classicMemoriesLoaded = true;
                 loadGlobalUiTemplateRuntimeForCharacter(char);
@@ -9126,6 +9268,7 @@ const app = createApp({
                 loadGlobalUiTemplateRuntimeForCharacter(char);
             }
             chatHistory.value = loadedChatHistory;
+            resetMobileComposerCollapseState();
             classicMemories.value = loadedMemories.summaryMemories;
             _classicMemoriesLoaded = loadedMemories.summaryLoaded;
 
@@ -9374,6 +9517,7 @@ const app = createApp({
                             chatHistory.value = activeChat.length
                                 ? prepareLoadedChatHistoryForDisplay(activeChat)
                                 : createInitialChatHistory(char);
+                            resetMobileComposerCollapseState();
                             await loadCharacterMemories(getStoryBranchScopeId(char.uuid, importedActiveId), ' during branch chat import');
                             loadGlobalUiTemplateRuntimeForCharacter(char);
                             clearStoryBranchTransientContext();
@@ -9400,6 +9544,7 @@ const app = createApp({
                         _isApplyingCharacterScopedData = true;
                         resetChatRenderWindow();
                         chatHistory.value = prepareLoadedChatHistoryForDisplay(importedChat);
+                        resetMobileComposerCollapseState();
                         storyBranches.value = branches;
                         const session = storySessions.value.find(item => item.id === activeStorySessionId.value);
                         if (session) session.updatedAt = branch.updatedAt;
@@ -9849,6 +9994,7 @@ const app = createApp({
             window.removeEventListener('resize', handleMobileViewportResize);
             if (mobileViewportRaf) cancelAnimationFrame(mobileViewportRaf);
             clearTimeout(mobileKeyboardBlurTimer);
+            clearTimeout(composerResizeTimer);
         });
         // 解析并截断生成的包含 HTML UI 的正文，避免闪屏问题
         const streamingContent = computed(() => {
@@ -10109,7 +10255,7 @@ const app = createApp({
             getToolCallModeText, hasThinkingOrTools, isMessageThinkingOrRunning, isThinkingSummaryOpen, toggleThinkingSummary, markThinkingSummaryDetailOpened, getTimelineSteps,
             isStyleFilterDetailsOpen, toggleStyleFilterDetails, getStyleFilterHitSegments,
             chatRoundStats, conversationBodyLength, summaryCompressedBodyLength, summaryCompressionRate,
-            editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputBox, messageElements,
+            editingCharacter, editingPreset, editingUiTemplate, toasts, chatContainer, isChatFullscreen, isMobileKeyboardOpen, inputIsland, isMobileComposerCollapsed, expandMobileComposer, handleChatContainerClick, inputBox, messageElements,
             isGeneratorLoading, generatorUrl, onGeneratorLoad, // Generator exports
             isSquareLoading, squareUrl, onSquareLoad, // Square exports
             isNovelLoading, novelUrl, onNovelLoad, // Novel exports

@@ -1774,6 +1774,22 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 }
 .input-island:focus-within { border-color: rgb(var(--primary-500) / 0.32); }
 
+/* Collapsible row wrappers for mobile single-line composer morph. */
+@media (max-width: 767px) {
+    .island-collapse-row {
+        display: grid;
+        grid-template-rows: 1fr;
+        opacity: 1;
+        transition:
+            grid-template-rows var(--dur-3) var(--ease-spring),
+            opacity var(--dur-2) ease;
+    }
+    .island-collapse-inner {
+        min-height: 0;
+        overflow: hidden;
+    }
+}
+
 .island-usage { margin: 0.125rem 0.5rem 0; padding: 0.25rem 0 0.5rem; }
 
 .island-input {
@@ -1791,6 +1807,7 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
 }
 .island-input::placeholder { color: var(--c-text-4); }
 .island-input:focus { outline: none; }
+.island-collapsed-actions { display: none; }
 
 /* 10px from the send button to the frame, so its corner sits concentric with the composer's. */
 .island-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.125rem 0.25rem 0.25rem; }
@@ -2662,6 +2679,91 @@ button.sortable-item-main:focus-visible { outline: 2px solid rgb(var(--primary-4
         background-color: transparent !important;
     }
     .island-button { width: 2.25rem; height: 2.25rem; }
+}
+
+@media (max-width: 767px) {
+    /* Keep a lightweight translucent frost on the single bottom composer for reading comfort. */
+    .input-island {
+        background:
+            linear-gradient(160deg, var(--glass-sheen), transparent 45%),
+            var(--glass-bg-strong) !important;
+        -webkit-backdrop-filter: blur(14px) saturate(140%) !important;
+        backdrop-filter: blur(14px) saturate(140%) !important;
+        transition:
+            padding var(--dur-3) var(--ease-spring),
+            border-radius var(--dur-3) var(--ease-spring),
+            box-shadow var(--dur-3) var(--ease-out),
+            border-color var(--dur-3) ease;
+    }
+    @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+        .input-island { background: var(--c-surface) !important; }
+    }
+    .input-island .island-input-row {
+        display: flex;
+        align-items: center;
+        min-width: 0;
+    }
+    .input-island .island-input-row .island-input {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+    .input-island .island-input {
+        transition:
+            min-height var(--dur-3) var(--ease-spring),
+            padding var(--dur-3) var(--ease-spring);
+    }
+    .input-island .island-collapsed-actions {
+        display: flex;
+        align-items: center;
+        gap: 0.375rem;
+        flex: 0 0 auto;
+        margin-left: 0;
+        max-width: 0;
+        opacity: 0;
+        overflow: hidden;
+        pointer-events: none;
+        transform: scale(0.88);
+        transform-origin: center right;
+        transition:
+            max-width var(--dur-3) var(--ease-out),
+            margin-left var(--dur-3) var(--ease-out),
+            opacity var(--dur-2) ease,
+            transform var(--dur-3) var(--ease-spring);
+    }
+    .input-island .island-collapsed-actions .island-reply--compact,
+    .input-island .island-collapsed-actions .island-send {
+        width: 2.125rem;
+        height: 2.125rem;
+        min-width: 2.125rem;
+        padding: 0;
+        border-radius: 999px;
+        justify-content: center;
+        flex: 0 0 auto;
+    }
+    .input-island.is-composer-collapsed {
+        padding: 0.25rem 0.375rem;
+        border-radius: 1.5rem;
+    }
+    .input-island.is-composer-collapsed .island-collapse-row {
+        grid-template-rows: 0fr;
+        opacity: 0;
+        pointer-events: none;
+    }
+    .input-island.is-composer-collapsed .island-input {
+        min-height: 2.25rem;
+        max-height: 2.25rem;
+        padding: 0.375rem 0.75rem;
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+    }
+    .input-island.is-composer-collapsed .island-collapsed-actions {
+        margin-left: 0.375rem;
+        max-width: 4.625rem;
+        opacity: 1;
+        pointer-events: auto;
+        transform: scale(1);
+    }
 }
 
 /* Anko: anchor to the composer, keeping the chat scroll position unchanged. */
