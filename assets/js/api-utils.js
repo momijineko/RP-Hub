@@ -89,6 +89,28 @@
         try { return JSON.stringify(data); } catch (_) { return String(data); }
     };
 
+    const decodeBase64ToBytes = base64 => {
+        const binary = atob(String(base64).replace(/\s+/g, ''));
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+        return bytes;
+    };
+
+    // Capacitor returns base64 for binary responses, but still parses application/json
+    // payloads (and returns raw strings for non-JSON HTTP error bodies).
+    const toArrayBufferBytes = (data, headers) => {
+        if (data == null) return new Uint8Array(0);
+        if (data instanceof ArrayBuffer) return new Uint8Array(data);
+        if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        if (typeof data === 'string') {
+            const contentType = headers?.get?.('content-type') || '';
+            if (/application\/json/i.test(contentType)) return new TextEncoder().encode(data);
+            try { return decodeBase64ToBytes(data); }
+            catch (_) { return new TextEncoder().encode(data); }
+        }
+        return new TextEncoder().encode(toResponseText(data));
+    };
+
     const nativeHttpOrigins = new Set();
     try {
         const savedOrigins = JSON.parse(localStorage.getItem('rphub:native-http-origins') || '[]');
@@ -124,22 +146,28 @@
         // Validate and serialize before fetch so malformed input fails fast without native replay.
         const url = new URL(options.url, typeof window !== 'undefined' ? window.location?.href : undefined);
         const origin = url.origin;
-        const method = String(options.method || (options.body === undefined ? 'GET' : 'POST')).toUpperCase();
-        const serializedBody = options.body === undefined ? undefined : JSON.stringify(options.body);
+        const method = String(options.method || (options.body === undefined && options.rawBody === undefined ? 'GET' : 'POST')).toUpperCase();
+        const serializedBody = options.rawBody !== undefined
+            ? options.rawBody
+            : (options.body === undefined ? undefined : JSON.stringify(options.body));
         const nativeHttp = getNativeHttp();
+        const disableRedirects = !!(options.disableRedirects || options.redirect === 'manual' || options.redirect === 'error');
 
         const sendNative = async fetchError => {
             // Fallback to Capacitor native HTTP in Android/iOS APK to bypass WebView CORS restrictions.
             // Native streaming is not consumed here, so force non-streaming responses.
-            const fallbackBody = options.body && options.body.stream
-                ? (({ stream_options, ...rest }) => ({ ...rest, stream: false }))(options.body)
-                : options.body;
+            const fallbackBody = options.rawBody !== undefined
+                ? options.rawBody
+                : (options.body && options.body.stream
+                    ? (({ stream_options, ...rest }) => ({ ...rest, stream: false }))(options.body)
+                    : options.body);
             const nativeRes = await requestNativeHttp(nativeHttp, {
                 url: url.href,
                 method,
                 headers,
                 ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
-                responseType: 'text',
+                responseType: options.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
+                ...(disableRedirects ? { disableRedirects: true } : {}),
                 connectTimeout: 120000,
                 readTimeout: 120000
             }, signal);
@@ -173,7 +201,15 @@
                     localStorage.setItem('rphub:native-http-origins', JSON.stringify([...nativeHttpOrigins]));
                 } catch (_) { }
             }
+            const isRedirectStatus = status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+            if (isRedirectStatus && disableRedirects) {
+                if (options.redirect === 'error') throw new TypeError('Failed to fetch: redirect disallowed');
+                return new Response(null, { status, headers: resHeaders });
+            }
             const canHaveBody = status !== 204 && status !== 205 && status !== 304;
+            if (options.responseType === 'arraybuffer') {
+                return new Response(canHaveBody ? toArrayBufferBytes(nativeRes?.data, resHeaders) : null, { status, headers: resHeaders });
+            }
             return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
         };
 
@@ -182,6 +218,7 @@
         }
 
         try {
+            if (typeof options.browserFetch === 'function') return await options.browserFetch();
             return await fetch(url.href, {
                 method,
                 headers,
@@ -535,36 +572,67 @@
     };
 
     const normalizeRequestHeaders = raw => {
-        const out = {};
-        if (!raw) return out;
-        if (typeof Headers !== 'undefined' && raw instanceof Headers) {
-            raw.forEach((value, key) => { out[key] = value; });
-            return out;
-        }
-        const entries = Array.isArray(raw) ? raw : (typeof raw === 'object' ? Object.entries(raw) : []);
-        for (const entry of entries) {
-            if (!Array.isArray(entry) || entry.length < 2) continue;
-            const [k, v] = entry;
-            if (typeof k === 'string' && k.trim() && v != null) out[k] = String(v);
-        }
+        const out = Object.create(null);
+        if (raw === undefined) return out;
+        const normalized = new Headers(raw);
+        normalized.forEach((value, key) => { out[key] = value; });
         return out;
     };
 
     const nativeFetch = async (input, init = {}) => {
+        // Preserve Request instances, opaque reachability probes, cookie exclusion, and non-string bodies.
+        if (typeof Request !== 'undefined' && input instanceof Request) return fetch(input, init);
+        if (init?.mode === 'no-cors') return fetch(input, init);
+        if (init?.credentials === 'omit') return fetch(input, init);
+        if (init?.body !== undefined && init?.body !== null && typeof init.body !== 'string') {
+            return fetch(input, init);
+        }
+
         const url = typeof input === 'string' ? input : (input instanceof URL ? input.href : String(input?.url || ''));
+        let parsedUrl;
+        try { parsedUrl = new URL(url, typeof window !== 'undefined' ? window.location?.href : undefined); }
+        catch (_) { return fetch(input, init); }
+
         const method = String(init.method || 'GET').toUpperCase();
-        const headers = normalizeRequestHeaders(init.headers);
-        let body;
-        if (init.body !== undefined && init.body !== null) {
-            if (typeof init.body === 'string') {
-                try { body = JSON.parse(init.body); }
-                catch (_) { return fetch(input, init); }
-            } else {
-                // Keep FormData / binary uploads on standard fetch.
-                return fetch(input, init);
+        const nativeHttp = getNativeHttp();
+        const rawBody = typeof init.body === 'string' ? init.body : undefined;
+        const transportOptions = {
+            url: parsedUrl.href,
+            method,
+            rawBody,
+            responseType: 'arraybuffer',
+            redirect: init.redirect,
+            disableRedirects: init.redirect === 'manual' || init.redirect === 'error',
+            browserFetch: () => fetch(input, init)
+        };
+
+        // On an unknown origin, probe CORS with a non-billing OPTIONS request before a billable POST
+        // so non-CORS endpoints go straight to native HTTP without a failed/duplicated POST.
+        if (nativeHttp && method === 'POST' && !nativeHttpOrigins.has(parsedUrl.origin)) {
+            const headersObj = normalizeRequestHeaders(init.headers);
+            let useNative = false;
+            try {
+                const probeRes = await fetch(parsedUrl.href, {
+                    method: 'OPTIONS',
+                    headers: {
+                        'Access-Control-Request-Method': 'POST',
+                        ...(Object.keys(headersObj).length ? { 'Access-Control-Request-Headers': Object.keys(headersObj).join(',') } : {})
+                    },
+                    signal: init.signal
+                });
+                useNative = !probeRes.ok || !probeRes.headers.get('access-control-allow-origin');
+            } catch (probeError) {
+                if (init.signal?.aborted || probeError?.name === 'AbortError') throw probeError;
+                if (!(probeError instanceof TypeError) && probeError?.name !== 'TypeError') throw probeError;
+                useNative = true;
+            }
+            if (useNative) {
+                return fetchWithNativeFallback({ ...transportOptions, preferNativeHttp: true }, headersObj, init.signal);
             }
         }
-        return fetchWithNativeFallback({ url, method, body }, headers, init.signal);
+
+        const headers = normalizeRequestHeaders(init.headers);
+        return fetchWithNativeFallback(transportOptions, headers, init.signal);
     };
 
     window.RPHubApiUtils = Object.freeze({ buildApiEndpoint, buildUserInputToolMessages });
