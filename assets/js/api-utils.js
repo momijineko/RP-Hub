@@ -77,6 +77,126 @@
         }
     };
 
+    const getNativeHttp = () => (
+        typeof window !== 'undefined'
+        && window.Capacitor?.isNativePlatform?.()
+        && typeof window.Capacitor?.Plugins?.CapacitorHttp?.request === 'function'
+    ) ? window.Capacitor.Plugins.CapacitorHttp : null;
+
+    const toResponseText = data => {
+        if (typeof data === 'string') return data;
+        if (data == null) return '';
+        try { return JSON.stringify(data); } catch (_) { return String(data); }
+    };
+
+    const nativeHttpOrigins = new Set();
+    try {
+        const savedOrigins = JSON.parse(localStorage.getItem('rphub:native-http-origins') || '[]');
+        if (Array.isArray(savedOrigins)) {
+            for (const item of savedOrigins) {
+                if (typeof item === 'string' && item) nativeHttpOrigins.add(item);
+            }
+        }
+    } catch (_) { }
+
+    const createAbortError = () => {
+        const aborted = new Error('The operation was aborted.');
+        aborted.name = 'AbortError';
+        return aborted;
+    };
+
+    const requestNativeHttp = async (nativeHttp, requestOptions, signal) => {
+        if (!signal) return nativeHttp.request(requestOptions);
+        if (signal.aborted) throw createAbortError();
+        let onAbort;
+        const abortPromise = new Promise((_, reject) => {
+            onAbort = () => reject(createAbortError());
+            signal.addEventListener('abort', onAbort, { once: true });
+        });
+        try {
+            return await Promise.race([nativeHttp.request(requestOptions), abortPromise]);
+        } finally {
+            signal.removeEventListener('abort', onAbort);
+        }
+    };
+
+    const fetchWithNativeFallback = async (options, headers, signal) => {
+        // Validate and serialize before fetch so malformed input fails fast without native replay.
+        const url = new URL(options.url, typeof window !== 'undefined' ? window.location?.href : undefined);
+        const origin = url.origin;
+        const method = String(options.method || (options.body === undefined ? 'GET' : 'POST')).toUpperCase();
+        const serializedBody = options.body === undefined ? undefined : JSON.stringify(options.body);
+        const nativeHttp = getNativeHttp();
+
+        const sendNative = async fetchError => {
+            // Fallback to Capacitor native HTTP in Android/iOS APK to bypass WebView CORS restrictions.
+            // Native streaming is not consumed here, so force non-streaming responses.
+            const fallbackBody = options.body && options.body.stream
+                ? (({ stream_options, ...rest }) => ({ ...rest, stream: false }))(options.body)
+                : options.body;
+            const nativeRes = await requestNativeHttp(nativeHttp, {
+                url: url.href,
+                method,
+                headers,
+                ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
+                responseType: 'text',
+                connectTimeout: 120000,
+                readTimeout: 120000
+            }, signal);
+            if (signal?.aborted) throw createAbortError();
+            const status = nativeRes?.status;
+            if (!Number.isInteger(status) || status < 200 || status > 599) {
+                throw fetchError || new Error(`原生 HTTP 返回了无效的状态码：${status}`);
+            }
+            const isHeaderPrimitive = v => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+            const resHeaders = new Headers();
+            const headerEntries = Array.isArray(nativeRes?.headers)
+                ? nativeRes.headers
+                : (nativeRes?.headers && typeof nativeRes.headers === 'object' ? Object.entries(nativeRes.headers) : []);
+            for (const entry of headerEntries) {
+                if (!Array.isArray(entry) || entry.length < 2) continue;
+                const [rawKey, rawVal] = entry;
+                if (typeof rawKey !== 'string' || !rawKey.trim() || rawKey.toLowerCase() === 'set-cookie') continue;
+                if (Array.isArray(rawVal)) {
+                    for (const item of rawVal) {
+                        if (isHeaderPrimitive(item)) {
+                            try { resHeaders.append(rawKey, String(item)); } catch (_) { }
+                        }
+                    }
+                } else if (isHeaderPrimitive(rawVal)) {
+                    try { resHeaders.append(rawKey, String(rawVal)); } catch (_) { }
+                }
+            }
+            if (!resHeaders.has('access-control-allow-origin') && !nativeHttpOrigins.has(origin)) {
+                nativeHttpOrigins.add(origin);
+                try {
+                    localStorage.setItem('rphub:native-http-origins', JSON.stringify([...nativeHttpOrigins]));
+                } catch (_) { }
+            }
+            const canHaveBody = status !== 204 && status !== 205 && status !== 304;
+            return new Response(canHaveBody ? toResponseText(nativeRes?.data) : null, { status, headers: resHeaders });
+        };
+
+        if (nativeHttp && (nativeHttpOrigins.has(origin) || options.preferNativeHttp)) {
+            return sendNative();
+        }
+
+        try {
+            return await fetch(url.href, {
+                method,
+                headers,
+                ...(serializedBody === undefined ? {} : { body: serializedBody }),
+                signal
+            });
+        } catch (fetchError) {
+            if (!nativeHttp || signal?.aborted || fetchError?.name !== 'TypeError') throw fetchError;
+            // Never blindly replay a billable POST after a failed fetch; only GET may discover CORS failure.
+            // Already-known non-CORS origins are routed to native HTTP before fetch above.
+            if (method !== 'GET') throw fetchError;
+            return sendNative(fetchError);
+        }
+    };
+
     // 超时按“多久没有响应”计算，持续输出的长回复不会因总时长被中断。
     const withApiResponse = async (options, read) => {
         const controller = new AbortController();
@@ -94,19 +214,17 @@
             const headers = { 'Content-Type': 'application/json' };
             const key = String(options.apiKey || '').trim();
             if (key) headers.Authorization = `Bearer ${key}`;
-            const response = await fetch(options.url, {
-                method: options.body === undefined ? 'GET' : 'POST',
-                headers,
-                ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-                signal: controller.signal
-            });
+            const response = await fetchWithNativeFallback(options, headers, controller.signal);
             touch();
             if (!response.ok) {
                 const text = await response.text();
                 options.onErrorResponse?.(text);
                 let payload;
                 try { payload = JSON.parse(text); } catch (_) { }
-                throw new Error(extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text));
+                const error = new Error(extractApiErrorMessage(payload, response.status) || formatApiErrorMessage(response.status, text));
+                error.status = response.status;
+                error.apiError = payload?.error || null;
+                throw error;
             }
             return await read(response, touch);
         } catch (error) {
@@ -300,6 +418,7 @@
             }, body: {
                 model: options.model, messages: options.messages, temperature: options.temperature,
                 ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
+                ...(options.responseFormat ? { response_format: options.responseFormat } : {}),
                 ...(tools.length ? {
                     tools,
                     tool_choice: options.requireTool || (options.replyInTool && options.tools?.length) ? 'required'

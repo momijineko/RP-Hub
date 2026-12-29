@@ -2,6 +2,7 @@
   "appId": "com.momijineko.rphub",
   "appName": "Roleplay Hub",
   "webDir": "www",
+  "loggingBehavior": "none",
   "server": {
     "androidScheme": "https"
   },

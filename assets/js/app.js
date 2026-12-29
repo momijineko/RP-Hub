@@ -174,6 +174,62 @@ const RollingText = {
         </span>`
 };
 
+const extractSuggestionsFromText = rawMain => {
+    const text = String(rawMain ?? '').trim();
+    const tryParse = source => {
+        try {
+            const parsed = JSON.parse(source);
+            return Array.isArray(parsed?.suggestions) ? parsed.suggestions : null;
+        } catch (_) {
+            return null;
+        }
+    };
+
+    // 1. Direct JSON (allowing a single outer Markdown fence).
+    const unfenced = text.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '').trim();
+    const direct = tryParse(unfenced);
+    if (direct) return direct;
+
+    // 2. Any fenced JSON block in the reply.
+    for (const match of text.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+        const fenced = tryParse(match[1]);
+        if (fenced) return fenced;
+    }
+
+    // 3. Balanced { ... } objects, ignoring braces inside strings and escaped quotes.
+    const findBalancedObject = start => {
+        let depth = 0;
+        let inString = false;
+        let escaped = false;
+        for (let i = start; i < text.length; i++) {
+            const ch = text[i];
+            if (inString) {
+                if (escaped) escaped = false;
+                else if (ch === '\\') escaped = true;
+                else if (ch === '"') inString = false;
+                continue;
+            }
+            if (ch === '"') inString = true;
+            else if (ch === '{') depth++;
+            else if (ch === '}') {
+                depth--;
+                if (depth === 0) return text.slice(start, i + 1);
+                if (depth < 0) return null;
+            }
+        }
+        return null;
+    };
+    for (let i = 0; i < text.length; i++) {
+        if (text[i] !== '{') continue;
+        const candidate = findBalancedObject(i);
+        if (!candidate) continue;
+        const parsed = tryParse(candidate);
+        if (parsed) return parsed;
+    }
+
+    throw new SyntaxError();
+};
+
 const app = createApp({
     components: {
         ActionConfirmModal,
@@ -5120,7 +5176,7 @@ const app = createApp({
                     .map(item => `${item.name || item.role}：${parseCot(item.content).main}`)
                     .join('\n')
                     .slice(-8000);
-                const response = await requestTrackedChatCompletion({
+                const baseRequest = {
                     ...resolveModel('assistModel'),
                     temperature: Math.min(settings.temperature, 0.8),
                     stream: false,
@@ -5131,10 +5187,22 @@ const app = createApp({
 只返回 JSON：{"suggestions":["选项一","选项二","选项三"]}。` },
                         { role: 'user', content: `${getCurrentCharacterPrompt()}\n用户设定：${buildUserInfoPrompt()}\n对话：\n${history}${refresh}` }
                     ]
-                }, 'reply_assist');
-                const text = parseCot(response.content).main.trim()
-                    .replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
-                return JSON.parse(text)?.suggestions;
+                };
+                let response;
+                try {
+                    response = await requestTrackedChatCompletion({
+                        ...baseRequest,
+                        responseFormat: { type: 'json_object' }
+                    }, 'reply_assist');
+                } catch (error) {
+                    const msg = typeof error?.message === 'string' ? error.message : '';
+                    const responseFormatUnsupported = error?.apiError?.param === 'response_format'
+                        || /(?:['"`]?(?:response_format|json_object)['"`]?\s+(?:is\s+)?(?:not\s+supported|unsupported|unknown|unrecognized|invalid)|(?:does\s+not|doesn't|do\s+not|don't)\s+support\s+(?:the\s+)?['"`]?(?:response_format|json_object)['"`]?|(?:unsupported|unknown|unrecognized|invalid)\s+(?:(?:parameter|field|value|type)\s*)?(?::|for)?\s*['"`]?(?:response_format|json_object)['"`]?\b)/i.test(msg);
+                    if (signal?.aborted || !(error?.status === 400 || error?.status === 422) || !responseFormatUnsupported) throw error;
+                    response = await requestTrackedChatCompletion(baseRequest, 'reply_assist');
+                }
+                const rawMain = parseCot(response.content).main.trim();
+                return extractSuggestionsFromText(rawMain);
             }
         });
         const latestReply = computed(() => {
