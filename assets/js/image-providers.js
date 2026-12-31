@@ -681,6 +681,129 @@
         return { width: 832, height: 1216, ratio: '832 / 1216', openaiSize: '1024x1536', aspectRatio: '2:3' };
     };
 
+    const LEGACY_STA1N_NAI_DEFAULT_ORIGIN = 'https://nai.sta1n.cn';
+
+    const getLegacySta1nOrigin = (baseUrl = '') => {
+        const candidate = String(baseUrl || '').trim();
+        if (!candidate) return LEGACY_STA1N_NAI_DEFAULT_ORIGIN;
+        try {
+            const parsed = new URL(candidate);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return '';
+            const origin = parsed.origin.toLowerCase();
+            // Bind automatic recovery strictly to the canonical HTTPS origin.
+            return origin === LEGACY_STA1N_NAI_DEFAULT_ORIGIN ? origin : '';
+        } catch (_) {
+            return '';
+        }
+    };
+
+    const decodeQueryParamName = (rawName) => {
+        const spaced = String(rawName || '').replace(/\+/g, ' ');
+        try { return decodeURIComponent(spaced); } catch (_) { return spaced; }
+    };
+
+    const getQueryParamName = (part) => {
+        const eqIdx = part.indexOf('=');
+        const rawName = eqIdx === -1 ? part : part.slice(0, eqIdx);
+        return decodeQueryParamName(rawName).toLowerCase();
+    };
+
+    const hasLegacyTokenParam = (rawQuery) => {
+        const query = String(rawQuery || '').replace(/^\?/, '');
+        for (const part of query.split('&')) {
+            if (!part) continue;
+            if (getQueryParamName(part) === 'token') return true;
+        }
+        return false;
+    };
+
+    const isLegacySta1nGenerateUrl = (value, baseUrl = '') => {
+        if (typeof value !== 'string') return false;
+        const trimmed = value.trim();
+        if (!trimmed || /^data:/i.test(trimmed)) return false;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return false;
+            const targetOrigin = getLegacySta1nOrigin(baseUrl);
+            if (!targetOrigin || parsed.origin.toLowerCase() !== targetOrigin) return false;
+            const pathname = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+            if (pathname !== '/generate') return false;
+            const hashIdx = trimmed.indexOf('#');
+            const withoutHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+            const queryIdx = withoutHash.indexOf('?');
+            const rawQuery = queryIdx === -1 ? '' : withoutHash.slice(queryIdx + 1);
+            return hasLegacyTokenParam(rawQuery) || parsed.searchParams.has('tag');
+        } catch (_) {
+            return false;
+        }
+    };
+
+    const rewriteLegacySta1nGenerateToken = (value, token, baseUrl = '') => {
+        const cleanToken = String(token || '').trim();
+        if (!cleanToken || !isLegacySta1nGenerateUrl(value, baseUrl)) return '';
+        const trimmed = String(value).trim();
+        const encodedToken = encodeURIComponent(cleanToken);
+        const hashIdx = trimmed.indexOf('#');
+        const withoutHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+        const queryIdx = withoutHash.indexOf('?');
+        if (queryIdx === -1) return '';
+        const base = withoutHash.slice(0, queryIdx);
+        const query = withoutHash.slice(queryIdx + 1);
+        let inserted = false;
+        const nextParts = [];
+        for (const part of query.split('&')) {
+            if (!part) continue;
+            if (getQueryParamName(part) === 'token') {
+                if (!inserted) {
+                    nextParts.push(`token=${encodedToken}`);
+                    inserted = true;
+                }
+                continue;
+            }
+            nextParts.push(part);
+        }
+        if (!inserted) nextParts.push(`token=${encodedToken}`);
+        return `${base}?${nextParts.join('&')}`;
+    };
+
+    const detectRasterImageMime = (input, contentType = '') => {
+        const lowerType = String(contentType || '').toLowerCase().split(';')[0].trim();
+        if (lowerType && (lowerType.includes('svg') || lowerType.includes('xml') || lowerType.includes('html')
+            || lowerType.startsWith('text/') || lowerType.includes('json'))) {
+            return '';
+        }
+        const bytes = input instanceof Uint8Array
+            ? input
+            : (input instanceof ArrayBuffer ? new Uint8Array(input) : null);
+        if (!bytes || bytes.length < 12) return '';
+        // PNG: signature + complete IEND chunk tail (prevents truncated PNG headers from passing).
+        if (bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4E && bytes[3] === 0x47
+            && bytes[4] === 0x0D && bytes[5] === 0x0A && bytes[6] === 0x1A && bytes[7] === 0x0A) {
+            if (bytes.length < 24) return '';
+            const n = bytes.length;
+            const hasIend = bytes[n - 8] === 0x49 && bytes[n - 7] === 0x45 && bytes[n - 6] === 0x4E && bytes[n - 5] === 0x44
+                && bytes[n - 12] === 0x00 && bytes[n - 11] === 0x00 && bytes[n - 10] === 0x00 && bytes[n - 9] === 0x00;
+            return hasIend ? 'image/png' : '';
+        }
+        // JPEG: FF D8 FF ... FF D9
+        if (bytes[0] === 0xFF && bytes[1] === 0xD8 && bytes[2] === 0xFF) {
+            const n = bytes.length;
+            return (bytes[n - 2] === 0xFF && bytes[n - 1] === 0xD9) ? 'image/jpeg' : '';
+        }
+        // GIF: GIF87a / GIF89a ... 0x3B
+        if (bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38
+            && (bytes[4] === 0x37 || bytes[4] === 0x39) && bytes[5] === 0x61) {
+            return bytes[bytes.length - 1] === 0x3B ? 'image/gif' : '';
+        }
+        // WebP: RIFF....WEBP
+        if (bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46
+            && bytes[8] === 0x57 && bytes[9] === 0x45 && bytes[10] === 0x42 && bytes[11] === 0x50) {
+            const riffSize = (bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)) >>> 0;
+            return bytes.length >= riffSize + 8 ? 'image/webp' : '';
+        }
+        return '';
+    };
+
     const api = {
         IMAGE_PROVIDER_VERSION,
         IMAGE_PROVIDER_KEYS_STORAGE_KEY,
@@ -706,7 +829,10 @@
         convertNaiWeightsToSd,
         getResolvedRequestOrigin,
         sanitizeEndpointOverride,
-        resolveValidatedEndpoint
+        resolveValidatedEndpoint,
+        isLegacySta1nGenerateUrl,
+        rewriteLegacySta1nGenerateToken,
+        detectRasterImageMime
     };
 
     if (typeof window !== 'undefined') window.RPHubImageProviders = api;
