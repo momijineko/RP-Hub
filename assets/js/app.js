@@ -8476,7 +8476,9 @@ const app = createApp({
         };
 
         const markLegacyAvatarFailure = (url, permanent = false) => {
-            const previousAttempts = legacyAvatarRecoveryFailed.get(url)?.attempts || 0;
+            const previous = legacyAvatarRecoveryFailed.get(url);
+            if (!permanent && previous?.permanent) return;
+            const previousAttempts = previous?.attempts || 0;
             const attempts = previousAttempts + 1;
             const exhausted = !permanent && attempts > LEGACY_AVATAR_MAX_TRANSIENT_RETRIES;
             const finalPermanent = permanent || exhausted;
