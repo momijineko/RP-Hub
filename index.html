@@ -1983,7 +1983,7 @@
 
                                         <!-- Content moderation for OpenAI Images / AIHubMix (GPT image models) -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
-                                            <label class="settings-label">内容审核 moderation（可选）</label>
+                                            <label class="settings-label">内容审核 moderation</label>
                                             <custom-select :model-value="activeImageProviderConfig.params?.moderation || ''"
                                                 @update:model-value="updateImageProviderParam('moderation', $event)"
                                                 :options="imageModerationOptions"
