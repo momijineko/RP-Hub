@@ -616,6 +616,9 @@ test('legacy sta1n-nai /generate avatar URL matching, token rewrite, and raster 
     assert.equal(providers.isLegacySta1nGenerateUrl('https://evil.example.com/generate?tag=cat&token=old'), false);
     assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/api/jobs/1/content?token=old'), false);
     assert.equal(providers.isLegacySta1nGenerateUrl('data:image/png;base64,AAAA'), false);
+    // Matcher and rewriter share the same decoded, case-insensitive token-name predicate.
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/generate?TOKEN=old'), true);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/generate?%74oken=old'), true);
 
     // Preserves original encoding of non-token params and collapses encoded/bare/duplicate token fields.
     assert.equal(
@@ -629,6 +632,14 @@ test('legacy sta1n-nai /generate avatar URL matching, token rewrite, and raster 
     assert.equal(
         providers.rewriteLegacySta1nGenerateToken('https://nai.sta1n.cn/generate?tag=1girl', 'abc'),
         'https://nai.sta1n.cn/generate?tag=1girl&token=abc'
+    );
+    assert.equal(
+        providers.rewriteLegacySta1nGenerateToken('https://nai.sta1n.cn/generate?TOKEN=old', 'fresh'),
+        'https://nai.sta1n.cn/generate?token=fresh'
+    );
+    assert.equal(
+        providers.rewriteLegacySta1nGenerateToken('https://nai.sta1n.cn/generate?%74oken=old', 'fresh'),
+        'https://nai.sta1n.cn/generate?token=fresh'
     );
     assert.equal(providers.rewriteLegacySta1nGenerateToken('https://evil.example.com/generate?tag=1girl&token=old', 'abc'), '');
     assert.equal(providers.rewriteLegacySta1nGenerateToken(legacy, '   '), '');

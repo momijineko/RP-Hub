@@ -697,6 +697,26 @@
         }
     };
 
+    const decodeQueryParamName = (rawName) => {
+        const spaced = String(rawName || '').replace(/\+/g, ' ');
+        try { return decodeURIComponent(spaced); } catch (_) { return spaced; }
+    };
+
+    const getQueryParamName = (part) => {
+        const eqIdx = part.indexOf('=');
+        const rawName = eqIdx === -1 ? part : part.slice(0, eqIdx);
+        return decodeQueryParamName(rawName).toLowerCase();
+    };
+
+    const hasLegacyTokenParam = (rawQuery) => {
+        const query = String(rawQuery || '').replace(/^\?/, '');
+        for (const part of query.split('&')) {
+            if (!part) continue;
+            if (getQueryParamName(part) === 'token') return true;
+        }
+        return false;
+    };
+
     const isLegacySta1nGenerateUrl = (value, baseUrl = '') => {
         if (typeof value !== 'string') return false;
         const trimmed = value.trim();
@@ -708,15 +728,14 @@
             if (!targetOrigin || parsed.origin.toLowerCase() !== targetOrigin) return false;
             const pathname = parsed.pathname.replace(/\/+$/, '').toLowerCase();
             if (pathname !== '/generate') return false;
-            return parsed.searchParams.has('token') || parsed.searchParams.has('tag');
+            const hashIdx = trimmed.indexOf('#');
+            const withoutHash = hashIdx === -1 ? trimmed : trimmed.slice(0, hashIdx);
+            const queryIdx = withoutHash.indexOf('?');
+            const rawQuery = queryIdx === -1 ? '' : withoutHash.slice(queryIdx + 1);
+            return hasLegacyTokenParam(rawQuery) || parsed.searchParams.has('tag');
         } catch (_) {
             return false;
         }
-    };
-
-    const decodeQueryParamName = (rawName) => {
-        const spaced = String(rawName || '').replace(/\+/g, ' ');
-        try { return decodeURIComponent(spaced); } catch (_) { return spaced; }
     };
 
     const rewriteLegacySta1nGenerateToken = (value, token, baseUrl = '') => {
@@ -734,9 +753,7 @@
         const nextParts = [];
         for (const part of query.split('&')) {
             if (!part) continue;
-            const eqIdx = part.indexOf('=');
-            const rawName = eqIdx === -1 ? part : part.slice(0, eqIdx);
-            if (decodeQueryParamName(rawName).toLowerCase() === 'token') {
+            if (getQueryParamName(part) === 'token') {
                 if (!inserted) {
                     nextParts.push(`token=${encodedToken}`);
                     inserted = true;

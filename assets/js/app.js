@@ -8436,11 +8436,21 @@ const app = createApp({
         const LEGACY_AVATAR_MAX_BYTES = 10 * 1024 * 1024;
         const LEGACY_AVATAR_TIMEOUT_MS = 30000;
         const LEGACY_AVATAR_TRANSIENT_RETRY_MS = 30000;
+        const LEGACY_AVATAR_MAX_TRANSIENT_RETRIES = 3;
         const legacyAvatarRecoveryFailed = new Map();
         let legacyAvatarFailureScopeToken = '';
         let legacyAvatarFailureScopeBaseUrl = '';
         let legacyAvatarRecoveryPromise = null;
         let legacyAvatarRecoveryRerun = false;
+        let legacyAvatarActiveController = null;
+        let legacyAvatarRetryTimer = null;
+
+        const clearLegacyAvatarRetryTimer = () => {
+            if (legacyAvatarRetryTimer !== null) {
+                clearTimeout(legacyAvatarRetryTimer);
+                legacyAvatarRetryTimer = null;
+            }
+        };
 
         const getLegacySta1nRecoverySnapshot = () => ({
             token: String(imageProviderKeys['sta1n-nai'] || '').trim(),
@@ -8466,17 +8476,50 @@ const app = createApp({
         };
 
         const markLegacyAvatarFailure = (url, permanent = false) => {
+            const previousAttempts = legacyAvatarRecoveryFailed.get(url)?.attempts || 0;
+            const attempts = previousAttempts + 1;
+            const exhausted = !permanent && attempts > LEGACY_AVATAR_MAX_TRANSIENT_RETRIES;
+            const finalPermanent = permanent || exhausted;
             legacyAvatarRecoveryFailed.set(url, {
-                permanent,
-                retryAt: permanent ? Infinity : Date.now() + LEGACY_AVATAR_TRANSIENT_RETRY_MS
+                permanent: finalPermanent,
+                attempts,
+                retryAt: finalPermanent ? Infinity : Date.now() + LEGACY_AVATAR_TRANSIENT_RETRY_MS
             });
+        };
+
+        const cancelResponseBody = (response) => {
+            try {
+                const result = response?.body?.cancel?.();
+                if (result && typeof result.catch === 'function') result.catch(() => {});
+            } catch (_) { }
+        };
+
+        const scheduleLegacyAvatarRetry = () => {
+            clearLegacyAvatarRetryTimer();
+            if (!_initComplete) return;
+            const snapshot = getLegacySta1nRecoverySnapshot();
+            if (!snapshot.token) return;
+            if (legacyAvatarFailureScopeToken !== snapshot.token
+                || legacyAvatarFailureScopeBaseUrl !== snapshot.baseUrl) return;
+            let earliestRetryAt = Infinity;
+            for (const entry of legacyAvatarRecoveryFailed.values()) {
+                if (!entry || entry.permanent) continue;
+                if (Number.isFinite(entry.retryAt)) {
+                    earliestRetryAt = Math.min(earliestRetryAt, entry.retryAt);
+                }
+            }
+            if (!Number.isFinite(earliestRetryAt)) return;
+            const delay = Math.max(1000, earliestRetryAt - Date.now());
+            legacyAvatarRetryTimer = setTimeout(() => {
+                legacyAvatarRetryTimer = null;
+                void recoverLegacySta1nAvatars();
+            }, delay);
         };
 
         const readResponseBytesWithLimit = async (response, maxBytes) => {
             if (!response.body || typeof response.body.getReader !== 'function') {
-                const buffer = await response.arrayBuffer();
-                if (buffer.byteLength > maxBytes) throw new Error('LEGACY_AVATAR_TOO_LARGE');
-                return new Uint8Array(buffer);
+                cancelResponseBody(response);
+                throw new Error('LEGACY_AVATAR_NO_STREAM');
             }
             const reader = response.body.getReader();
             const chunks = [];
@@ -8531,6 +8574,7 @@ const app = createApp({
             if (!_initComplete) return;
             const initialSnapshot = getLegacySta1nRecoverySnapshot();
             if (!initialSnapshot.token) return;
+            clearLegacyAvatarRetryTimer();
             if (legacyAvatarRecoveryPromise) {
                 legacyAvatarRecoveryRerun = true;
                 return legacyAvatarRecoveryPromise;
@@ -8568,6 +8612,7 @@ const app = createApp({
                         }
 
                         const controller = new AbortController();
+                        legacyAvatarActiveController = controller;
                         const timeoutId = setTimeout(() => controller.abort(), LEGACY_AVATAR_TIMEOUT_MS);
                         try {
                             const response = await fetch(requestUrl, {
@@ -8578,15 +8623,18 @@ const app = createApp({
                                 signal: controller.signal
                             });
                             if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                                cancelResponseBody(response);
                                 legacyAvatarRecoveryRerun = true;
                                 break;
                             }
                             if (!response.ok) {
+                                cancelResponseBody(response);
                                 markLegacyAvatarFailure(originalUrl, response.status === 401 || response.status === 403);
                                 continue;
                             }
                             const contentLength = Number(response.headers.get('content-length') || 0);
                             if (Number.isFinite(contentLength) && contentLength > LEGACY_AVATAR_MAX_BYTES) {
+                                cancelResponseBody(response);
                                 markLegacyAvatarFailure(originalUrl, true);
                                 continue;
                             }
@@ -8631,6 +8679,9 @@ const app = createApp({
                             }
                         } finally {
                             clearTimeout(timeoutId);
+                            if (legacyAvatarActiveController === controller) {
+                                legacyAvatarActiveController = null;
+                            }
                         }
                     }
                 } finally {
@@ -8658,6 +8709,8 @@ const app = createApp({
                 if (legacyAvatarRecoveryRerun) {
                     legacyAvatarRecoveryRerun = false;
                     void recoverLegacySta1nAvatars();
+                } else {
+                    scheduleLegacyAvatarRetry();
                 }
             });
 
@@ -8666,6 +8719,8 @@ const app = createApp({
 
         watch(() => [imageProviderKeys['sta1n-nai'], settings.imageProviders['sta1n-nai']?.baseUrl], () => {
             if (!_initComplete) return; // 恢复密钥时，全局资料还没有读完。
+            clearLegacyAvatarRetryTimer();
+            if (legacyAvatarActiveController) legacyAvatarActiveController.abort();
             saveData({ saveChat: false, saveCharacters: false });
             if (settings.imageProviderId === 'sta1n-nai') fetchQuota();
             void recoverLegacySta1nAvatars();
