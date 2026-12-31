@@ -1934,14 +1934,14 @@
                                         <!-- AIHubMix extra parameters -->
                                         <template v-if="settings.imageProviderId === 'aihubmix' || (isCustomImageProvider && activeImageProviderConfig.driver === 'aihubmix')">
                                             <div class="min-w-0 md:col-span-2">
-                                                <label class="settings-label">负面提示词 negative_prompt</label>
+                                                <label class="settings-label">负面提示词</label>
                                                 <textarea :value="activeImageProviderConfig.params?.negativePrompt || ''"
                                                     @input="updateImageProviderParam('negativePrompt', $event.target.value)"
                                                     rows="2" class="settings-control resize-y custom-scrollbar"
                                                     placeholder="可选负面提示词"></textarea>
                                             </div>
                                             <div class="min-w-0">
-                                                <label class="settings-label">随机种子 seed</label>
+                                                <label class="settings-label">随机种子</label>
                                                 <input :value="activeImageProviderConfig.params?.seed ?? ''"
                                                     @input="updateImageProviderParam('seed', $event.target.value)"
                                                     type="text" class="settings-control font-mono" placeholder="留空随机">
@@ -1983,7 +1983,7 @@
 
                                         <!-- Content moderation for OpenAI Images / AIHubMix (GPT image models) -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
-                                            <label class="settings-label">内容审核 moderation</label>
+                                            <label class="settings-label">内容审核</label>
                                             <custom-select :model-value="activeImageProviderConfig.params?.moderation || ''"
                                                 @update:model-value="updateImageProviderParam('moderation', $event)"
                                                 :options="imageModerationOptions"
