@@ -1846,7 +1846,7 @@
                                                 menu-class="text-sm"></custom-select>
                                         </div>
                                         <div v-if="showImageAuthFields" class="min-w-0">
-                                            <label class="settings-label">端点覆盖（可选相对路径）</label>
+                                            <label class="settings-label">端点覆盖（相对路径）</label>
                                             <input :value="activeImageProviderConfig.params?.endpointOverride || ''"
                                                 @input="updateImageProviderParam('endpointOverride', $event.target.value)"
                                                 type="text" class="settings-control font-mono"
@@ -1934,14 +1934,14 @@
                                         <!-- AIHubMix extra parameters -->
                                         <template v-if="settings.imageProviderId === 'aihubmix' || (isCustomImageProvider && activeImageProviderConfig.driver === 'aihubmix')">
                                             <div class="min-w-0 md:col-span-2">
-                                                <label class="settings-label">负面提示词 negative_prompt（可选）</label>
+                                                <label class="settings-label">负面提示词 negative_prompt</label>
                                                 <textarea :value="activeImageProviderConfig.params?.negativePrompt || ''"
                                                     @input="updateImageProviderParam('negativePrompt', $event.target.value)"
                                                     rows="2" class="settings-control resize-y custom-scrollbar"
                                                     placeholder="可选负面提示词"></textarea>
                                             </div>
                                             <div class="min-w-0">
-                                                <label class="settings-label">随机种子 seed（可选）</label>
+                                                <label class="settings-label">随机种子 seed</label>
                                                 <input :value="activeImageProviderConfig.params?.seed ?? ''"
                                                     @input="updateImageProviderParam('seed', $event.target.value)"
                                                     type="text" class="settings-control font-mono" placeholder="留空随机">
@@ -1994,7 +1994,7 @@
                                         <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                                                <label class="settings-label !mb-0">自定义风格描述 / 画师串（可选）</label>
+                                                <label class="settings-label !mb-0">自定义风格描述 / 画师串</label>
                                                 <div class="flex flex-wrap gap-1.5">
                                                     <button v-for="preset in naturalStylePresets" :key="preset.id" type="button"
                                                         @click="applyNaturalStylePreset(preset.prompt)"
