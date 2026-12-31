@@ -8501,8 +8501,13 @@ const app = createApp({
             if (!snapshot.token) return;
             if (legacyAvatarFailureScopeToken !== snapshot.token
                 || legacyAvatarFailureScopeBaseUrl !== snapshot.baseUrl) return;
+            const activeUrls = new Set(characters.value.map(char => char?.avatar).filter(url => typeof url === 'string' && url));
             let earliestRetryAt = Infinity;
-            for (const entry of legacyAvatarRecoveryFailed.values()) {
+            for (const [url, entry] of legacyAvatarRecoveryFailed.entries()) {
+                if (!activeUrls.has(url)) {
+                    legacyAvatarRecoveryFailed.delete(url);
+                    continue;
+                }
                 if (!entry || entry.permanent) continue;
                 if (Number.isFinite(entry.retryAt)) {
                     earliestRetryAt = Math.min(earliestRetryAt, entry.retryAt);
@@ -8588,20 +8593,18 @@ const app = createApp({
                 const snapshot = getLegacySta1nRecoverySnapshot();
                 if (!snapshot.token) return;
                 syncLegacyAvatarFailureScope(snapshot);
-                const candidates = characters.value.filter(char => (
-                    char && isLegacyUrl(char.avatar, snapshot.baseUrl)
-                    && !shouldSkipLegacyAvatarUrl(char.avatar)
-                ));
+                const candidates = characters.value
+                    .filter(char => char && isLegacyUrl(char.avatar, snapshot.baseUrl) && !shouldSkipLegacyAvatarUrl(char.avatar))
+                    .map(char => ({ char, originalUrl: char.avatar }));
                 if (!candidates.length) return;
 
                 const appliedChanges = [];
                 try {
-                    for (const char of candidates) {
+                    for (const { char, originalUrl } of candidates) {
                         if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
                             legacyAvatarRecoveryRerun = true;
                             break;
                         }
-                        const originalUrl = char.avatar;
                         if (shouldSkipLegacyAvatarUrl(originalUrl)) continue;
                         if (!characters.value.includes(char) || char.avatar !== originalUrl) continue;
 
