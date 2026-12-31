@@ -600,3 +600,57 @@ test('sta1n-ai legacy baseUrl migrates on startup and restore while preserving c
     assert.equal(restored.imageProviders['sta1n-ai'].baseUrl, 'https://cdn.sta1n.cn/v1');
     assert.equal(restored.imageProviders['custom-relay'].baseUrl, 'https://sta1n.ai/v1');
 });
+
+test('legacy sta1n-nai /generate avatar URL matching, token rewrite, and raster validation', () => {
+    const providers = require('../assets/js/image-providers.js');
+    const legacy = 'https://nai.sta1n.cn/generate?tag=1girl%2C%20smile&token=old-tok&model=nai-diffusion-4-5-full&size=%E7%AB%96%E5%9B%BE&nocache=0';
+
+    assert.equal(providers.isLegacySta1nGenerateUrl(legacy), true);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/generate/?tag=cat'), true);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/generate?tag=cat', 'https://nai.sta1n.cn/'), true);
+    // Strict single canonical HTTPS origin binding: never match custom mirrors, HTTP, or userinfo URLs.
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://mirror.example.com/generate?tag=cat&token=old', 'https://mirror.example.com'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl(legacy, 'https://mirror.example.com'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl('http://nai.sta1n.cn/generate?tag=cat&token=old'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://user:pass@nai.sta1n.cn/generate?tag=cat&token=old'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://evil.example.com/generate?tag=cat&token=old'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl('https://nai.sta1n.cn/api/jobs/1/content?token=old'), false);
+    assert.equal(providers.isLegacySta1nGenerateUrl('data:image/png;base64,AAAA'), false);
+
+    // Preserves original encoding of non-token params and collapses encoded/bare/duplicate token fields.
+    assert.equal(
+        providers.rewriteLegacySta1nGenerateToken(legacy, 'new tok&1'),
+        'https://nai.sta1n.cn/generate?tag=1girl%2C%20smile&token=new%20tok%261&model=nai-diffusion-4-5-full&size=%E7%AB%96%E5%9B%BE&nocache=0'
+    );
+    assert.equal(
+        providers.rewriteLegacySta1nGenerateToken('https://nai.sta1n.cn/generate?tag=1girl%2C%20a&%74oken=old&TOKEN=older&token', 'fresh'),
+        'https://nai.sta1n.cn/generate?tag=1girl%2C%20a&token=fresh'
+    );
+    assert.equal(
+        providers.rewriteLegacySta1nGenerateToken('https://nai.sta1n.cn/generate?tag=1girl', 'abc'),
+        'https://nai.sta1n.cn/generate?tag=1girl&token=abc'
+    );
+    assert.equal(providers.rewriteLegacySta1nGenerateToken('https://evil.example.com/generate?tag=1girl&token=old', 'abc'), '');
+    assert.equal(providers.rewriteLegacySta1nGenerateToken(legacy, '   '), '');
+
+    const pngBytes = new Uint8Array([
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+        0, 0, 0, 0,
+        0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82
+    ]);
+    const truncatedPngBytes = new Uint8Array([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0]);
+    const jpgBytes = new Uint8Array([0xFF, 0xD8, 0xFF, 0xE0, 0, 0, 0, 0, 0, 0, 0xFF, 0xD9]);
+    const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0, 0, 0, 0, 0, 0x3B]);
+    const webpBytes = new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+    const svgBytes = new TextEncoder().encode('<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg"></svg>');
+
+    assert.equal(providers.detectRasterImageMime(pngBytes, 'image/png'), 'image/png');
+    assert.equal(providers.detectRasterImageMime(truncatedPngBytes, 'image/png'), '');
+    assert.equal(providers.detectRasterImageMime(jpgBytes, 'image/jpeg; charset=binary'), 'image/jpeg');
+    assert.equal(providers.detectRasterImageMime(gifBytes, 'image/gif'), 'image/gif');
+    assert.equal(providers.detectRasterImageMime(webpBytes, 'image/webp'), 'image/webp');
+    assert.equal(providers.detectRasterImageMime(svgBytes, 'image/svg+xml'), '');
+    assert.equal(providers.detectRasterImageMime(svgBytes, 'image/png'), '');
+    assert.equal(providers.detectRasterImageMime(pngBytes, 'image/svg+xml'), '');
+    assert.equal(providers.detectRasterImageMime(new Uint8Array([1, 2, 3]), 'image/png'), '');
+});

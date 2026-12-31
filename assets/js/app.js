@@ -8433,10 +8433,242 @@ const app = createApp({
 
         };
 
-        watch(() => imageProviderKeys['sta1n-nai'], () => {
+        const LEGACY_AVATAR_MAX_BYTES = 10 * 1024 * 1024;
+        const LEGACY_AVATAR_TIMEOUT_MS = 30000;
+        const LEGACY_AVATAR_TRANSIENT_RETRY_MS = 30000;
+        const legacyAvatarRecoveryFailed = new Map();
+        let legacyAvatarFailureScopeToken = '';
+        let legacyAvatarFailureScopeBaseUrl = '';
+        let legacyAvatarRecoveryPromise = null;
+        let legacyAvatarRecoveryRerun = false;
+
+        const getLegacySta1nRecoverySnapshot = () => ({
+            token: String(imageProviderKeys['sta1n-nai'] || '').trim(),
+            baseUrl: String(settings.imageProviders['sta1n-nai']?.baseUrl || '').trim()
+        });
+
+        const isSameLegacySta1nSnapshot = (a, b) => a.token === b.token && a.baseUrl === b.baseUrl;
+
+        const syncLegacyAvatarFailureScope = (snapshot) => {
+            if (legacyAvatarFailureScopeToken !== snapshot.token
+                || legacyAvatarFailureScopeBaseUrl !== snapshot.baseUrl) {
+                legacyAvatarRecoveryFailed.clear();
+                legacyAvatarFailureScopeToken = snapshot.token;
+                legacyAvatarFailureScopeBaseUrl = snapshot.baseUrl;
+            }
+        };
+
+        const shouldSkipLegacyAvatarUrl = (url) => {
+            const entry = legacyAvatarRecoveryFailed.get(url);
+            if (!entry) return false;
+            if (entry.permanent) return true;
+            return Date.now() < entry.retryAt;
+        };
+
+        const markLegacyAvatarFailure = (url, permanent = false) => {
+            legacyAvatarRecoveryFailed.set(url, {
+                permanent,
+                retryAt: permanent ? Infinity : Date.now() + LEGACY_AVATAR_TRANSIENT_RETRY_MS
+            });
+        };
+
+        const readResponseBytesWithLimit = async (response, maxBytes) => {
+            if (!response.body || typeof response.body.getReader !== 'function') {
+                const buffer = await response.arrayBuffer();
+                if (buffer.byteLength > maxBytes) throw new Error('LEGACY_AVATAR_TOO_LARGE');
+                return new Uint8Array(buffer);
+            }
+            const reader = response.body.getReader();
+            const chunks = [];
+            let total = 0;
+            try {
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+                    if (!value) continue;
+                    total += value.byteLength;
+                    if (total > maxBytes) {
+                        try { await reader.cancel(); } catch (_) { }
+                        throw new Error('LEGACY_AVATAR_TOO_LARGE');
+                    }
+                    chunks.push(value);
+                }
+            } finally {
+                try { reader.releaseLock(); } catch (_) { }
+            }
+            const merged = new Uint8Array(total);
+            let offset = 0;
+            for (const chunk of chunks) {
+                merged.set(chunk, offset);
+                offset += chunk.byteLength;
+            }
+            return merged;
+        };
+
+        const verifyDecodableImageBlob = async (blob) => {
+            if (typeof createImageBitmap === 'function') {
+                const bitmap = await createImageBitmap(blob);
+                try {
+                    return bitmap.width > 0 && bitmap.height > 0;
+                } finally {
+                    try { bitmap.close(); } catch (_) { }
+                }
+            }
+            return new Promise((resolve) => {
+                const url = URL.createObjectURL(blob);
+                const img = new Image();
+                const done = (ok) => {
+                    URL.revokeObjectURL(url);
+                    resolve(ok);
+                };
+                img.onload = () => done(img.naturalWidth > 0 && img.naturalHeight > 0);
+                img.onerror = () => done(false);
+                img.src = url;
+            });
+        };
+
+        const recoverLegacySta1nAvatars = async () => {
+            if (!_initComplete) return;
+            const initialSnapshot = getLegacySta1nRecoverySnapshot();
+            if (!initialSnapshot.token) return;
+            if (legacyAvatarRecoveryPromise) {
+                legacyAvatarRecoveryRerun = true;
+                return legacyAvatarRecoveryPromise;
+            }
+            const isLegacyUrl = RPHubImageProviders?.isLegacySta1nGenerateUrl;
+            const rewriteUrl = RPHubImageProviders?.rewriteLegacySta1nGenerateToken;
+            const detectMime = RPHubImageProviders?.detectRasterImageMime;
+            if (!isLegacyUrl || !rewriteUrl || !detectMime) return;
+
+            legacyAvatarRecoveryPromise = (async () => {
+                const snapshot = getLegacySta1nRecoverySnapshot();
+                if (!snapshot.token) return;
+                syncLegacyAvatarFailureScope(snapshot);
+                const candidates = characters.value.filter(char => (
+                    char && isLegacyUrl(char.avatar, snapshot.baseUrl)
+                    && !shouldSkipLegacyAvatarUrl(char.avatar)
+                ));
+                if (!candidates.length) return;
+
+                const appliedChanges = [];
+                try {
+                    for (const char of candidates) {
+                        if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                            legacyAvatarRecoveryRerun = true;
+                            break;
+                        }
+                        const originalUrl = char.avatar;
+                        if (shouldSkipLegacyAvatarUrl(originalUrl)) continue;
+                        if (!characters.value.includes(char) || char.avatar !== originalUrl) continue;
+
+                        const requestUrl = rewriteUrl(originalUrl, snapshot.token, snapshot.baseUrl);
+                        if (!requestUrl) {
+                            markLegacyAvatarFailure(originalUrl, true);
+                            continue;
+                        }
+
+                        const controller = new AbortController();
+                        const timeoutId = setTimeout(() => controller.abort(), LEGACY_AVATAR_TIMEOUT_MS);
+                        try {
+                            const response = await fetch(requestUrl, {
+                                method: 'GET',
+                                mode: 'cors',
+                                credentials: 'omit',
+                                redirect: 'error',
+                                signal: controller.signal
+                            });
+                            if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                                legacyAvatarRecoveryRerun = true;
+                                break;
+                            }
+                            if (!response.ok) {
+                                markLegacyAvatarFailure(originalUrl, response.status === 401 || response.status === 403);
+                                continue;
+                            }
+                            const contentLength = Number(response.headers.get('content-length') || 0);
+                            if (Number.isFinite(contentLength) && contentLength > LEGACY_AVATAR_MAX_BYTES) {
+                                markLegacyAvatarFailure(originalUrl, true);
+                                continue;
+                            }
+                            const contentType = response.headers.get('content-type') || '';
+                            const bytes = await readResponseBytesWithLimit(response, LEGACY_AVATAR_MAX_BYTES);
+                            if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                                legacyAvatarRecoveryRerun = true;
+                                break;
+                            }
+                            const mime = detectMime(bytes, contentType);
+                            if (!mime) {
+                                let isAuthError = false;
+                                if (contentType.toLowerCase().includes('svg') || bytes.length > 0) {
+                                    try {
+                                        const previewText = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 1024));
+                                        isAuthError = /(密钥无效|已被禁用|invalid\s*token|token\s*invalid|unauthorized)/i.test(previewText);
+                                    } catch (_) { }
+                                }
+                                markLegacyAvatarFailure(originalUrl, isAuthError);
+                                // Stop hammering the endpoint only on explicit authentication failures.
+                                if (isAuthError) break;
+                                continue;
+                            }
+                            const blob = new Blob([bytes], { type: mime });
+                            const decoded = await verifyDecodableImageBlob(blob);
+                            if (!decoded) {
+                                markLegacyAvatarFailure(originalUrl, false);
+                                continue;
+                            }
+                            const dataUrl = await cardUtils.blobToDataUrl(blob);
+                            if (!isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                                legacyAvatarRecoveryRerun = true;
+                                break;
+                            }
+                            if (!characters.value.includes(char) || char.avatar !== originalUrl) continue;
+                            char.avatar = dataUrl;
+                            appliedChanges.push({ char, originalUrl, dataUrl });
+                        } catch (error) {
+                            const permanent = error?.message === 'LEGACY_AVATAR_TOO_LARGE';
+                            if (isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot())) {
+                                markLegacyAvatarFailure(originalUrl, permanent);
+                            }
+                        } finally {
+                            clearTimeout(timeoutId);
+                        }
+                    }
+                } finally {
+                    if (appliedChanges.length > 0) {
+                        let committed = false;
+                        try {
+                            const result = await saveCharactersNow();
+                            committed = result !== false;
+                        } catch (error) {
+                            console.error('Save recovered avatars failed:', error);
+                        }
+                        if (committed) {
+                            showToast(`已自动修复并本地化 ${appliedChanges.length} 张角色卡封面`, 'success');
+                        } else {
+                            for (const change of appliedChanges) {
+                                if (change.char.avatar === change.dataUrl) {
+                                    change.char.avatar = change.originalUrl;
+                                }
+                            }
+                        }
+                    }
+                }
+            })().finally(() => {
+                legacyAvatarRecoveryPromise = null;
+                if (legacyAvatarRecoveryRerun) {
+                    legacyAvatarRecoveryRerun = false;
+                    void recoverLegacySta1nAvatars();
+                }
+            });
+
+            return legacyAvatarRecoveryPromise;
+        };
+
+        watch(() => [imageProviderKeys['sta1n-nai'], settings.imageProviders['sta1n-nai']?.baseUrl], () => {
             if (!_initComplete) return; // 恢复密钥时，全局资料还没有读完。
             saveData({ saveChat: false, saveCharacters: false });
             if (settings.imageProviderId === 'sta1n-nai') fetchQuota();
+            void recoverLegacySta1nAvatars();
         });
 
         const prepareLoadedChatHistoryForDisplay = (messages = []) => messages
@@ -10005,6 +10237,9 @@ const app = createApp({
 
             // Initial Status Check
             checkAllStatuses();
+
+            // Recover legacy STA1N /generate?token=... character avatars using the active local key.
+            void recoverLegacySta1nAvatars();
 
             // --- Mobile Keyboard Adaptation (VisualViewport) ---
             if (window.visualViewport) {
