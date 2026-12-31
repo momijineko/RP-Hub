@@ -186,6 +186,8 @@
             if (options.rawBody !== undefined && !('content-type' in nativeHeaders)) {
                 nativeHeaders['content-type'] = 'text/plain;charset=UTF-8';
             }
+            const connectTimeout = Number.isFinite(options.connectTimeout) && options.connectTimeout > 0 ? options.connectTimeout : 120000;
+            const readTimeout = Number.isFinite(options.readTimeout) && options.readTimeout > 0 ? options.readTimeout : 120000;
             const nativeRes = await requestNativeHttp(nativeHttp, {
                 url: url.href,
                 method,
@@ -193,8 +195,8 @@
                 ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
                 responseType: options.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
                 ...(disableRedirects ? { disableRedirects: true } : {}),
-                connectTimeout: 120000,
-                readTimeout: 120000
+                connectTimeout,
+                readTimeout
             }, signal);
             if (signal?.aborted) throw createAbortError();
             const status = nativeRes?.status;
@@ -661,6 +663,8 @@
             responseType: 'arraybuffer',
             redirect: init.redirect,
             disableRedirects: init.redirect === 'manual' || init.redirect === 'error',
+            connectTimeout: 30000,
+            readTimeout: 240000,
             browserFetch: () => fetch(input, init)
         };
 
