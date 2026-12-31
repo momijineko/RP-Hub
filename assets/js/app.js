@@ -8699,9 +8699,13 @@ const app = createApp({
                         if (committed) {
                             showToast(`已自动修复并本地化 ${appliedChanges.length} 张角色卡封面`, 'success');
                         } else {
+                            const snapshotStillMatches = isSameLegacySta1nSnapshot(snapshot, getLegacySta1nRecoverySnapshot());
                             for (const change of appliedChanges) {
                                 if (change.char.avatar === change.dataUrl) {
                                     change.char.avatar = change.originalUrl;
+                                    if (snapshotStillMatches && characters.value.includes(change.char)) {
+                                        markLegacyAvatarFailure(change.originalUrl, false);
+                                    }
                                 }
                             }
                         }
