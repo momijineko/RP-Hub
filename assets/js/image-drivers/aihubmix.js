@@ -519,6 +519,8 @@
         if (responseFormat) body.response_format = String(responseFormat);
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
+        const moderation = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
+        if (moderation === 'auto' || moderation === 'low') body.moderation = moderation;
         if (isPlainObject(params.extraBody)) {
             for (const [k, v] of Object.entries(params.extraBody)) {
                 if (k === 'model' || k === 'prompt' || k === 'n') continue;

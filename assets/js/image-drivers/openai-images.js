@@ -468,6 +468,8 @@
         if (responseFormat) body.response_format = String(responseFormat);
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
+        const moderation = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
+        if (moderation === 'auto' || moderation === 'low') body.moderation = moderation;
         const styleCandidates = [request.style, params.style];
         const style = styleCandidates.find(value => {
             if (typeof value !== 'string') return false;

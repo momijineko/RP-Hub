@@ -140,6 +140,35 @@ test('openai-images: responseFormat / quality / style / extraBody 透传与尺�
     assert.equal(body.n, 1);
 });
 
+test('openai-images & aihubmix: moderation 仅接受 auto/low，默认或非法值不传递', async () => {
+    const capture = async (driver, config, request = {}) => {
+        let body;
+        const fetchImpl = async (_url, opts) => {
+            body = JSON.parse(opts.body);
+            return makeResponse(200, { data: [{ b64_json: 'aGVsbG8=' }] });
+        };
+        await driver.generate(
+            { model: 'gpt-image-1', prompt: 'cat', ...request },
+            { config, key: 'sk-1234567890', fetchImpl }
+        );
+        return body;
+    };
+
+    const lowBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low' } });
+    assert.equal(lowBody.moderation, 'low');
+    const autoBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'AUTO' } });
+    assert.equal(autoBody.moderation, 'auto');
+    const emptyBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: '' } });
+    assert.equal('moderation' in emptyBody, false);
+    const invalidBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'strict' } });
+    assert.equal('moderation' in invalidBody, false);
+
+    const aihubLow = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } });
+    assert.equal(aihubLow.moderation, 'low');
+    const aihubDefault = await capture(aihubmixDriver, { providerId: 'aihubmix', params: {} });
+    assert.equal('moderation' in aihubDefault, false);
+});
+
 test('openai-images: url 响应下载不转发 Authorization 且 CORS 失败回退 imageUrl', async () => {
     const calls = [];
     const imageBytes = new Blob([Buffer.from('PNGDATA')], { type: 'image/png' });

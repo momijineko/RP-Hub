@@ -1981,6 +1981,16 @@
                                             </div>
                                         </template>
 
+                                        <!-- Content moderation for OpenAI Images / AIHubMix (GPT image models) -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
+                                            <label class="settings-label">内容审核 moderation（可选）</label>
+                                            <custom-select :model-value="activeImageProviderConfig.params?.moderation || ''"
+                                                @update:model-value="updateImageProviderParam('moderation', $event)"
+                                                :options="imageModerationOptions"
+                                                button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            <p class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型支持；默认不向接口传递该参数。</p>
+                                        </div>
+
                                         <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">

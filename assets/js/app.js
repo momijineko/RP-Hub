@@ -1126,6 +1126,11 @@ const app = createApp({
             { value: 'unified', label: '统一接口 /ai/v1（默认）' },
             { value: 'openai-legacy', label: '兼容接口 /v1' }
         ];
+        const imageModerationOptions = [
+            { value: '', label: '默认（不传递）' },
+            { value: 'auto', label: 'auto（标准审核）' },
+            { value: 'low', label: 'low（放宽审核）' }
+        ];
         const fetchedImageModels = ref([]);
         const fetchedImageModelOptions = computed(() => fetchedImageModels.value.map(id => ({ value: id, label: id })));
         const imageModelsLoading = ref(false);
@@ -1299,7 +1304,7 @@ const app = createApp({
         const updateImageProviderParam = (key, value) => {
             const providerId = settings.imageProviderId;
             const slot = ensureActiveImageProviderSlot();
-            if ((key === 'endpointOverride' || key === 'negativePrompt') && !String(value || '').trim()) {
+            if ((key === 'endpointOverride' || key === 'negativePrompt' || key === 'moderation') && !String(value || '').trim()) {
                 delete slot.params[key];
             } else {
                 slot.params[key] = value;
@@ -10616,7 +10621,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
