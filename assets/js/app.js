@@ -10651,7 +10651,7 @@ const app = createApp({
             showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
             modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
+            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
             aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
