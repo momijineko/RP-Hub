@@ -1131,6 +1131,17 @@ const app = createApp({
             { value: 'auto', label: 'auto（标准审核）' },
             { value: 'low', label: 'low（放宽审核）' }
         ];
+        const imageResolutionOptions = [
+            { value: '1k', label: '1K（默认）' },
+            { value: '2k', label: '2K' },
+            { value: '4k', label: '4K' }
+        ];
+        const activeImageSizeOptions = computed(() => {
+            if (activeImageProtocolDriver.value === 'openai-images' || activeImageProtocolDriver.value === 'aihubmix') {
+                return [{ value: 'auto', label: 'auto（自动）' }, ...imageSizeOptions];
+            }
+            return imageSizeOptions;
+        });
         const fetchedImageModels = ref([]);
         const fetchedImageModelOptions = computed(() => fetchedImageModels.value.map(id => ({ value: id, label: id })));
         const imageModelsLoading = ref(false);
@@ -1305,6 +1316,8 @@ const app = createApp({
             const providerId = settings.imageProviderId;
             const slot = ensureActiveImageProviderSlot();
             if ((key === 'endpointOverride' || key === 'negativePrompt' || key === 'moderation') && !String(value || '').trim()) {
+                delete slot.params[key];
+            } else if (key === 'resolution' && (!String(value || '').trim() || String(value).trim().toLowerCase() === '1k')) {
                 delete slot.params[key];
             } else {
                 slot.params[key] = value;
@@ -10640,7 +10653,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,

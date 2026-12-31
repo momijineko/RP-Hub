@@ -2015,7 +2015,16 @@
                                         <!-- Size for non-NAI (and custom sta1n-nai protocol) -->
                                         <div v-if="settings.imageProviderId !== 'sta1n-nai'" class="min-w-0">
                                             <label class="settings-label">生图比例</label>
-                                            <custom-select v-model="activeImageProviderConfig.size" :options="imageSizeOptions"
+                                            <custom-select v-model="activeImageProviderConfig.size" :options="activeImageSizeOptions"
+                                                button-class="settings-control" menu-class="text-sm"></custom-select>
+                                        </div>
+
+                                        <!-- Resolution tier for OpenAI Images / AIHubMix -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
+                                            <label class="settings-label">输出分辨率</label>
+                                            <custom-select :model-value="activeImageProviderConfig.params?.resolution || '1k'"
+                                                @update:model-value="updateImageProviderParam('resolution', $event)"
+                                                :options="imageResolutionOptions"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
                                         </div>
 

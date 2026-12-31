@@ -131,7 +131,7 @@ test('openai-images: responseFormat / quality / style / extraBody 透传与尺�
             fetchImpl
         }
     );
-    assert.equal(body.size, '832x1216');
+    assert.equal(body.size, '1024x1536');
     assert.equal(body.response_format, 'b64_json');
     assert.equal(body.quality, 'high');
     assert.equal(body.style, 'vivid');
@@ -167,6 +167,35 @@ test('openai-images & aihubmix: moderation 仅接受 auto/low，默认或非法�
     assert.equal(aihubLow.moderation, 'low');
     const aihubDefault = await capture(aihubmixDriver, { providerId: 'aihubmix', params: {} });
     assert.equal('moderation' in aihubDefault, false);
+});
+
+test('openai-images & aihubmix: auto 比例与 1K/2K/4K 分辨率档位映射', async () => {
+    const capture = async (driver, model, size, resolution) => {
+        let body;
+        const fetchImpl = async (_url, opts) => {
+            body = JSON.parse(opts.body);
+            return makeResponse(200, { data: [{ b64_json: 'aGVsbG8=' }] });
+        };
+        await driver.generate(
+            { model, prompt: 'cat', size },
+            { config: { baseUrl: 'https://api.example/v1', params: resolution ? { resolution } : {} }, key: 'sk-1234567890', fetchImpl }
+        );
+        return body.size;
+    };
+
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', 'auto', '1k'), 'auto');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '竖图', '1k'), '1024x1536');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '横图', '1k'), '1536x1024');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '方图', '1k'), '1024x1024');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '竖图', '2k'), '1536x2304');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '方图', '2k'), '2048x2048');
+    assert.equal(await capture(openaiDriver, 'gpt-image-1', '横图', '4k'), '3840x2560');
+    assert.equal(await capture(openaiDriver, 'flux-pro', '竖图', '1k'), '832x1216');
+    assert.equal(await capture(openaiDriver, 'flux-pro', '竖图', '2k'), '1408x2048');
+    assert.equal(await capture(openaiDriver, 'flux-pro', '方图', '4k'), '4096x4096');
+    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', 'auto', '2k'), 'auto');
+    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', '竖图', '1k'), '1024x1536');
+    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', '方图', '4k'), '4096x4096');
 });
 
 test('openai-images: url 响应下载不转发 Authorization 且 CORS 失败回退 imageUrl', async () => {

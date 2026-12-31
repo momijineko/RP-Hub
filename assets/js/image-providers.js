@@ -208,7 +208,8 @@
 
     const normalizeSize = (size) => {
         if (size === '横图' || size === '方图' || size === '竖图') return size;
-        const text = String(size || '');
+        const text = String(size || '').trim();
+        if (text.toLowerCase() === 'auto') return 'auto';
         return text.includes('横') ? '横图' : text.includes('方') ? '方图' : '竖图';
     };
 
