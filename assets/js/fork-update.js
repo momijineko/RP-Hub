@@ -2,14 +2,17 @@
 window.RPHubUpstreamUpdate = window.RPHubLatestUpdate;
 
 window.RPHubLatestUpdate = Object.freeze({
-    id: 10252,
-    forkVersion: '0.10.3',
-    title: 'RP-Hub 2.0.7 · 二开 0.10.3',
+    id: 10253,
+    forkVersion: '0.11.0',
+    title: 'RP-Hub 2.0.7 · 二开 0.11.0',
     content: `
-### RP-Hub 2.0.7 · 二开 0.10.3
+### RP-Hub 2.0.7 · 二开 0.11.0
 
-- 修复旧版角色卡封面显示为紫粉渐变「生成失败」占位图的问题：当角色卡封面仍使用旧版 \`https://nai.sta1n.cn/generate?tag=...&token=...\` 在线直链且原密钥已失效时，应用会在启动或更新 STA1N NAI 密钥后，自动使用当前有效密钥重新拉取封面并转为本地 \`data:image/...\` 图片保存。
-- 本地化后封面不再依赖旧在线链接或密钥，后续更换密钥或离线打开角色卡也能正常显示。
+- 在 OpenAI 兼容图像协议（openai-images） 与 AIHubMix 生图设置中新增「内容审核 moderation（可选）」选项，支持选择：
+- 默认（不传递该参数）
+- \`auto\`（标准审核）
+- \`low\`（放宽审核）
+- 底层仅在值为 \`auto\` 或 \`low\` 时向请求体写入 \`moderation\` 字段，未设置或非法值不发送，不影响现有及其他模型请求。
 
 #### 更新时间：2026/12/31
     `
