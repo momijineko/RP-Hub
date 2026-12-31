@@ -616,9 +616,15 @@
             delete body.aspect_ratio;
         } else if (finalSizeStr) {
             const derivedRatio = sizeToAspectRatio(finalSizeStr);
-            if (wantAspectRatio || 'aspect_ratio' in body) {
-                if (derivedRatio) body.aspect_ratio = derivedRatio;
-                else delete body.aspect_ratio;
+            if (derivedRatio && (wantAspectRatio || 'aspect_ratio' in body)) {
+                const sizeMatch = finalSizeStr.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+                const ratioMatch = String(body.aspect_ratio || '').trim().match(/^(\d+(?:\.\d+)?)\s*:\s*(\d+(?:\.\d+)?)$/);
+                const ratioMatchesSize = Boolean(
+                    sizeMatch && ratioMatch
+                    && Number(sizeMatch[2]) > 0 && Number(ratioMatch[2]) > 0
+                    && Math.abs(Number(sizeMatch[1]) / Number(sizeMatch[2]) - Number(ratioMatch[1]) / Number(ratioMatch[2])) < 0.01
+                );
+                if (!ratioMatchesSize) body.aspect_ratio = derivedRatio;
             }
         }
 
