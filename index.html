@@ -1782,7 +1782,8 @@
                                             </div>
                                             <div class="min-w-0">
                                                 <label class="settings-label">协议类型</label>
-                                                <custom-select v-model="activeImageProviderConfig.driver"
+                                                <custom-select :model-value="activeImageProviderConfig.driver"
+                                                    @update:model-value="onCustomDriverChange"
                                                     :options="imageDriverOptions" button-class="settings-control"
                                                     menu-class="text-sm"></custom-select>
                                             </div>
@@ -1813,7 +1814,8 @@
                                         <!-- ComfyUI API Workflow JSON -->
                                         <div v-if="activeImageProtocolDriver === 'comfyui'" class="min-w-0 md:col-span-2">
                                             <label class="settings-label">ComfyUI 工作流 JSON（API 格式）</label>
-                                            <textarea v-model="activeImageProviderConfig.params.workflow" rows="5"
+                                            <textarea :value="activeImageProviderConfig.params?.workflow || ''"
+                                                @input="updateImageProviderParam('workflow', $event.target.value)" rows="5"
                                                 class="settings-control font-mono text-xs resize-y custom-scrollbar"
                                                 placeholder="粘贴从 ComfyUI 导出的 API 格式工作流 JSON（Save (API Format)）"></textarea>
                                             <p class="mt-1 text-xs text-gray-500">提交前会做纯 JSON 安全校验，并自动识别 CLIPTextEncode、EmptyLatentImage、KSampler 与 CheckpointLoaderSimple 节点。</p>
@@ -1983,12 +1985,14 @@
 
                                         <!-- Content moderation for OpenAI Images / AIHubMix (GPT image models) -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
-                                            <label class="settings-label">内容审核</label>
+                                            <label id="image-moderation-label" class="settings-label">内容审核</label>
                                             <custom-select :model-value="activeImageProviderConfig.params?.moderation || ''"
                                                 @update:model-value="updateImageProviderParam('moderation', $event)"
                                                 :options="imageModerationOptions"
+                                                aria-labelledby="image-moderation-label"
+                                                aria-describedby="image-moderation-hint"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
-                                            <p class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型支持；默认不向接口传递该参数。</p>
+                                            <p id="image-moderation-hint" class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型支持；默认不向接口传递该参数。</p>
                                         </div>
 
                                         <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
@@ -2021,11 +2025,15 @@
 
                                         <!-- Resolution tier for OpenAI Images / AIHubMix -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
-                                            <label class="settings-label">输出分辨率</label>
+                                            <label id="image-resolution-label" class="settings-label">输出分辨率</label>
                                             <custom-select :model-value="activeImageProviderConfig.params?.resolution || '1k'"
                                                 @update:model-value="updateImageProviderParam('resolution', $event)"
                                                 :options="imageResolutionOptions"
+                                                :disabled="activeImageProviderConfig.size === 'auto'"
+                                                aria-labelledby="image-resolution-label"
+                                                :aria-describedby="activeImageProviderConfig.size === 'auto' ? 'image-resolution-auto-hint' : ''"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            <p v-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-auto-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
                                         </div>
 
                                         <!-- Image Size for sta1n-nai (original position/look) -->

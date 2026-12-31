@@ -677,6 +677,13 @@ test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly
         'whisper-1',
         'tts-1',
         'omni-moderation-latest',
+        'flux-general-en',
+        'flux-general-multi',
+        'stabilityai/sd-turbo',
+        'sd-v1-5',
+        'stable-image-ultra',
+        'wan2.6-t2i',
+        'gpt-4o-image',
         'gpt-image-1',
         'gpt-image-1.5',
         'gpt-image-1-mini',
@@ -691,9 +698,16 @@ test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly
         'gpt-image-1-moderation'
     ];
     assert.equal(isLikelyImageModelId('gpt-4o'), false);
+    assert.equal(isLikelyImageModelId('flux-general-en'), false);
+    assert.equal(isLikelyImageModelId('flux-general-multi'), false);
     assert.equal(isLikelyImageModelId('gpt-image-1'), true);
     assert.equal(isLikelyImageModelId('gpt-image-1-moderation'), false);
     assert.deepEqual(filterImageModelIds(raw), [
+        'stabilityai/sd-turbo',
+        'sd-v1-5',
+        'stable-image-ultra',
+        'wan2.6-t2i',
+        'gpt-4o-image',
         'gpt-image-1',
         'gpt-image-1.5',
         'gpt-image-1-mini',
@@ -706,4 +720,38 @@ test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly
         'seedream-3.0',
         'qwen-image'
     ]);
+});
+
+test('ComfyUI restore/migration ensures params is always a plain object and normalizes auto size by driver', () => {
+    const comfyDefault = providers.createDefaultProviderConfig('comfyui');
+    assert.deepEqual(comfyDefault.params, {});
+
+    const comfyNullParams = providers.createDefaultProviderConfig('comfyui', { params: null });
+    assert.deepEqual(comfyNullParams.params, {});
+
+    const { settingsPatch } = providers.migrateLegacyImageSettings({
+        imageProviderVersion: providers.IMAGE_PROVIDER_VERSION,
+        imageProviderId: 'comfyui',
+        imageProviders: {
+            'comfyui': { id: 'comfyui', driver: 'comfyui', baseUrl: 'http://127.0.0.1:8188', size: 'auto' },
+            'custom-comfy': { id: 'custom-comfy', driver: 'comfyui', baseUrl: 'http://127.0.0.1:8188', params: ['bad'], size: 'auto' },
+            'custom-openai': { id: 'custom-openai', driver: 'openai-images', baseUrl: 'https://api.example/v1', size: 'auto' },
+            'custom-aihub': { id: 'custom-aihub', driver: 'aihubmix', baseUrl: 'https://aihubmix.com/ai/v1', size: 'auto' },
+            'sd-webui': { id: 'sd-webui', driver: 'sd-webui', baseUrl: 'http://127.0.0.1:7860', size: 'auto' }
+        }
+    });
+
+    assert.deepEqual(settingsPatch.imageProviders['comfyui'].params, {});
+    assert.equal(settingsPatch.imageProviders['comfyui'].size, '竖图');
+    assert.deepEqual(settingsPatch.imageProviders['custom-comfy'].params, {});
+    assert.equal(settingsPatch.imageProviders['custom-comfy'].size, '竖图');
+    assert.equal(settingsPatch.imageProviders['sd-webui'].size, '竖图');
+    assert.equal(settingsPatch.imageProviders['custom-openai'].size, 'auto');
+    assert.equal(settingsPatch.imageProviders['custom-aihub'].size, 'auto');
+
+    assert.equal(providers.normalizeSize('auto', 'openai-images'), 'auto');
+    assert.equal(providers.normalizeSize('auto', 'aihubmix'), 'auto');
+    assert.equal(providers.normalizeSize('auto', 'comfyui'), '竖图');
+    assert.equal(providers.normalizeSize('auto', 'sta1n-nai'), '竖图');
+    assert.equal(providers.normalizeSize('auto'), 'auto');
 });

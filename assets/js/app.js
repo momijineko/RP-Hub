@@ -1296,8 +1296,27 @@ const app = createApp({
             onImageProviderSelectChange('sta1n-nai');
         };
 
+        const cancelActiveImageModelsFetch = () => {
+            imageModelsSeq += 1;
+            activeModelsAbortController?.abort();
+            activeModelsAbortController = null;
+            imageModelsLoading.value = false;
+            fetchedImageModels.value = [];
+        };
+
+        const onCustomDriverChange = (nextDriver) => {
+            const slot = ensureActiveImageProviderSlot();
+            slot.driver = nextDriver;
+            if (nextDriver !== 'openai-images' && nextDriver !== 'aihubmix'
+                && String(slot.size || '').trim().toLowerCase() === 'auto') {
+                slot.size = '竖图';
+            }
+            cancelActiveImageModelsFetch();
+        };
+
         const onCustomBaseUrlChange = (event) => {
             const id = settings.imageProviderId;
+            cancelActiveImageModelsFetch();
             if (revokeCustomKeyIfDomainChanged(id)) {
                 showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
             } else if (String(imageProviderKeys[id] || '').trim()) {
@@ -1310,6 +1329,7 @@ const app = createApp({
             const slot = ensureActiveImageProviderSlot();
             slot.params.endpointMode = mode;
             slot.baseUrl = mode === 'openai-legacy' ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1';
+            cancelActiveImageModelsFetch();
         };
 
         const updateImageProviderParam = (key, value) => {
@@ -1380,8 +1400,16 @@ const app = createApp({
             const providerId = settings.imageProviderId;
             ensureActiveImageProviderSlot();
             const snapshot = buildImageSnapshot(providerId);
-            const isCurrent = () => requestId === imageModelsSeq && epoch === providerEpoch
-                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            const startDriver = String(snapshot.driver || '');
+            const startBaseUrl = String(snapshot.baseUrl || '').trim();
+            const isCurrent = () => {
+                if (requestId !== imageModelsSeq || epoch !== providerEpoch
+                    || controller.signal.aborted || settings.imageProviderId !== providerId) return false;
+                const currentSlot = settings.imageProviders[providerId];
+                if (!currentSlot) return false;
+                return String(currentSlot.driver || '') === startDriver
+                    && String(currentSlot.baseUrl || '').trim() === startBaseUrl;
+            };
             imageModelsLoading.value = true;
             try {
                 const result = await imageGenerationService.listModels(providerId, { snapshot, signal: controller.signal });
@@ -10657,7 +10685,7 @@ const app = createApp({
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
-            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
+            onCustomDriverChange, onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
             apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, activeProtocolImageStyleOptions, naturalStylePresets, applyNaturalStylePreset, onActiveProtocolStyleChange, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,

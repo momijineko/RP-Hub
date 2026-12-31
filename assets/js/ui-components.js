@@ -34,6 +34,18 @@
             menuClass: {
                 type: [String, Array, Object],
                 default: ''
+            },
+            disabled: {
+                type: Boolean,
+                default: false
+            },
+            ariaLabelledby: {
+                type: String,
+                default: ''
+            },
+            ariaDescribedby: {
+                type: String,
+                default: ''
             }
         },
         emits: ['update:modelValue'],
@@ -93,10 +105,12 @@
             };
 
             const openMenu = () => {
+                if (props.disabled) return;
                 isOpen.value = true;
             };
 
             const toggleMenu = () => {
+                if (props.disabled) return;
                 if (isOpen.value) {
                     closeMenu();
                     return;
@@ -152,6 +166,10 @@
                 }
             });
 
+            watch(() => props.disabled, (disabled) => {
+                if (disabled) closeMenu();
+            });
+
             watch(() => props.options, () => {
                 if (isOpen.value) nextTick(updateMenuPosition);
             }, { deep: true });
@@ -176,8 +194,11 @@
                 <button
                     ref="triggerRef"
                     type="button"
+                    :disabled="disabled"
                     :aria-expanded="isOpen ? 'true' : 'false'"
                     aria-haspopup="listbox"
+                    :aria-labelledby="ariaLabelledby || null"
+                    :aria-describedby="ariaDescribedby || null"
                     :class="[
                         'relative flex w-full items-center justify-between gap-2 rounded-xl border border-gray-200 bg-white px-4 py-2.5 text-left text-sm font-medium text-gray-800 shadow-sm transition-all hover:border-gray-300 focus:border-primary-500 focus:outline-none focus:ring-2 focus:ring-primary-500/20 disabled:cursor-not-allowed disabled:opacity-60',
                         buttonClass

@@ -660,3 +660,118 @@ test('regression 4 (cross-layer): signed URL CORS failure propagates imageUrlStr
         assert.equal(reply.imageUrl, 'https://cdn.example.com/pics/cat.png');
     }
 });
+
+test('api-utils nativeFetch uses 240s connectTimeout on iOS and 30s connectTimeout on Android', async () => {
+    const apiUtilsSource = readFileSync(new URL('../assets/js/api-utils.js', import.meta.url), 'utf8');
+    const runPlatform = async (platform) => {
+        const nativeRequests = [];
+        const sandbox = {
+            URL,
+            Headers,
+            Response,
+            TextEncoder,
+            TextDecoder,
+            Uint8Array,
+            ArrayBuffer,
+            atob,
+            localStorage: { getItem: () => null, setItem: () => {} },
+            fetch: async () => { throw new TypeError('Failed to fetch'); },
+            window: {
+                location: { href: 'https://localhost/', origin: 'https://localhost' },
+                RPHubUtils: {
+                    extractApiErrorMessage: () => '',
+                    formatApiErrorMessage: e => String(e),
+                    getApiUsagePayload: () => null
+                },
+                RPHubCardUtils: {
+                    extractNativeReasoning: () => '',
+                    isNativeReasoningPart: () => false
+                },
+                Capacitor: {
+                    isNativePlatform: () => true,
+                    getPlatform: () => platform,
+                    Plugins: {
+                        CapacitorHttp: {
+                            request: async (opts) => {
+                                nativeRequests.push(opts);
+                                if (opts.method === 'OPTIONS') {
+                                    return { status: 405, headers: {}, data: '' };
+                                }
+                                return { status: 200, headers: { 'content-type': 'application/json' }, data: { ok: true } };
+                            }
+                        }
+                    }
+                }
+            }
+        };
+        vm.runInNewContext(apiUtilsSource, sandbox, { filename: 'api-utils.js' });
+        const res = await sandbox.window.RPHubApiClient.fetchWithNativeFallback('https://api.example.com/v1/images/generations', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ model: 'gpt-image-1', prompt: 'cat' })
+        });
+        assert.equal(res.status, 200);
+        return nativeRequests.find(req => req.method === 'POST');
+    };
+
+    const iosReq = await runPlatform('ios');
+    assert.equal(iosReq.connectTimeout, 240000);
+    assert.equal(iosReq.readTimeout, 240000);
+
+    const androidReq = await runPlatform('android');
+    assert.equal(androidReq.connectTimeout, 30000);
+    assert.equal(androidReq.readTimeout, 240000);
+});
+
+test('image-generation service forwards top-level resolution and moderation only when defined', async () => {
+    const received = [];
+    const stubDriver = {
+        id: 'stub-openai',
+        async generate(payload) {
+            received.push({
+                hasResolution: Object.prototype.hasOwnProperty.call(payload, 'resolution'),
+                resolution: payload.resolution,
+                hasModeration: Object.prototype.hasOwnProperty.call(payload, 'moderation'),
+                moderation: payload.moderation
+            });
+            return { status: 'done', blob: new Blob(['img'], { type: 'image/png' }), mimeType: 'image/png' };
+        }
+    };
+    const service = generationApi.createImageGenerationService({
+        drivers: { 'stub-openai': stubDriver },
+        providers: {
+            imageProviders: {
+                'sta1n-ai': { id: 'sta1n-ai', driver: 'stub-openai', baseUrl: 'https://cdn.sta1n.cn/v1' }
+            }
+        },
+        assets: null
+    });
+
+    await service.generate({
+        providerId: 'sta1n-ai',
+        model: 'gpt-image-1.5',
+        prompt: 'cat',
+        resolution: '4k',
+        moderation: 'low',
+        persistAsset: false
+    });
+    assert.deepEqual(received[0], {
+        hasResolution: true,
+        resolution: '4k',
+        hasModeration: true,
+        moderation: 'low'
+    });
+
+    await service.generate({
+        providerId: 'sta1n-ai',
+        model: 'gpt-image-1.5',
+        prompt: 'dog',
+        persistAsset: false
+    });
+    assert.deepEqual(received[1], {
+        hasResolution: false,
+        resolution: undefined,
+        hasModeration: false,
+        moderation: undefined
+    });
+});

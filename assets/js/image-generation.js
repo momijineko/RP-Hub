@@ -356,6 +356,8 @@
                 tag: request.prompt,
                 model: request.model || context.model,
                 size: request.size !== undefined ? request.size : context.size,
+                ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),
+                ...(request.moderation !== undefined ? { moderation: request.moderation } : {}),
                 artist,
                 artists: artist,
                 customArtists: request.customArtists !== undefined ? request.customArtists

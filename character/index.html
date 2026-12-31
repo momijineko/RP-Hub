@@ -1669,8 +1669,9 @@ You are carrying out a fictional character card creation and editing task. Act a
                     const requestId = (crypto.randomUUID ? crypto.randomUUID() : `req-${Date.now()}-${Math.random().toString(36).slice(2)}`);
                     const timer = setTimeout(() => {
                         workshopImagePending.delete(requestId);
+                        postToMainPage({ type: 'IMAGE_GENERATE_CANCEL', requestId });
                         resolve({ ok: false, error: '生图请求超时' });
-                    }, 180000);
+                    }, 270000);
                     workshopImagePending.set(requestId, { resolve, timer, characterId });
                     postToMainPage({
                         type: 'IMAGE_GENERATE_REQUEST',

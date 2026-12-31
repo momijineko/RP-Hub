@@ -18,11 +18,15 @@
         '方': '1024x1024',
         auto: 'auto'
     };
-    const GPT_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:gpt[-_]?image|chatgpt[-_]?image|dall[-_]?e)/i;
+    const DALLE_3_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?3(?:[-_/.:]|$)/i;
+    const GPT_IMAGE_1_MODEL_RE = /(?:^|[-_/.:])gpt[-_]?image[-_]?1(?![.\d])(?:[-_/.:]|$)/i;
+    const GPT_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:gpt[-_]?image|chatgpt[-_]?image)/i;
+    const DALLE_3_SIZES = { portrait: '1024x1792', landscape: '1792x1024', square: '1024x1024' };
+    const GPT_IMAGE_1_SIZES = { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' };
     const RESOLUTION_TIERS = {
         '1k': { default: { portrait: '832x1216', landscape: '1216x832', square: '1024x1024' }, gpt: { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' } },
         '2k': { default: { portrait: '1408x2048', landscape: '2048x1408', square: '2048x2048' }, gpt: { portrait: '1536x2304', landscape: '2304x1536', square: '2048x2048' } },
-        '4k': { default: { portrait: '2816x4096', landscape: '4096x2816', square: '4096x4096' }, gpt: { portrait: '2560x3840', landscape: '3840x2560', square: '4096x4096' } }
+        '4k': { default: { portrait: '2160x3840', landscape: '3840x2160', square: '2880x2880' }, gpt: { portrait: '2160x3840', landscape: '3840x2160', square: '2880x2880' } }
     };
     const DEFAULT_SIZE = '1024x1024';
 
@@ -207,6 +211,15 @@
         return result;
     }
 
+    function resolveSizePalette(resolution = '1k', model = '') {
+        const modelStr = String(model || '');
+        if (DALLE_3_MODEL_RE.test(modelStr)) return DALLE_3_SIZES;
+        if (GPT_IMAGE_1_MODEL_RE.test(modelStr)) return GPT_IMAGE_1_SIZES;
+        const tierKey = String(resolution || '1k').trim().toLowerCase();
+        const tier = RESOLUTION_TIERS[tierKey] || RESOLUTION_TIERS['1k'];
+        return GPT_IMAGE_MODEL_RE.test(modelStr) ? tier.gpt : tier.default;
+    }
+
     function normalizeSize(size, fallback = DEFAULT_SIZE, resolution = '1k', model = '') {
         if (size && typeof size === 'object') {
             const w = Number(size.width);
@@ -216,9 +229,7 @@
         const raw = String(size || '').trim();
         if (!raw) return fallback;
         if (raw.toLowerCase() === 'auto') return 'auto';
-        const tierKey = String(resolution || '1k').trim().toLowerCase();
-        const tier = RESOLUTION_TIERS[tierKey] || RESOLUTION_TIERS['1k'];
-        const palette = GPT_IMAGE_MODEL_RE.test(String(model || '')) ? tier.gpt : tier.default;
+        const palette = resolveSizePalette(resolution, model);
         if (raw === '竖图' || raw === '竖') return palette.portrait;
         if (raw === '横图' || raw === '横') return palette.landscape;
         if (raw === '方图' || raw === '方') return palette.square;
@@ -513,9 +524,9 @@
         const wantAspectRatio = params.useAspectRatio !== undefined
             ? Boolean(params.useAspectRatio)
             : endpoint.endpointMode !== 'openai-legacy';
+        const explicitAspectRatio = String(request.aspectRatio || request.aspect_ratio || params.aspectRatio || params.aspect_ratio || '').trim();
         if (wantAspectRatio) {
-            const aspectRatio = String(request.aspectRatio || request.aspect_ratio || params.aspectRatio || params.aspect_ratio || '').trim()
-                || sizeToAspectRatio(size);
+            const aspectRatio = explicitAspectRatio || sizeToAspectRatio(size);
             if (aspectRatio) body.aspect_ratio = aspectRatio;
         }
 
@@ -535,11 +546,30 @@
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
         const moderation = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
-        if (moderation === 'auto' || moderation === 'low') body.moderation = moderation;
-        if (isPlainObject(params.extraBody)) {
-            for (const [k, v] of Object.entries(params.extraBody)) {
+        if (GPT_IMAGE_MODEL_RE.test(model) && (moderation === 'auto' || moderation === 'low')) {
+            body.moderation = moderation;
+        }
+        const extraBody = isPlainObject(params.extraBody) ? params.extraBody : null;
+        const extraHasAspectRatio = Boolean(extraBody && Object.prototype.hasOwnProperty.call(extraBody, 'aspect_ratio'));
+        const extraHasSize = Boolean(extraBody && Object.prototype.hasOwnProperty.call(extraBody, 'size'));
+        if (extraBody) {
+            for (const [k, v] of Object.entries(extraBody)) {
                 if (k === 'model' || k === 'prompt' || k === 'n') continue;
                 body[k] = v;
+            }
+        }
+        if ('moderation' in body) {
+            const finalModeration = typeof body.moderation === 'string' ? body.moderation.trim().toLowerCase() : '';
+            if (finalModeration === 'auto' || finalModeration === 'low') body.moderation = finalModeration;
+            else delete body.moderation;
+        }
+        if (!extraHasAspectRatio) {
+            if (String(body.size || '').trim().toLowerCase() === 'auto') {
+                delete body.aspect_ratio;
+            } else if (wantAspectRatio) {
+                const finalRatio = (!extraHasSize && explicitAspectRatio) || sizeToAspectRatio(body.size);
+                if (finalRatio) body.aspect_ratio = finalRatio;
+                else delete body.aspect_ratio;
             }
         }
 

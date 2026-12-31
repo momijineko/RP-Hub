@@ -140,7 +140,7 @@ test('openai-images: responseFormat / quality / style / extraBody 透传与尺�
     assert.equal(body.n, 1);
 });
 
-test('openai-images & aihubmix: moderation 仅接受 auto/low，默认或非法值不传递', async () => {
+test('openai-images & aihubmix: moderation 仅对 GPT 模型传递且校验 extraBody 冲突', async () => {
     const capture = async (driver, config, request = {}) => {
         let body;
         const fetchImpl = async (_url, opts) => {
@@ -163,13 +163,62 @@ test('openai-images & aihubmix: moderation 仅接受 auto/low，默认或非法�
     const invalidBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'strict' } });
     assert.equal('moderation' in invalidBody, false);
 
+    // Non-GPT models (dall-e-3, flux-pro) must not receive moderation from params/request.
+    const dalleBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low' } }, { model: 'dall-e-3' });
+    assert.equal('moderation' in dalleBody, false);
+    const fluxBody = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low' } }, { model: 'flux-pro' });
+    assert.equal('moderation' in fluxBody, false);
+    const aihubFlux = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } }, { model: 'flux-pro' });
+    assert.equal('moderation' in aihubFlux, false);
+
+    // extraBody moderation validation: valid values normalized, invalid values stripped.
+    const extraValid = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'LOW' } } }, { model: 'flux-pro' });
+    assert.equal(extraValid.moderation, 'low');
+    const extraInvalid = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low', extraBody: { moderation: 'invalid' } } });
+    assert.equal('moderation' in extraInvalid, false);
+    const aihubExtraInvalid = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low', extraBody: { moderation: 123 } } });
+    assert.equal('moderation' in aihubExtraInvalid, false);
+
     const aihubLow = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } });
     assert.equal(aihubLow.moderation, 'low');
     const aihubDefault = await capture(aihubmixDriver, { providerId: 'aihubmix', params: {} });
     assert.equal('moderation' in aihubDefault, false);
+
+    // aihubmix extraBody size/aspect_ratio conflict reconciliation.
+    const aihubOverrideSquare = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { extraBody: { size: '1024x1024' } } },
+        { model: 'gpt-image-1.5', size: '竖图' }
+    );
+    assert.equal(aihubOverrideSquare.size, '1024x1024');
+    assert.equal(aihubOverrideSquare.aspect_ratio, '1:1');
+
+    const aihubOverrideAuto = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { extraBody: { size: 'auto' } } },
+        { model: 'gpt-image-1.5', size: '竖图' }
+    );
+    assert.equal(aihubOverrideAuto.size, 'auto');
+    assert.equal('aspect_ratio' in aihubOverrideAuto, false);
+
+    const aihubDirectAuto = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: {} },
+        { model: 'gpt-image-1.5', size: 'auto' }
+    );
+    assert.equal(aihubDirectAuto.size, 'auto');
+    assert.equal('aspect_ratio' in aihubDirectAuto, false);
+
+    const aihubExplicitExtraRatio = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { extraBody: { size: '1024x1024', aspect_ratio: '16:9' } } },
+        { model: 'gpt-image-1.5', size: '竖图' }
+    );
+    assert.equal(aihubExplicitExtraRatio.size, '1024x1024');
+    assert.equal(aihubExplicitExtraRatio.aspect_ratio, '16:9');
 });
 
-test('openai-images & aihubmix: auto 比例与 1K/2K/4K 分辨率档位映射', async () => {
+test('openai-images & aihubmix: auto 比例与模型尺寸表（满足 OpenAI 4K 上限）', async () => {
     const capture = async (driver, model, size, resolution) => {
         let body;
         const fetchImpl = async (_url, opts) => {
@@ -183,19 +232,68 @@ test('openai-images & aihubmix: auto 比例与 1K/2K/4K 分辨率档位映射', 
         return body.size;
     };
 
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', 'auto', '1k'), 'auto');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '竖图', '1k'), '1024x1536');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '横图', '1k'), '1536x1024');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '方图', '1k'), '1024x1024');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '竖图', '2k'), '1536x2304');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '方图', '2k'), '2048x2048');
-    assert.equal(await capture(openaiDriver, 'gpt-image-1', '横图', '4k'), '3840x2560');
-    assert.equal(await capture(openaiDriver, 'flux-pro', '竖图', '1k'), '832x1216');
-    assert.equal(await capture(openaiDriver, 'flux-pro', '竖图', '2k'), '1408x2048');
-    assert.equal(await capture(openaiDriver, 'flux-pro', '方图', '4k'), '4096x4096');
-    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', 'auto', '2k'), 'auto');
-    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', '竖图', '1k'), '1024x1536');
-    assert.equal(await capture(aihubmixDriver, 'gpt-image-1', '方图', '4k'), '4096x4096');
+    const assertWithinOpenAILimits = (sizeStr) => {
+        const m = String(sizeStr).match(/^(\d+)x(\d+)$/);
+        assert.ok(m, `expected WxH, got ${sizeStr}`);
+        const w = Number(m[1]);
+        const h = Number(m[2]);
+        assert.ok(Math.max(w, h) <= 3840, `${sizeStr} exceeds max edge 3840`);
+        assert.ok(w * h <= 8294400, `${sizeStr} (${w * h}px) exceeds max pixels 8,294,400`);
+    };
+
+    for (const driver of [openaiDriver, aihubmixDriver]) {
+        // dall-e-3: fixed sizes regardless of resolution tier
+        for (const tier of ['1k', '2k', '4k']) {
+            assert.equal(await capture(driver, 'dall-e-3', '竖图', tier), '1024x1792');
+            assert.equal(await capture(driver, 'dall-e-3', '横图', tier), '1792x1024');
+            assert.equal(await capture(driver, 'dall-e-3', '方图', tier), '1024x1024');
+        }
+
+        // gpt-image-1 (not 1.5 / 2): fixed 1K sizes + auto
+        assert.equal(await capture(driver, 'gpt-image-1', 'auto', '2k'), 'auto');
+        for (const tier of ['1k', '2k', '4k']) {
+            assert.equal(await capture(driver, 'gpt-image-1', '竖图', tier), '1024x1536');
+            assert.equal(await capture(driver, 'gpt-image-1', '横图', tier), '1536x1024');
+            assert.equal(await capture(driver, 'gpt-image-1', '方图', tier), '1024x1024');
+        }
+
+        // gpt-image-1.5 / gpt-image-2 / chatgpt-image-latest: 1k / 2k / 4k custom tiers
+        for (const gptModel of ['gpt-image-1.5', 'gpt-image-2', 'chatgpt-image-latest']) {
+            assert.equal(await capture(driver, gptModel, 'auto', '4k'), 'auto');
+            assert.equal(await capture(driver, gptModel, '竖图', '1k'), '1024x1536');
+            assert.equal(await capture(driver, gptModel, '横图', '1k'), '1536x1024');
+            assert.equal(await capture(driver, gptModel, '方图', '1k'), '1024x1024');
+            assert.equal(await capture(driver, gptModel, '竖图', '2k'), '1536x2304');
+            assert.equal(await capture(driver, gptModel, '横图', '2k'), '2304x1536');
+            assert.equal(await capture(driver, gptModel, '方图', '2k'), '2048x2048');
+            const p4k = await capture(driver, gptModel, '竖图', '4k');
+            const l4k = await capture(driver, gptModel, '横图', '4k');
+            const s4k = await capture(driver, gptModel, '方图', '4k');
+            assert.equal(p4k, '2160x3840');
+            assert.equal(l4k, '3840x2160');
+            assert.equal(s4k, '2880x2880');
+            assertWithinOpenAILimits(p4k);
+            assertWithinOpenAILimits(l4k);
+            assertWithinOpenAILimits(s4k);
+        }
+
+        // Other compatible models (flux-pro)
+        assert.equal(await capture(driver, 'flux-pro', '竖图', '1k'), '832x1216');
+        assert.equal(await capture(driver, 'flux-pro', '横图', '1k'), '1216x832');
+        assert.equal(await capture(driver, 'flux-pro', '方图', '1k'), '1024x1024');
+        assert.equal(await capture(driver, 'flux-pro', '竖图', '2k'), '1408x2048');
+        assert.equal(await capture(driver, 'flux-pro', '横图', '2k'), '2048x1408');
+        assert.equal(await capture(driver, 'flux-pro', '方图', '2k'), '2048x2048');
+        const fp4k = await capture(driver, 'flux-pro', '竖图', '4k');
+        const fl4k = await capture(driver, 'flux-pro', '横图', '4k');
+        const fs4k = await capture(driver, 'flux-pro', '方图', '4k');
+        assert.equal(fp4k, '2160x3840');
+        assert.equal(fl4k, '3840x2160');
+        assert.equal(fs4k, '2880x2880');
+        assertWithinOpenAILimits(fp4k);
+        assertWithinOpenAILimits(fl4k);
+        assertWithinOpenAILimits(fs4k);
+    }
 });
 
 test('openai-images: url 响应下载不转发 Authorization 且 CORS 失败回退 imageUrl', async () => {
