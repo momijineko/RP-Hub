@@ -23,6 +23,8 @@
     const DALLE_2_SIZES = { portrait: '1024x1024', landscape: '1024x1024', square: '1024x1024' };
     const DALLE_3_SIZES = { portrait: '1024x1792', landscape: '1792x1024', square: '1024x1024' };
     const GPT_IMAGE_1_SIZES = { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' };
+    const DALLE_3_ALLOWED_SIZES = new Set(['1024x1024', '1024x1792', '1792x1024']);
+    const GPT_IMAGE_1_ALLOWED_SIZES = new Set(['1024x1024', '1024x1536', '1536x1024']);
     const RESOLUTION_TIERS = {
         '1k': { default: { portrait: '832x1216', landscape: '1216x832', square: '1024x1024' }, gpt: { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' } },
         '2k': { default: { portrait: '1408x2048', landscape: '2048x1408', square: '2048x2048' }, gpt: { portrait: '1536x2304', landscape: '2304x1536', square: '2048x2048' } },
@@ -198,29 +200,69 @@
         return GPT_IMAGE_MODEL_RE.test(modelStr) ? tier.gpt : tier.default;
     }
 
+    function clampSizeForModel(value, modelStr) {
+        if (DALLE_2_MODEL_RE.test(modelStr)) return '1024x1024';
+        const isDalle3 = DALLE_3_MODEL_RE.test(modelStr);
+        const isGptImage1 = !isDalle3 && GPT_IMAGE_1_MODEL_RE.test(modelStr);
+        if (!isDalle3 && !isGptImage1) return value;
+
+        const str = String(value || '').trim();
+        if (str.toLowerCase() === 'auto') {
+            return isDalle3 ? '1024x1024' : 'auto';
+        }
+        if (isDalle3 && DALLE_3_ALLOWED_SIZES.has(str)) return str;
+        if (isGptImage1 && GPT_IMAGE_1_ALLOWED_SIZES.has(str)) return str;
+
+        const match = str.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+        if (match) {
+            const w = Number(match[1]);
+            const h = Number(match[2]);
+            if (w > h) return isDalle3 ? DALLE_3_SIZES.landscape : GPT_IMAGE_1_SIZES.landscape;
+            if (h > w) return isDalle3 ? DALLE_3_SIZES.portrait : GPT_IMAGE_1_SIZES.portrait;
+        }
+        return '1024x1024';
+    }
+
     function normalizeSize(size, fallback = DEFAULT_SIZE, resolution = '1k', model = '') {
         const modelStr = String(model || '');
         if (DALLE_2_MODEL_RE.test(modelStr)) return '1024x1024';
+        let resolved;
         if (size && typeof size === 'object') {
             const w = Number(size.width);
             const h = Number(size.height);
-            if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return `${Math.round(w)}x${Math.round(h)}`;
+            if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+                resolved = `${Math.round(w)}x${Math.round(h)}`;
+            } else {
+                resolved = fallback;
+            }
+        } else {
+            const raw = String(size || '').trim();
+            if (!raw) {
+                resolved = fallback;
+            } else if (raw.toLowerCase() === 'auto') {
+                resolved = 'auto';
+            } else {
+                const palette = resolveSizePalette(resolution, model);
+                if (raw === '竖图' || raw === '竖') resolved = palette.portrait;
+                else if (raw === '横图' || raw === '横') resolved = palette.landscape;
+                else if (raw === '方图' || raw === '方') resolved = palette.square;
+                else if (SIZE_PRESETS[raw]) resolved = SIZE_PRESETS[raw];
+                else {
+                    const match = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+                    resolved = match ? `${Number(match[1])}x${Number(match[2])}` : raw;
+                }
+            }
         }
-        const raw = String(size || '').trim();
-        if (!raw) return fallback;
-        const lower = raw.toLowerCase();
-        if (lower === 'auto') {
-            if (DALLE_3_MODEL_RE.test(modelStr)) return '1024x1024';
-            return 'auto';
+        return clampSizeForModel(resolved, modelStr);
+    }
+
+    function resolveValidModeration(...candidates) {
+        for (const candidate of candidates) {
+            if (typeof candidate !== 'string') continue;
+            const normalized = candidate.trim().toLowerCase();
+            if (normalized === 'auto' || normalized === 'low') return normalized;
         }
-        const palette = resolveSizePalette(resolution, model);
-        if (raw === '竖图' || raw === '竖') return palette.portrait;
-        if (raw === '横图' || raw === '横') return palette.landscape;
-        if (raw === '方图' || raw === '方') return palette.square;
-        if (SIZE_PRESETS[raw]) return SIZE_PRESETS[raw];
-        const match = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
-        if (match) return `${Number(match[1])}x${Number(match[2])}`;
-        return raw;
+        return '';
     }
 
     function resolveContext(context = {}) {
@@ -504,11 +546,6 @@
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
         const isGptImageModel = GPT_IMAGE_MODEL_RE.test(model);
-        const explicitModerationRaw = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
-        const explicitModeration = (explicitModerationRaw === 'auto' || explicitModerationRaw === 'low') ? explicitModerationRaw : '';
-        if (isGptImageModel && explicitModeration) {
-            body.moderation = explicitModeration;
-        }
         const styleCandidates = [request.style, params.style];
         const style = styleCandidates.find(value => {
             if (typeof value !== 'string') return false;
@@ -516,20 +553,24 @@
             return trimmed !== '' && !NAI_INTERNAL_STYLE_KEYS.has(trimmed);
         });
         if (style) body.style = style.trim();
-        if (isPlainObject(params.extraBody)) {
-            for (const [k, v] of Object.entries(params.extraBody)) {
+        const extraBody = isPlainObject(params.extraBody) ? params.extraBody : null;
+        if (extraBody) {
+            for (const [k, v] of Object.entries(extraBody)) {
                 if (k === 'model' || k === 'prompt' || k === 'n') continue;
                 if (k === 'style' && typeof v === 'string' && NAI_INTERNAL_STYLE_KEYS.has(v.trim())) continue;
                 body[k] = v;
             }
         }
+        body.size = normalizeSize(body.size, DEFAULT_SIZE, resolution, model);
         if (!isGptImageModel) {
             delete body.moderation;
-        } else if (explicitModeration) {
-            body.moderation = explicitModeration;
-        } else if ('moderation' in body) {
-            const finalModeration = typeof body.moderation === 'string' ? body.moderation.trim().toLowerCase() : '';
-            if (finalModeration === 'auto' || finalModeration === 'low') body.moderation = finalModeration;
+        } else {
+            const resolvedModeration = resolveValidModeration(
+                request.moderation,
+                params.moderation,
+                extraBody?.moderation
+            );
+            if (resolvedModeration) body.moderation = resolvedModeration;
             else delete body.moderation;
         }
 

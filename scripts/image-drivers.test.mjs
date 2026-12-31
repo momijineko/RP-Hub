@@ -196,10 +196,104 @@ test('openai-images & aihubmix: moderation 仅对 GPT 模型传递且校验 extr
     const aihubExplicitBeatsExtra = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low', extraBody: { moderation: 'auto' } } });
     assert.equal(aihubExplicitBeatsExtra.moderation, 'low');
 
+    // Priority fallback: [request.moderation, params.moderation, params.extraBody?.moderation] picks first valid value.
+    for (const [driver, cfgBase] of [
+        [openaiDriver, { baseUrl: 'https://api.example/v1' }],
+        [aihubmixDriver, { providerId: 'aihubmix' }]
+    ]) {
+        const invalidReqFallsBackToParams = await capture(
+            driver,
+            { ...cfgBase, params: { moderation: ' LOW ', extraBody: { moderation: 'auto' } } },
+            { moderation: 'strict' }
+        );
+        assert.equal(invalidReqFallsBackToParams.moderation, 'low');
+
+        const emptyReqFallsBackToParams = await capture(
+            driver,
+            { ...cfgBase, params: { moderation: 'low', extraBody: { moderation: 'auto' } } },
+            { moderation: '' }
+        );
+        assert.equal(emptyReqFallsBackToParams.moderation, 'low');
+
+        const invalidReqAndParamsFallsBackToExtra = await capture(
+            driver,
+            { ...cfgBase, params: { moderation: 'strict', extraBody: { moderation: ' AUTO ' } } },
+            { moderation: 42 }
+        );
+        assert.equal(invalidReqAndParamsFallsBackToExtra.moderation, 'auto');
+
+        const allInvalidDeleted = await capture(
+            driver,
+            { ...cfgBase, params: { moderation: 'bad', extraBody: { moderation: 'nope' } } },
+            { moderation: 'invalid' }
+        );
+        assert.equal('moderation' in allInvalidDeleted, false);
+
+        const nonGptAlwaysDeleted = await capture(
+            driver,
+            { ...cfgBase, params: { moderation: 'low', extraBody: { moderation: 'auto' } } },
+            { model: 'dall-e-2', moderation: 'low' }
+        );
+        assert.equal('moderation' in nonGptAlwaysDeleted, false);
+    }
+
     const aihubLow = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } });
     assert.equal(aihubLow.moderation, 'low');
     const aihubDefault = await capture(aihubmixDriver, { providerId: 'aihubmix', params: {} });
     assert.equal('moderation' in aihubDefault, false);
+
+    // extraBody.size re-normalization per model (both drivers)
+    for (const [driver, cfgBase] of [
+        [openaiDriver, { baseUrl: 'https://api.example/v1' }],
+        [aihubmixDriver, { providerId: 'aihubmix' }]
+    ]) {
+        const dalle3ExtraAuto = await capture(
+            driver,
+            { ...cfgBase, params: { extraBody: { size: 'auto' } } },
+            { model: 'dall-e-3', size: '竖图' }
+        );
+        assert.equal(dalle3ExtraAuto.size, '1024x1024');
+        if (driver === aihubmixDriver) assert.equal(dalle3ExtraAuto.aspect_ratio, '1:1');
+
+        const dalle2Extra2k = await capture(
+            driver,
+            { ...cfgBase, params: { extraBody: { size: '2048x2048' } } },
+            { model: 'dall-e-2', size: '竖图' }
+        );
+        assert.equal(dalle2Extra2k.size, '1024x1024');
+        if (driver === aihubmixDriver) assert.equal(dalle2Extra2k.aspect_ratio, '1:1');
+
+        const dalle3ExtraCustomLandscape = await capture(
+            driver,
+            { ...cfgBase, params: { extraBody: { size: '1600x900' } } },
+            { model: 'dall-e-3', size: '方图' }
+        );
+        assert.equal(dalle3ExtraCustomLandscape.size, '1792x1024');
+
+        const gpt1Extra2k = await capture(
+            driver,
+            { ...cfgBase, params: { extraBody: { size: '2048x2048' } } },
+            { model: 'gpt-image-1', size: '竖图' }
+        );
+        assert.equal(gpt1Extra2k.size, '1024x1024');
+    }
+
+    // aihubmix size/aspect_ratio consistency (params & extraBody)
+    const aihubParamsRatioConflict = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { aspect_ratio: '16:9' } },
+        { model: 'flux-pro', size: '1024x1024' }
+    );
+    assert.equal(aihubParamsRatioConflict.size, '1024x1024');
+    assert.equal(aihubParamsRatioConflict.aspect_ratio, '1:1');
+
+    const aihubLegacyExtraRatioConflict = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { endpointMode: 'openai-legacy', extraBody: { aspect_ratio: '16:9' } } },
+        { model: 'flux-pro', size: '1024x1024' }
+    );
+    assert.equal(aihubLegacyExtraRatioConflict.size, '1024x1024');
+    assert.equal(aihubLegacyExtraRatioConflict.aspect_ratio, '1:1');
 
     // aihubmix extraBody size/aspect_ratio conflict reconciliation.
     const aihubOverrideSquare = await capture(
@@ -320,6 +414,37 @@ test('openai-images & aihubmix: auto 比例与模型尺寸表（满足 OpenAI 4K
             assertWithinOpenAILimits(l4k);
             assertWithinOpenAILimits(s4k);
         }
+
+        // Explicit WxH strings and { width, height } objects are clamped for fixed-size models
+        assert.equal(await capture(driver, 'dall-e-2', '2048x2048', '2k'), '1024x1024');
+        assert.equal(await capture(driver, 'dall-e-2', '1024x1792', '1k'), '1024x1024');
+        assert.equal(await capture(driver, 'dall-e-2', { width: 1600, height: 900 }, '1k'), '1024x1024');
+
+        assert.equal(await capture(driver, 'dall-e-3', '1024x1024', '1k'), '1024x1024');
+        assert.equal(await capture(driver, 'dall-e-3', '1024x1792', '1k'), '1024x1792');
+        assert.equal(await capture(driver, 'dall-e-3', '1792x1024', '1k'), '1792x1024');
+        assert.equal(await capture(driver, 'dall-e-3', '832x1216', '1k'), '1024x1792');
+        assert.equal(await capture(driver, 'dall-e-3', '1216x832', '1k'), '1792x1024');
+        assert.equal(await capture(driver, 'dall-e-3', '2048x2048', '2k'), '1024x1024');
+        assert.equal(await capture(driver, 'dall-e-3', { width: 800, height: 1200 }, '1k'), '1024x1792');
+        assert.equal(await capture(driver, 'dall-e-3', { width: 1600, height: 900 }, '1k'), '1792x1024');
+        assert.equal(await capture(driver, 'dall-e-3', { width: 512, height: 512 }, '1k'), '1024x1024');
+
+        for (const fixedGptModel of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5']) {
+            assert.equal(await capture(driver, fixedGptModel, '1024x1024', '1k'), '1024x1024');
+            assert.equal(await capture(driver, fixedGptModel, '1024x1536', '1k'), '1024x1536');
+            assert.equal(await capture(driver, fixedGptModel, '1536x1024', '1k'), '1536x1024');
+            assert.equal(await capture(driver, fixedGptModel, '832x1216', '1k'), '1024x1536');
+            assert.equal(await capture(driver, fixedGptModel, '1216x832', '1k'), '1536x1024');
+            assert.equal(await capture(driver, fixedGptModel, '2048x2048', '2k'), '1024x1024');
+            assert.equal(await capture(driver, fixedGptModel, { width: 800, height: 1200 }, '1k'), '1024x1536');
+            assert.equal(await capture(driver, fixedGptModel, { width: 1600, height: 900 }, '1k'), '1536x1024');
+            assert.equal(await capture(driver, fixedGptModel, { width: 512, height: 512 }, '1k'), '1024x1024');
+        }
+
+        // Non-fixed models preserve explicit WxH and { width, height }
+        assert.equal(await capture(driver, 'gpt-image-2', '832x1216', '1k'), '832x1216');
+        assert.equal(await capture(driver, 'flux-pro', { width: 1600, height: 900 }, '1k'), '1600x900');
 
         // Other compatible models (flux-pro)
         assert.equal(await capture(driver, 'flux-pro', '竖图', '1k'), '832x1216');
@@ -544,18 +669,19 @@ test('aihubmix: negative_prompt / seed / aspect_ratio / size 透传与 customArt
     );
     assert.equal(res.status, 'done');
     assert.equal(sent.prompt, 'artist:foo, masterpiece, 1girl, solo');
-    assert.equal(sent.size, '832x1216');
+    assert.equal(sent.size, '1024x1536');
     assert.equal(sent.aspect_ratio, '2:3');
     assert.equal(sent.negative_prompt, 'low quality, bad hands');
     assert.equal(sent.seed, 42);
     assert.equal(sent.n, 1);
 
-    // 显式 aspectRatio、非法 seed 忽略、空 negative_prompt 不传
+    // 显式冲突 aspectRatio 被最终 size 覆盖、非法 seed 忽略、空 negative_prompt 不传
     await aihubmixDriver.generate(
         { model: 'flux', prompt: 'landscape', size: '1024x1024', aspectRatio: '16:9', seed: 'not-a-number', negativePrompt: '   ' },
-        { config: {}, key: 'sk-key-1234567890', fetchImpl }
+        { config: { params: { aspect_ratio: '16:9' } }, key: 'sk-key-1234567890', fetchImpl }
     );
-    assert.equal(sent.aspect_ratio, '16:9');
+    assert.equal(sent.size, '1024x1024');
+    assert.equal(sent.aspect_ratio, '1:1');
     assert.equal('seed' in sent, false);
     assert.equal('negative_prompt' in sent, false);
 });

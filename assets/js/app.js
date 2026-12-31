@@ -1136,7 +1136,9 @@ const app = createApp({
             { value: '2k', label: '2K' },
             { value: '4k', label: '4K' }
         ];
+        const DALLE_IMAGE_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?[23](?![.\d])(?:[-_/.:]|$)/i;
         const FIXED_SIZE_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:dall[-_]?e[-_]?[23]|gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?)(?![.\d])(?:[-_/.:]|$)/i;
+        const isDalleImageModel = computed(() => DALLE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
         const isFixedSizeImageModel = computed(() => FIXED_SIZE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
         const isImageResolutionDisabled = computed(() => activeImageProviderConfig.value?.size === 'auto' || isFixedSizeImageModel.value);
         const activeImageSizeOptions = computed(() => {
@@ -10684,7 +10686,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,

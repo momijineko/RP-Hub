@@ -775,3 +775,32 @@ test('image-generation service forwards top-level resolution and moderation only
         moderation: undefined
     });
 });
+
+test('index.html and app.js show DALL-E 1024x1024 fallback hint when size is auto', () => {
+    const indexHtml = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
+    const appJs = readFileSync(new URL('../assets/js/app.js', import.meta.url), 'utf8');
+
+    assert.match(appJs, /const\s+DALLE_IMAGE_MODEL_RE\s*=/);
+    assert.match(appJs, /const\s+isDalleImageModel\s*=\s*computed\(/);
+    assert.match(appJs, /\bisDalleImageModel,\s*isFixedSizeImageModel,\s*isImageResolutionDisabled\b/);
+
+    const reMatch = appJs.match(/const\s+DALLE_IMAGE_MODEL_RE\s*=\s*(\/[^;]+\/[a-z]*);/);
+    assert.ok(reMatch, 'DALLE_IMAGE_MODEL_RE definition should exist in app.js');
+    const dalleRe = new Function(`return ${reMatch[1]};`)();
+    assert.equal(dalleRe.test('dall-e-2'), true);
+    assert.equal(dalleRe.test('dall-e-3'), true);
+    assert.equal(dalleRe.test('openai/dall-e-3'), true);
+    assert.equal(dalleRe.test('gpt-image-1'), false);
+    assert.equal(dalleRe.test('gpt-image-1.5'), false);
+    assert.equal(dalleRe.test('flux-pro'), false);
+
+    assert.ok(
+        indexHtml.includes(`v-if="activeImageProviderConfig.size === 'auto' && isDalleImageModel"`),
+        'index.html should branch auto resolution hint for DALL-E models'
+    );
+    const dalleHintMatch = indexHtml.match(/<p\s+v-if="activeImageProviderConfig\.size === 'auto' && isDalleImageModel"[^>]*>([^<]+)<\/p>/);
+    assert.ok(dalleHintMatch, 'DALL-E auto hint paragraph should exist');
+    assert.ok(dalleHintMatch[1].includes('不支持自动比例'), 'DALL-E auto hint should state auto ratio is unsupported');
+    assert.ok(dalleHintMatch[1].includes('1024×1024'), 'DALL-E auto hint should mention 1024×1024');
+    assert.ok(!dalleHintMatch[1].includes('由服务端'), 'DALL-E auto hint must not claim server decides resolution');
+});

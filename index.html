@@ -2035,7 +2035,8 @@
                                                 aria-labelledby="image-resolution-label"
                                                 :aria-describedby="isImageResolutionDisabled ? 'image-resolution-disabled-hint' : ''"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
-                                            <p v-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
+                                            <p v-if="activeImageProviderConfig.size === 'auto' && isDalleImageModel" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">当前模型不支持自动比例，选择 auto 时实际将使用 1024×1024。</p>
+                                            <p v-else-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
                                             <p v-else-if="isFixedSizeImageModel" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">当前模型仅支持固定尺寸，忽略 2K / 4K 分辨率挡位。</p>
                                         </div>
 
