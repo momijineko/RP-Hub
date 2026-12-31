@@ -16,9 +16,11 @@
         '方': '1024x1024',
         auto: 'auto'
     };
+    const DALLE_2_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?2(?:[-_/.:]|$)/i;
     const DALLE_3_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?3(?:[-_/.:]|$)/i;
-    const GPT_IMAGE_1_MODEL_RE = /(?:^|[-_/.:])gpt[-_]?image[-_]?1(?![.\d])(?:[-_/.:]|$)/i;
+    const GPT_IMAGE_1_MODEL_RE = /(?:^|[-_/.:])gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?(?![.\d])(?:[-_/.:]|$)/i;
     const GPT_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:gpt[-_]?image|chatgpt[-_]?image)/i;
+    const DALLE_2_SIZES = { portrait: '1024x1024', landscape: '1024x1024', square: '1024x1024' };
     const DALLE_3_SIZES = { portrait: '1024x1792', landscape: '1792x1024', square: '1024x1024' };
     const GPT_IMAGE_1_SIZES = { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' };
     const RESOLUTION_TIERS = {
@@ -188,6 +190,7 @@
 
     function resolveSizePalette(resolution = '1k', model = '') {
         const modelStr = String(model || '');
+        if (DALLE_2_MODEL_RE.test(modelStr)) return DALLE_2_SIZES;
         if (DALLE_3_MODEL_RE.test(modelStr)) return DALLE_3_SIZES;
         if (GPT_IMAGE_1_MODEL_RE.test(modelStr)) return GPT_IMAGE_1_SIZES;
         const tierKey = String(resolution || '1k').trim().toLowerCase();
@@ -196,6 +199,8 @@
     }
 
     function normalizeSize(size, fallback = DEFAULT_SIZE, resolution = '1k', model = '') {
+        const modelStr = String(model || '');
+        if (DALLE_2_MODEL_RE.test(modelStr)) return '1024x1024';
         if (size && typeof size === 'object') {
             const w = Number(size.width);
             const h = Number(size.height);
@@ -204,7 +209,10 @@
         const raw = String(size || '').trim();
         if (!raw) return fallback;
         const lower = raw.toLowerCase();
-        if (lower === 'auto') return 'auto';
+        if (lower === 'auto') {
+            if (DALLE_3_MODEL_RE.test(modelStr)) return '1024x1024';
+            return 'auto';
+        }
         const palette = resolveSizePalette(resolution, model);
         if (raw === '竖图' || raw === '竖') return palette.portrait;
         if (raw === '横图' || raw === '横') return palette.landscape;
@@ -495,9 +503,11 @@
         if (responseFormat) body.response_format = String(responseFormat);
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
-        const moderation = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
-        if (GPT_IMAGE_MODEL_RE.test(model) && (moderation === 'auto' || moderation === 'low')) {
-            body.moderation = moderation;
+        const isGptImageModel = GPT_IMAGE_MODEL_RE.test(model);
+        const explicitModerationRaw = String(request.moderation ?? params.moderation ?? '').trim().toLowerCase();
+        const explicitModeration = (explicitModerationRaw === 'auto' || explicitModerationRaw === 'low') ? explicitModerationRaw : '';
+        if (isGptImageModel && explicitModeration) {
+            body.moderation = explicitModeration;
         }
         const styleCandidates = [request.style, params.style];
         const style = styleCandidates.find(value => {
@@ -513,7 +523,11 @@
                 body[k] = v;
             }
         }
-        if ('moderation' in body) {
+        if (!isGptImageModel) {
+            delete body.moderation;
+        } else if (explicitModeration) {
+            body.moderation = explicitModeration;
+        } else if ('moderation' in body) {
             const finalModeration = typeof body.moderation === 'string' ? body.moderation.trim().toLowerCase() : '';
             if (finalModeration === 'auto' || finalModeration === 'low') body.moderation = finalModeration;
             else delete body.moderation;

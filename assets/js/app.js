@@ -1136,6 +1136,9 @@ const app = createApp({
             { value: '2k', label: '2K' },
             { value: '4k', label: '4K' }
         ];
+        const FIXED_SIZE_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:dall[-_]?e[-_]?[23]|gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?)(?![.\d])(?:[-_/.:]|$)/i;
+        const isFixedSizeImageModel = computed(() => FIXED_SIZE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
+        const isImageResolutionDisabled = computed(() => activeImageProviderConfig.value?.size === 'auto' || isFixedSizeImageModel.value);
         const activeImageSizeOptions = computed(() => {
             if (activeImageProtocolDriver.value === 'openai-images' || activeImageProtocolDriver.value === 'aihubmix') {
                 return [{ value: 'auto', label: 'auto（自动）' }, ...imageSizeOptions];
@@ -1296,7 +1299,7 @@ const app = createApp({
             onImageProviderSelectChange('sta1n-nai');
         };
 
-        const cancelActiveImageModelsFetch = () => {
+        const invalidateFetchedImageModels = () => {
             imageModelsSeq += 1;
             activeModelsAbortController?.abort();
             activeModelsAbortController = null;
@@ -1311,12 +1314,12 @@ const app = createApp({
                 && String(slot.size || '').trim().toLowerCase() === 'auto') {
                 slot.size = '竖图';
             }
-            cancelActiveImageModelsFetch();
+            invalidateFetchedImageModels();
         };
 
         const onCustomBaseUrlChange = (event) => {
             const id = settings.imageProviderId;
-            cancelActiveImageModelsFetch();
+            invalidateFetchedImageModels();
             if (revokeCustomKeyIfDomainChanged(id)) {
                 showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
             } else if (String(imageProviderKeys[id] || '').trim()) {
@@ -1329,7 +1332,7 @@ const app = createApp({
             const slot = ensureActiveImageProviderSlot();
             slot.params.endpointMode = mode;
             slot.baseUrl = mode === 'openai-legacy' ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1';
-            cancelActiveImageModelsFetch();
+            invalidateFetchedImageModels();
         };
 
         const updateImageProviderParam = (key, value) => {
@@ -10681,11 +10684,11 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
-            onCustomDriverChange, onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
+            onCustomDriverChange, onCustomBaseUrlChange, invalidateFetchedImageModels, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
             apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, activeProtocolImageStyleOptions, naturalStylePresets, applyNaturalStylePreset, onActiveProtocolStyleChange, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,

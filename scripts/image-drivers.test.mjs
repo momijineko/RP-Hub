@@ -171,13 +171,30 @@ test('openai-images & aihubmix: moderation 仅对 GPT 模型传递且校验 extr
     const aihubFlux = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } }, { model: 'flux-pro' });
     assert.equal('moderation' in aihubFlux, false);
 
-    // extraBody moderation validation: valid values normalized, invalid values stripped.
-    const extraValid = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'LOW' } } }, { model: 'flux-pro' });
-    assert.equal(extraValid.moderation, 'low');
-    const extraInvalid = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low', extraBody: { moderation: 'invalid' } } });
-    assert.equal('moderation' in extraInvalid, false);
-    const aihubExtraInvalid = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low', extraBody: { moderation: 123 } } });
-    assert.equal('moderation' in aihubExtraInvalid, false);
+    // extraBody moderation validation: non-GPT models always drop moderation,
+    // explicit moderation has higher priority than extraBody, and invalid extraBody cannot clobber valid explicit moderation.
+    const extraNonGptOpenai = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'LOW' } } }, { model: 'flux-pro' });
+    assert.equal('moderation' in extraNonGptOpenai, false);
+    const extraNonGptDalle = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'auto' } } }, { model: 'dall-e-3' });
+    assert.equal('moderation' in extraNonGptDalle, false);
+    const extraNonGptAihub = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { extraBody: { moderation: 'LOW' } } }, { model: 'flux-pro' });
+    assert.equal('moderation' in extraNonGptAihub, false);
+
+    const extraGptValid = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'LOW' } } }, { model: 'gpt-image-1' });
+    assert.equal(extraGptValid.moderation, 'low');
+    const extraGptInvalidOnly = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { extraBody: { moderation: 'invalid' } } }, { model: 'gpt-image-1' });
+    assert.equal('moderation' in extraGptInvalidOnly, false);
+
+    const explicitBeatsExtra = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low', extraBody: { moderation: 'auto' } } });
+    assert.equal(explicitBeatsExtra.moderation, 'low');
+    const requestBeatsParamsAndExtra = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low', extraBody: { moderation: 'low' } } }, { moderation: 'auto' });
+    assert.equal(requestBeatsParamsAndExtra.moderation, 'auto');
+    const extraInvalidDoesNotEraseExplicit = await capture(openaiDriver, { baseUrl: 'https://api.example/v1', params: { moderation: 'low', extraBody: { moderation: 'invalid' } } });
+    assert.equal(extraInvalidDoesNotEraseExplicit.moderation, 'low');
+    const aihubExtraInvalidDoesNotEraseExplicit = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low', extraBody: { moderation: 123 } } });
+    assert.equal(aihubExtraInvalidDoesNotEraseExplicit.moderation, 'low');
+    const aihubExplicitBeatsExtra = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low', extraBody: { moderation: 'auto' } } });
+    assert.equal(aihubExplicitBeatsExtra.moderation, 'low');
 
     const aihubLow = await capture(aihubmixDriver, { providerId: 'aihubmix', params: { moderation: 'low' } });
     assert.equal(aihubLow.moderation, 'low');
@@ -209,13 +226,29 @@ test('openai-images & aihubmix: moderation 仅对 GPT 模型传递且校验 extr
     assert.equal(aihubDirectAuto.size, 'auto');
     assert.equal('aspect_ratio' in aihubDirectAuto, false);
 
-    const aihubExplicitExtraRatio = await capture(
+    const aihubConflictSquareAndRatio = await capture(
         aihubmixDriver,
         { providerId: 'aihubmix', params: { extraBody: { size: '1024x1024', aspect_ratio: '16:9' } } },
         { model: 'gpt-image-1.5', size: '竖图' }
     );
-    assert.equal(aihubExplicitExtraRatio.size, '1024x1024');
-    assert.equal(aihubExplicitExtraRatio.aspect_ratio, '16:9');
+    assert.equal(aihubConflictSquareAndRatio.size, '1024x1024');
+    assert.equal(aihubConflictSquareAndRatio.aspect_ratio, '1:1');
+
+    const aihubConflictAutoAndRatio = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { extraBody: { size: 'auto', aspect_ratio: '16:9' } } },
+        { model: 'gpt-image-1.5', size: '竖图' }
+    );
+    assert.equal(aihubConflictAutoAndRatio.size, 'auto');
+    assert.equal('aspect_ratio' in aihubConflictAutoAndRatio, false);
+
+    const aihubAutoWithExtraRatio = await capture(
+        aihubmixDriver,
+        { providerId: 'aihubmix', params: { extraBody: { aspect_ratio: '16:9' } } },
+        { model: 'gpt-image-1.5', size: 'auto' }
+    );
+    assert.equal(aihubAutoWithExtraRatio.size, 'auto');
+    assert.equal('aspect_ratio' in aihubAutoWithExtraRatio, false);
 });
 
 test('openai-images & aihubmix: auto 比例与模型尺寸表（满足 OpenAI 4K 上限）', async () => {
@@ -242,23 +275,34 @@ test('openai-images & aihubmix: auto 比例与模型尺寸表（满足 OpenAI 4K
     };
 
     for (const driver of [openaiDriver, aihubmixDriver]) {
-        // dall-e-3: fixed sizes regardless of resolution tier
+        // dall-e-3: no auto (falls back to 1024x1024), fixed sizes regardless of resolution tier
         for (const tier of ['1k', '2k', '4k']) {
+            assert.equal(await capture(driver, 'dall-e-3', 'auto', tier), '1024x1024');
             assert.equal(await capture(driver, 'dall-e-3', '竖图', tier), '1024x1792');
             assert.equal(await capture(driver, 'dall-e-3', '横图', tier), '1792x1024');
             assert.equal(await capture(driver, 'dall-e-3', '方图', tier), '1024x1024');
         }
 
-        // gpt-image-1 (not 1.5 / 2): fixed 1K sizes + auto
-        assert.equal(await capture(driver, 'gpt-image-1', 'auto', '2k'), 'auto');
+        // dall-e-2: no auto or 2k/4k, always 1024x1024 square
         for (const tier of ['1k', '2k', '4k']) {
-            assert.equal(await capture(driver, 'gpt-image-1', '竖图', tier), '1024x1536');
-            assert.equal(await capture(driver, 'gpt-image-1', '横图', tier), '1536x1024');
-            assert.equal(await capture(driver, 'gpt-image-1', '方图', tier), '1024x1024');
+            assert.equal(await capture(driver, 'dall-e-2', 'auto', tier), '1024x1024');
+            assert.equal(await capture(driver, 'dall-e-2', '竖图', tier), '1024x1024');
+            assert.equal(await capture(driver, 'dall-e-2', '横图', tier), '1024x1024');
+            assert.equal(await capture(driver, 'dall-e-2', '方图', tier), '1024x1024');
         }
 
-        // gpt-image-1.5 / gpt-image-2 / chatgpt-image-latest: 1k / 2k / 4k custom tiers
-        for (const gptModel of ['gpt-image-1.5', 'gpt-image-2', 'chatgpt-image-latest']) {
+        // gpt-image-1 / gpt-image-1-mini / gpt-image-1.5: fixed 1K sizes + auto (ignore 2K/4K)
+        for (const fixedGptModel of ['gpt-image-1', 'gpt-image-1-mini', 'gpt-image-1.5']) {
+            assert.equal(await capture(driver, fixedGptModel, 'auto', '4k'), 'auto');
+            for (const tier of ['1k', '2k', '4k']) {
+                assert.equal(await capture(driver, fixedGptModel, '竖图', tier), '1024x1536');
+                assert.equal(await capture(driver, fixedGptModel, '横图', tier), '1536x1024');
+                assert.equal(await capture(driver, fixedGptModel, '方图', tier), '1024x1024');
+            }
+        }
+
+        // gpt-image-2+ / chatgpt-image-*: auto + 1k / 2k / 4k custom tiers
+        for (const gptModel of ['gpt-image-2', 'chatgpt-image-latest']) {
             assert.equal(await capture(driver, gptModel, 'auto', '4k'), 'auto');
             assert.equal(await capture(driver, gptModel, '竖图', '1k'), '1024x1536');
             assert.equal(await capture(driver, gptModel, '横图', '1k'), '1536x1024');

@@ -679,6 +679,8 @@ test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly
         'omni-moderation-latest',
         'flux-general-en',
         'flux-general-multi',
+        'fal-ai/flux-general',
+        'fal-ai/flux-general/image-to-image',
         'stabilityai/sd-turbo',
         'sd-v1-5',
         'stable-image-ultra',
@@ -700,9 +702,13 @@ test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly
     assert.equal(isLikelyImageModelId('gpt-4o'), false);
     assert.equal(isLikelyImageModelId('flux-general-en'), false);
     assert.equal(isLikelyImageModelId('flux-general-multi'), false);
+    assert.equal(isLikelyImageModelId('fal-ai/flux-general'), true);
+    assert.equal(isLikelyImageModelId('fal-ai/flux-general/image-to-image'), true);
     assert.equal(isLikelyImageModelId('gpt-image-1'), true);
     assert.equal(isLikelyImageModelId('gpt-image-1-moderation'), false);
     assert.deepEqual(filterImageModelIds(raw), [
+        'fal-ai/flux-general',
+        'fal-ai/flux-general/image-to-image',
         'stabilityai/sd-turbo',
         'sd-v1-5',
         'stable-image-ultra',
@@ -754,4 +760,28 @@ test('ComfyUI restore/migration ensures params is always a plain object and norm
     assert.equal(providers.normalizeSize('auto', 'comfyui'), '竖图');
     assert.equal(providers.normalizeSize('auto', 'sta1n-nai'), '竖图');
     assert.equal(providers.normalizeSize('auto'), 'auto');
+
+    // Explicit WxH or { width, height } sizes must be preserved rather than normalized to '竖图'.
+    const explicitStrCfg = providers.createDefaultProviderConfig('custom-explicit-str', {
+        driver: 'openai-images',
+        size: '1024x1536'
+    });
+    assert.equal(explicitStrCfg.size, '1024x1536');
+
+    const explicitObjCfg = providers.createDefaultProviderConfig('custom-explicit-obj', {
+        driver: 'comfyui',
+        size: { width: 1024, height: 1536 }
+    });
+    assert.deepEqual(explicitObjCfg.size, { width: 1024, height: 1536 });
+
+    const migratedExplicit = providers.migrateLegacyImageSettings({
+        imageProviderVersion: providers.IMAGE_PROVIDER_VERSION,
+        imageProviderId: 'custom-explicit-str',
+        imageProviders: {
+            'custom-explicit-str': { id: 'custom-explicit-str', driver: 'openai-images', baseUrl: 'https://api.example/v1', size: '1408×2048' },
+            'custom-explicit-obj': { id: 'custom-explicit-obj', driver: 'comfyui', baseUrl: 'http://127.0.0.1:8188', size: { width: 768, height: 1152 } }
+        }
+    });
+    assert.equal(migratedExplicit.settingsPatch.imageProviders['custom-explicit-str'].size, '1408x2048');
+    assert.deepEqual(migratedExplicit.settingsPatch.imageProviders['custom-explicit-obj'].size, { width: 768, height: 1152 });
 });

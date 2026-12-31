@@ -1834,6 +1834,8 @@
                                                 <div class="min-w-0">
                                                     <label class="settings-label">Base URL</label>
                                                     <input v-model="activeImageProviderConfig.baseUrl" type="url"
+                                                        @input="invalidateFetchedImageModels"
+                                                        @change="invalidateFetchedImageModels"
                                                         class="settings-control font-mono"
                                                         :placeholder="(activeImageProviderConfig.params?.endpointMode === 'openai-legacy') ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1'">
                                                 </div>
@@ -2029,11 +2031,12 @@
                                             <custom-select :model-value="activeImageProviderConfig.params?.resolution || '1k'"
                                                 @update:model-value="updateImageProviderParam('resolution', $event)"
                                                 :options="imageResolutionOptions"
-                                                :disabled="activeImageProviderConfig.size === 'auto'"
+                                                :disabled="isImageResolutionDisabled"
                                                 aria-labelledby="image-resolution-label"
-                                                :aria-describedby="activeImageProviderConfig.size === 'auto' ? 'image-resolution-auto-hint' : ''"
+                                                :aria-describedby="isImageResolutionDisabled ? 'image-resolution-disabled-hint' : ''"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
-                                            <p v-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-auto-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
+                                            <p v-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
+                                            <p v-else-if="isFixedSizeImageModel" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">当前模型仅支持固定尺寸，忽略 2K / 4K 分辨率挡位。</p>
                                         </div>
 
                                         <!-- Image Size for sta1n-nai (original position/look) -->

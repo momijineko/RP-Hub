@@ -208,8 +208,30 @@
 
     const AUTO_SIZE_DRIVERS = new Set(['openai-images', 'aihubmix']);
 
+    const EXPLICIT_SIZE_RE = /^(\d+)\s*[x×*]\s*(\d+)$/i;
+
+    const isExplicitDimensionsSize = (size) => {
+        if (size && typeof size === 'object' && !Array.isArray(size)) {
+            const w = Number(size.width);
+            const h = Number(size.height);
+            return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0;
+        }
+        if (typeof size === 'string') {
+            const m = size.trim().match(EXPLICIT_SIZE_RE);
+            return Boolean(m && Number(m[1]) > 0 && Number(m[2]) > 0);
+        }
+        return false;
+    };
+
     const normalizeSize = (size, driver) => {
         if (size === '横图' || size === '方图' || size === '竖图') return size;
+        if (isExplicitDimensionsSize(size)) {
+            if (typeof size === 'string') {
+                const m = size.trim().match(EXPLICIT_SIZE_RE);
+                return `${Number(m[1])}x${Number(m[2])}`;
+            }
+            return { width: Math.round(Number(size.width)), height: Math.round(Number(size.height)) };
+        }
         const text = String(size || '').trim();
         if (text.toLowerCase() === 'auto') {
             if (!driver || AUTO_SIZE_DRIVERS.has(String(driver))) return 'auto';
@@ -813,7 +835,7 @@
     };
 
     const IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:gpt[-_.a-z0-9]*image|chatgpt[-_]?image|dall[-_]?e|imagen|flux|kontext|sdxl|sd3|sd[-_][a-z0-9]+|stable[-_]?diffusion|stable[-_]?image|kolors|midjourney|ideogram|recraft|hidream|qwen[-_]?image|z[-_]?image|seedream|jimeng|kling[-_]?image|wanx|cogview|playground|grok[-_.a-z0-9]*image|gemini[-_.a-z0-9]*image|nano[-_]?banana|novelai|nai[-_]?diffusion|illustrious|pony|noobai|animagine|aura[-_]?flow|lumina|chroma|hunyuan[-_]?image|step[-_]?image|omnigen|bria|reve|photon|riverflow|aurora|text[-_]?to[-_]?image|txt2img|img2img|t2i|i2i|image[-_]?gen(?:eration)?)(?:[-_/.:]|$|\d)/i;
-    const NON_IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:embedding|embeddings|embed|rerank|reranker|whisper|tts|transcribe|transcription|realtime|audio|speech|video|moderation|search|deep[-_]?research|flux[-_]?general)(?:[-_/.:]|$|\d)/i;
+    const NON_IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:embedding|embeddings|embed|rerank|reranker|whisper|tts|transcribe|transcription|realtime|audio|speech|video|moderation|search|deep[-_]?research|flux[-_]?general[-_](?:en|multi))(?:[-_/.:]|$|\d)/i;
 
     const isLikelyImageModelId = (modelId) => {
         const id = String(modelId || '').trim();
