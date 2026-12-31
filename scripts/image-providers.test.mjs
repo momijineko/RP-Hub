@@ -665,3 +665,45 @@ test('legacy sta1n-nai /generate avatar URL matching, token rewrite, and raster 
     assert.equal(providers.detectRasterImageMime(pngBytes, 'image/svg+xml'), '');
     assert.equal(providers.detectRasterImageMime(new Uint8Array([1, 2, 3]), 'image/png'), '');
 });
+
+test('isLikelyImageModelId & filterImageModelIds filter non-image models cleanly', () => {
+    const { isLikelyImageModelId, filterImageModelIds } = providers;
+    const raw = [
+        'gpt-4o',
+        'gpt-4.1-mini',
+        'claude-sonnet-4-5',
+        'deepseek-chat',
+        'text-embedding-3-large',
+        'whisper-1',
+        'tts-1',
+        'omni-moderation-latest',
+        'gpt-image-1',
+        'gpt-image-1.5',
+        'gpt-image-1-mini',
+        'chatgpt-image-latest',
+        'dall-e-3',
+        'imagen-3.0-generate-002',
+        'gemini-2.5-flash-image-preview',
+        'flux-pro-1.1',
+        'nano-banana-pro',
+        'seedream-3.0',
+        'qwen-image',
+        'gpt-image-1-moderation'
+    ];
+    assert.equal(isLikelyImageModelId('gpt-4o'), false);
+    assert.equal(isLikelyImageModelId('gpt-image-1'), true);
+    assert.equal(isLikelyImageModelId('gpt-image-1-moderation'), false);
+    assert.deepEqual(filterImageModelIds(raw), [
+        'gpt-image-1',
+        'gpt-image-1.5',
+        'gpt-image-1-mini',
+        'chatgpt-image-latest',
+        'dall-e-3',
+        'imagen-3.0-generate-002',
+        'gemini-2.5-flash-image-preview',
+        'flux-pro-1.1',
+        'nano-banana-pro',
+        'seedream-3.0',
+        'qwen-image'
+    ]);
+});

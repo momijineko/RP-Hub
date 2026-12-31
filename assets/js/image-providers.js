@@ -804,6 +804,23 @@
         return '';
     };
 
+    const IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:gpt[-_]?image|chatgpt[-_]?image|dall[-_]?e|imagen|flux|kontext|sdxl|sd3|sd[-_]|stable[-_]?diffusion|kolors|midjourney|ideogram|recraft|hidream|qwen[-_]?image|z[-_]?image|seedream|jimeng|kling[-_]?image|wanx|cogview|playground|grok[-_.a-z0-9]*image|gemini[-_.a-z0-9]*image|nano[-_]?banana|novelai|nai[-_]?diffusion|illustrious|pony|noobai|animagine|aura[-_]?flow|lumina|chroma|hunyuan[-_]?image|step[-_]?image|omnigen|bria|reve|photon|riverflow|aurora|text[-_]?to[-_]?image|txt2img|img2img|image[-_]?gen(?:eration)?)(?:[-_/.:]|$|\d)/i;
+    const NON_IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:embedding|embeddings|embed|rerank|reranker|whisper|tts|transcribe|transcription|realtime|audio|speech|video|moderation|search|deep[-_]?research)(?:[-_/.:]|$|\d)/i;
+
+    const isLikelyImageModelId = (modelId) => {
+        const id = String(modelId || '').trim();
+        if (!id) return false;
+        if (NON_IMAGE_MODEL_ID_RE.test(id)) return false;
+        return IMAGE_MODEL_ID_RE.test(id);
+    };
+
+    const filterImageModelIds = (models) => {
+        if (!Array.isArray(models)) return [];
+        return models
+            .map(item => String(item || '').trim())
+            .filter(id => id && isLikelyImageModelId(id));
+    };
+
     const api = {
         IMAGE_PROVIDER_VERSION,
         IMAGE_PROVIDER_KEYS_STORAGE_KEY,
@@ -832,7 +849,9 @@
         resolveValidatedEndpoint,
         isLegacySta1nGenerateUrl,
         rewriteLegacySta1nGenerateToken,
-        detectRasterImageMime
+        detectRasterImageMime,
+        isLikelyImageModelId,
+        filterImageModelIds
     };
 
     if (typeof window !== 'undefined') window.RPHubImageProviders = api;

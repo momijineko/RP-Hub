@@ -1376,8 +1376,27 @@ const app = createApp({
                 if (result?.supported === false) {
                     showToast('当前协议不支持获取模型列表，请手动输入模型 ID', 'warning');
                 } else {
-                    fetchedImageModels.value = result?.models || [];
-                    showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                    const rawModels = Array.isArray(result?.models) ? result.models : [];
+                    const shouldFilter = activeImageProtocolDriver.value === 'openai-images'
+                        || activeImageProtocolDriver.value === 'aihubmix';
+                    if (shouldFilter && rawModels.length) {
+                        const filtered = RPHubImageProviders.filterImageModelIds
+                            ? RPHubImageProviders.filterImageModelIds(rawModels)
+                            : rawModels;
+                        if (filtered.length) {
+                            fetchedImageModels.value = filtered;
+                            const hiddenCount = rawModels.length - filtered.length;
+                            showToast(hiddenCount > 0
+                                ? `获取到 ${filtered.length} 个生图模型（已过滤 ${hiddenCount} 个非生图模型）`
+                                : `获取到 ${filtered.length} 个生图模型`, 'success');
+                        } else {
+                            fetchedImageModels.value = rawModels;
+                            showToast(`未识别到常见生图模型，已保留全部 ${rawModels.length} 个模型`, 'warning');
+                        }
+                    } else {
+                        fetchedImageModels.value = rawModels;
+                        showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                    }
                 }
             } catch (error) {
                 if (!isCurrent() || error?.name === 'AbortError') return;
