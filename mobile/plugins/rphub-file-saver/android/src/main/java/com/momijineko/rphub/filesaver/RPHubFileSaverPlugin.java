@@ -359,14 +359,14 @@ public class RPHubFileSaverPlugin extends Plugin {
 
     private void promptUserToPublish(PluginCall call, Context appContext, SaveSession session) {
         Activity activity = getActivity();
-        if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) {
-            abortSessionOnExecutor(appContext, session.id);
-            call.reject("Unable to confirm export while app is not active");
+        final String sessionId = session.id;
+        if (destroyed || sessions.get(sessionId) != session || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            abortSessionOnExecutor(appContext, sessionId);
+            call.reject(sessions.get(sessionId) != session ? "已取消导出" : "Unable to confirm export while app is not active");
             return;
         }
 
         final AtomicBoolean settled = new AtomicBoolean(false);
-        final String sessionId = session.id;
         final String message = "文件名：" + session.filename
             + "\n大小：" + formatBytes(session.bytesWritten)
             + "\n保存位置：Download/" + EXPORT_SUBDIR + "/";
@@ -438,23 +438,23 @@ public class RPHubFileSaverPlugin extends Plugin {
             call.resolve(result);
             return;
         }
-        mainHandler.post(() -> {
-            ConfirmEntry entry = activeDialogs.remove(sessionId);
-            if (entry != null && entry.settled.compareAndSet(false, true)) {
-                try {
-                    entry.dialog.dismiss();
-                } catch (Exception ignored) {
-                    // Best-effort dismissal.
-                }
-                entry.call.reject("已取消导出");
-            }
-        });
         final Context appContext = getContext().getApplicationContext();
         runOnExecutor(call, () -> {
             SaveSession session = sessions.remove(sessionId);
             if (session != null) {
                 abortSessionQuietly(appContext, session);
             }
+            mainHandler.post(() -> {
+                ConfirmEntry entry = activeDialogs.remove(sessionId);
+                if (entry != null && entry.settled.compareAndSet(false, true)) {
+                    try {
+                        entry.dialog.dismiss();
+                    } catch (Exception ignored) {
+                        // Best-effort dismissal.
+                    }
+                    entry.call.reject("已取消导出");
+                }
+            });
             JSObject result = new JSObject();
             result.put("aborted", session != null);
             postResolve(call, result);
