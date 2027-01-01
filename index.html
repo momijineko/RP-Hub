@@ -2098,14 +2098,7 @@
                                                                 aria-label="ComfyUI 精修工作流模式" button-class="settings-control" menu-class="text-sm"></custom-select>
                                                         </div>
                                                         <template v-if="imageRefineSlot?.params?.workflowMode === 'seedream-edit' && settings.imageRefineProviderId !== settings.imageProviderId">
-                                                            <div class="min-w-0">
-                                                                <label class="settings-label">Seedream 模型</label>
-                                                                <custom-select :model-value="imageRefineSlot?.params?.seedreamModel || 'seedream 5.0 lite'"
-                                                                    @update:model-value="updateImageRefineProviderParam('seedreamModel', $event)"
-                                                                    :options="seedreamModelOptions"
-                                                                    aria-label="精修 Seedream 模型" button-class="settings-control" menu-class="text-sm"></custom-select>
-                                                            </div>
-                                                            <div class="min-w-0">
+                                                            <div class="min-w-0 sm:col-span-2">
                                                                 <label class="settings-label">Seedream 尺寸预设</label>
                                                                 <input :value="imageRefineSlot?.params?.seedreamSizePreset || ''"
                                                                     @input="updateImageRefineProviderParam('seedreamSizePreset', $event.target.value.trim())"
@@ -2139,11 +2132,20 @@
                                                                     aria-label="图生图精修触发条件" button-class="settings-control" menu-class="text-sm"></custom-select>
                                                             </div>
                                                             <div class="min-w-0">
-                                                                <label class="settings-label">精修模型（可选）</label>
-                                                                <input :value="settings.imageRefineModel || ''"
-                                                                    @input="settings.imageRefineModel = $event.target.value.trim()"
-                                                                    type="text" maxlength="120" class="settings-control font-mono"
-                                                                    placeholder="留空使用服务商默认模型">
+                                                                <template v-if="imageRefineProtocolDriverId === 'comfyui' && imageRefineSlot?.params?.workflowMode === 'seedream-edit'">
+                                                                    <label class="settings-label">Seedream 模型</label>
+                                                                    <custom-select :model-value="settings.imageRefineModel || imageRefineSlot?.params?.seedreamModel || 'seedream 5.0 lite'"
+                                                                        @update:model-value="updateImageRefineProviderParam('seedreamModel', $event)"
+                                                                        :options="seedreamModelOptions"
+                                                                        aria-label="精修 Seedream 模型" button-class="settings-control" menu-class="text-sm"></custom-select>
+                                                                </template>
+                                                                <template v-else>
+                                                                    <label class="settings-label">精修模型（可选）</label>
+                                                                    <input :value="settings.imageRefineModel || ''"
+                                                                        @input="settings.imageRefineModel = $event.target.value.trim()"
+                                                                        type="text" maxlength="120" class="settings-control font-mono"
+                                                                        placeholder="留空使用服务商默认模型">
+                                                                </template>
                                                             </div>
                                                         </div>
                                                         <textarea :value="settings.imageRefinePrompt || ''"

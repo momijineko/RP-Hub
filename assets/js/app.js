@@ -1168,6 +1168,10 @@ const app = createApp({
             } else {
                 slot.params[key] = value;
             }
+            if (key === 'seedreamModel') {
+                // 切换内置 Seedream 模型（lite/pro）时清空旧的自由文本覆盖，确保下拉选择立即生效。
+                settings.imageRefineModel = '';
+            }
             if (key === 'comfyOrgApiKey') {
                 rememberCustomKeyBindingOrigin(id, slot);
             }
