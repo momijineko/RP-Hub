@@ -2089,37 +2089,9 @@
                                                 </div>
 
                                                 <template v-if="settings.imageRefineProviderId">
-                                                    <div v-if="imageRefineProtocolDriverId === 'comfyui'" class="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                                                        <div class="min-w-0 sm:col-span-2">
-                                                            <label class="settings-label">ComfyUI 精修工作流模式</label>
-                                                            <custom-select :model-value="imageRefineSlot?.params?.workflowMode || 'custom'"
-                                                                @update:model-value="updateImageRefineProviderParam('workflowMode', $event)"
-                                                                :options="comfyWorkflowModeOptions"
-                                                                aria-label="ComfyUI 精修工作流模式" button-class="settings-control" menu-class="text-sm"></custom-select>
-                                                        </div>
-                                                        <template v-if="imageRefineSlot?.params?.workflowMode === 'seedream-edit' && settings.imageRefineProviderId !== settings.imageProviderId">
-                                                            <div class="min-w-0 sm:col-span-2">
-                                                                <label class="settings-label">Seedream 尺寸预设</label>
-                                                                <input :value="imageRefineSlot?.params?.seedreamSizePreset || ''"
-                                                                    @input="updateImageRefineProviderParam('seedreamSizePreset', $event.target.value.trim())"
-                                                                    type="text" maxlength="80" class="settings-control font-mono"
-                                                                    placeholder="(2K) 1728x2304 (3:4)">
-                                                            </div>
-                                                            <div class="min-w-0 sm:col-span-2">
-                                                                <label class="settings-label">Comfy Org API Key</label>
-                                                                <input :value="imageRefineSlot?.params?.comfyOrgApiKey || ''"
-                                                                    @input="updateImageRefineProviderParam('comfyOrgApiKey', $event.target.value.trim())"
-                                                                    type="password" autocomplete="off" class="settings-control font-mono"
-                                                                    placeholder="comfyui-...（云端 API 节点需要；仅保存在本机，不进备份）">
-                                                            </div>
-                                                        </template>
-                                                    </div>
-
                                                     <p v-if="imageRefineProviderUnsupported"
                                                         class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 border border-amber-200">
-                                                        {{ imageRefineProtocolDriverId === 'comfyui'
-                                                            ? '请将上方 ComfyUI 精修工作流模式切换为「内置 Seedream 图生图」，否则精修将被跳过并保留底图。'
-                                                            : '当前选中的精修服务商暂不支持图生图精修，运行时将跳过精修并保留底图。' }}
+                                                        当前选中的精修服务商暂不支持图生图精修，请先在上方该服务商的配置中启用图生图模式；未启用时将跳过精修并保留底图。
                                                     </p>
 
                                                     <template v-if="!imageRefineProviderUnsupported">
@@ -2132,20 +2104,11 @@
                                                                     aria-label="图生图精修触发条件" button-class="settings-control" menu-class="text-sm"></custom-select>
                                                             </div>
                                                             <div class="min-w-0">
-                                                                <template v-if="imageRefineProtocolDriverId === 'comfyui' && imageRefineSlot?.params?.workflowMode === 'seedream-edit'">
-                                                                    <label class="settings-label">Seedream 模型</label>
-                                                                    <custom-select :model-value="settings.imageRefineModel || imageRefineSlot?.params?.seedreamModel || 'seedream 5.0 lite'"
-                                                                        @update:model-value="updateImageRefineProviderParam('seedreamModel', $event)"
-                                                                        :options="seedreamModelOptions"
-                                                                        aria-label="精修 Seedream 模型" button-class="settings-control" menu-class="text-sm"></custom-select>
-                                                                </template>
-                                                                <template v-else>
-                                                                    <label class="settings-label">精修模型（可选）</label>
-                                                                    <input :value="settings.imageRefineModel || ''"
-                                                                        @input="settings.imageRefineModel = $event.target.value.trim()"
-                                                                        type="text" maxlength="120" class="settings-control font-mono"
-                                                                        placeholder="留空使用服务商默认模型">
-                                                                </template>
+                                                                <label class="settings-label">精修模型</label>
+                                                                <input :value="settings.imageRefineModel || ''"
+                                                                    @input="settings.imageRefineModel = $event.target.value.trim()"
+                                                                    type="text" maxlength="120" class="settings-control font-mono"
+                                                                    :placeholder="imageRefineDefaultModelLabel ? `默认沿用：${imageRefineDefaultModelLabel}` : '留空沿用该服务商已配置的模型'">
                                                             </div>
                                                         </div>
                                                         <textarea :value="settings.imageRefinePrompt || ''"
@@ -2154,7 +2117,7 @@
                                                             placeholder="可选：补充编辑指令（如指定服装/尺度），留空使用原始标签自动生成"></textarea>
                                                     </template>
                                                 </template>
-                                                <p class="mt-1 text-[11px] text-gray-400">首版沿用上方已选服务商与模型生成底图，完成后交给此处所选服务商与模型再做一次图生图；精修失败或跳过时自动保留底图。</p>
+                                                <p class="mt-1 text-[11px] text-gray-400">首版沿用上方当前服务商与模型生成底图，完成后复用此处所选服务商的已有配置做二次图生图；精修失败或跳过时自动保留底图。</p>
                                             </template>
                                         </div>
 
