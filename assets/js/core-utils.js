@@ -1189,8 +1189,19 @@ window.RPHubUtils = {
             return parentDownload(blob, filename, options);
         }
 
-        const androidFileSaver = getAndroidFileSaver();
-        if (androidFileSaver) {
+        const isAndroidNative = (() => {
+            try {
+                const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+                return Boolean(cap?.isNativePlatform?.() && cap.getPlatform?.() === 'android');
+            } catch (_) {
+                return false;
+            }
+        })();
+        if (isAndroidNative) {
+            const androidFileSaver = getAndroidFileSaver();
+            if (!androidFileSaver) {
+                return Promise.reject(new Error('Android 原生保存插件不可用，请更新或重启应用后重试'));
+            }
             return saveBlobWithAndroidPlugin(androidFileSaver, blob, filename);
         }
 

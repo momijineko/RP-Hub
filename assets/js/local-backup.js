@@ -697,6 +697,9 @@
             if (declaredSize > effectiveLimits.maxFileSize) {
                 throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);
             }
+            if (imageBytes + declaredSize > effectiveLimits.maxTotalSize) {
+                throw new Error('图片总体积超出完整备份上限');
+            }
             const bytes = new Uint8Array(await record.blob.arrayBuffer());
             if (bytes.byteLength > effectiveLimits.maxFileSize) {
                 throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);

@@ -1,6 +1,8 @@
 package com.momijineko.rphub.filesaver;
 
 import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
 import android.content.ContentValues;
 import android.content.Context;
@@ -25,19 +27,21 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
 
 @CapacitorPlugin(
@@ -64,12 +68,13 @@ public class RPHubFileSaverPlugin extends Plugin {
     private static final Pattern VALID_MIME_PATTERN =
         Pattern.compile("^[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+$");
 
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, SaveSession> sessions = new ConcurrentHashMap<>();
     private final Object permissionLock = new Object();
     private boolean permissionRequestInFlight = false;
     private volatile boolean destroyed = false;
+    private AlertDialog activeConfirmDialog = null;
 
     private static final class SaveSession {
         final String id;
@@ -81,7 +86,10 @@ public class RPHubFileSaverPlugin extends Plugin {
         final File legacyStagingFile;
         long bytesWritten = 0L;
         long lastActivityMs;
+        boolean streamClosed = false;
+        boolean awaitingConfirmation = false;
         boolean completed = false;
+        ScheduledFuture<?> expiryTask = null;
 
         SaveSession(
             String id,
@@ -120,6 +128,16 @@ public class RPHubFileSaverPlugin extends Plugin {
         synchronized (permissionLock) {
             permissionRequestInFlight = false;
         }
+        mainHandler.post(() -> {
+            if (activeConfirmDialog != null) {
+                try {
+                    activeConfirmDialog.dismiss();
+                } catch (Exception ignored) {
+                    // Best-effort dialog dismissal.
+                }
+                activeConfirmDialog = null;
+            }
+        });
         final Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
         // Take the snapshot inside the single-thread executor so any in-flight beginSave/startSession
         // finishes inserting its session before cleanup runs, then reject any subsequent work.
@@ -202,6 +220,7 @@ public class RPHubFileSaverPlugin extends Plugin {
                     ? openMediaStoreSession(appContext, filename, mimeType)
                     : openLegacySession(filename, mimeType);
                 sessions.put(session.id, session);
+                scheduleExpiry(appContext, session);
                 JSObject result = new JSObject();
                 result.put("sessionId", session.id);
                 postResolve(call, result);
@@ -236,7 +255,7 @@ public class RPHubFileSaverPlugin extends Plugin {
         runOnExecutor(call, () -> {
             evictExpiredSessions(appContext);
             SaveSession session = sessions.get(sessionId);
-            if (session == null) {
+            if (session == null || session.awaitingConfirmation) {
                 postReject(call, "Export session not found or already closed");
                 return;
             }
@@ -267,6 +286,7 @@ public class RPHubFileSaverPlugin extends Plugin {
                     session.bytesWritten += bytes.length;
                 }
                 session.lastActivityMs = SystemClock.elapsedRealtime();
+                scheduleExpiry(appContext, session);
                 JSObject result = new JSObject();
                 result.put("written", bytes.length);
                 postResolve(call, result);
@@ -292,6 +312,71 @@ public class RPHubFileSaverPlugin extends Plugin {
         final Context appContext = getContext().getApplicationContext();
         runOnExecutor(call, () -> {
             evictExpiredSessions(appContext);
+            SaveSession session = sessions.get(sessionId);
+            if (session == null || session.awaitingConfirmation) {
+                postReject(call, "Export session not found or already closed");
+                return;
+            }
+            cancelExpiry(session);
+            session.awaitingConfirmation = true;
+            try {
+                flushAndCloseStream(session);
+            } catch (Exception error) {
+                sessions.remove(sessionId);
+                abortSessionQuietly(appContext, session);
+                postReject(call, errorMessage(error, "Failed to finalize export file"));
+                return;
+            }
+
+            mainHandler.post(() -> promptUserToPublish(call, appContext, session));
+        });
+    }
+
+    private void promptUserToPublish(PluginCall call, Context appContext, SaveSession session) {
+        Activity activity = getActivity();
+        if (destroyed || activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            abortSessionOnExecutor(appContext, session.id);
+            call.reject("Unable to confirm export while app is not active");
+            return;
+        }
+
+        final boolean[] settled = new boolean[] { false };
+        final String message = "文件名：" + session.filename
+            + "\n大小：" + formatBytes(session.bytesWritten)
+            + "\n保存位置：Download/" + EXPORT_SUBDIR + "/";
+
+        AlertDialog dialog = new AlertDialog.Builder(activity)
+            .setTitle("确认保存导出文件")
+            .setMessage(message)
+            .setPositiveButton("保存", (d, which) -> {
+                if (settled[0]) return;
+                settled[0] = true;
+                activeConfirmDialog = null;
+                publishSessionOnExecutor(call, appContext, session.id);
+            })
+            .setNegativeButton("取消", (d, which) -> {
+                if (settled[0]) return;
+                settled[0] = true;
+                activeConfirmDialog = null;
+                abortSessionOnExecutor(appContext, session.id);
+                call.reject("已取消导出");
+            })
+            .setOnCancelListener(d -> {
+                if (settled[0]) return;
+                settled[0] = true;
+                activeConfirmDialog = null;
+                abortSessionOnExecutor(appContext, session.id);
+                call.reject("已取消导出");
+            })
+            .create();
+
+        dialog.setCanceledOnTouchOutside(false);
+        activeConfirmDialog = dialog;
+        dialog.show();
+    }
+
+    private void publishSessionOnExecutor(PluginCall call, Context appContext, String sessionId) {
+        runOnExecutor(call, () -> {
             SaveSession session = sessions.remove(sessionId);
             if (session == null) {
                 postReject(call, "Export session not found or already closed");
@@ -306,6 +391,22 @@ public class RPHubFileSaverPlugin extends Plugin {
                 postReject(call, errorMessage(error, "Failed to finalize export file"));
             }
         });
+    }
+
+    private void abortSessionOnExecutor(Context appContext, String sessionId) {
+        try {
+            executor.execute(() -> {
+                SaveSession session = sessions.remove(sessionId);
+                if (session != null) {
+                    abortSessionQuietly(appContext, session);
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            SaveSession session = sessions.remove(sessionId);
+            if (session != null) {
+                abortSessionQuietly(appContext, session);
+            }
+        }
     }
 
     @PluginMethod
@@ -337,11 +438,37 @@ public class RPHubFileSaverPlugin extends Plugin {
         }
     }
 
+    private void scheduleExpiry(Context context, SaveSession session) {
+        cancelExpiry(session);
+        if (destroyed || session.awaitingConfirmation) return;
+        final String sessionId = session.id;
+        try {
+            session.expiryTask = executor.schedule(() -> {
+                SaveSession current = sessions.get(sessionId);
+                if (current == null || current.awaitingConfirmation || current.completed) return;
+                if (SystemClock.elapsedRealtime() - current.lastActivityMs >= SESSION_IDLE_TIMEOUT_MS) {
+                    sessions.remove(sessionId);
+                    abortSessionQuietly(context, current);
+                }
+            }, SESSION_IDLE_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (RejectedExecutionException ignored) {
+            // Shutting down; handleOnDestroy handles cleanup.
+        }
+    }
+
+    private static void cancelExpiry(SaveSession session) {
+        if (session.expiryTask != null) {
+            session.expiryTask.cancel(false);
+            session.expiryTask = null;
+        }
+    }
+
     private void evictExpiredSessions(Context context) {
         long now = SystemClock.elapsedRealtime();
         List<String> expiredIds = new ArrayList<>();
         for (Map.Entry<String, SaveSession> entry : sessions.entrySet()) {
-            if (now - entry.getValue().lastActivityMs > SESSION_IDLE_TIMEOUT_MS) {
+            SaveSession session = entry.getValue();
+            if (!session.awaitingConfirmation && now - session.lastActivityMs > SESSION_IDLE_TIMEOUT_MS) {
                 expiredIds.add(entry.getKey());
             }
         }
@@ -350,6 +477,16 @@ public class RPHubFileSaverPlugin extends Plugin {
             if (session != null) {
                 abortSessionQuietly(context, session);
             }
+        }
+    }
+
+    private static void flushAndCloseStream(SaveSession session) throws IOException {
+        if (session.streamClosed) return;
+        try {
+            session.outputStream.flush();
+        } finally {
+            session.streamClosed = true;
+            session.outputStream.close();
         }
     }
 
@@ -434,11 +571,7 @@ public class RPHubFileSaverPlugin extends Plugin {
     }
 
     private JSObject completeSession(Context context, SaveSession session) throws IOException {
-        try {
-            session.outputStream.flush();
-        } finally {
-            session.outputStream.close();
-        }
+        flushAndCloseStream(session);
 
         if (session.mediaStoreUri != null) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
@@ -464,13 +597,8 @@ public class RPHubFileSaverPlugin extends Plugin {
             File finalFile = reserveUniqueFile(session.legacyDir, session.filename);
             boolean moved = session.legacyStagingFile.renameTo(finalFile);
             if (!moved) {
-                try {
-                    copyFile(session.legacyStagingFile, finalFile);
-                    session.legacyStagingFile.delete();
-                } catch (IOException error) {
-                    finalFile.delete();
-                    throw error;
-                }
+                finalFile.delete();
+                throw new IOException("Unable to move exported file into Download/" + EXPORT_SUBDIR);
             }
             MediaScannerConnection.scanFile(
                 context,
@@ -489,24 +617,16 @@ public class RPHubFileSaverPlugin extends Plugin {
         throw new IOException("Export session has no destination");
     }
 
-    private static void copyFile(File source, File target) throws IOException {
-        byte[] buffer = new byte[64 * 1024];
-        try (FileInputStream in = new FileInputStream(source);
-             FileOutputStream out = new FileOutputStream(target)) {
-            int read;
-            while ((read = in.read(buffer)) >= 0) {
-                if (read > 0) out.write(buffer, 0, read);
-            }
-            out.flush();
-        }
-    }
-
     private static void abortSessionQuietly(Context context, SaveSession session) {
         if (session == null || session.completed) return;
-        try {
-            session.outputStream.close();
-        } catch (Exception ignored) {
-            // Best-effort stream close.
+        cancelExpiry(session);
+        if (!session.streamClosed) {
+            try {
+                session.streamClosed = true;
+                session.outputStream.close();
+            } catch (Exception ignored) {
+                // Best-effort stream close.
+            }
         }
         if (session.mediaStoreUri != null && context != null) {
             try {
@@ -554,6 +674,12 @@ public class RPHubFileSaverPlugin extends Plugin {
             return fallback;
         }
         throw new IOException("Unable to reserve a unique filename in Download/" + EXPORT_SUBDIR);
+    }
+
+    private static String formatBytes(long bytes) {
+        if (bytes < 1024L) return bytes + " B";
+        if (bytes < 1024L * 1024L) return String.format(Locale.US, "%.1f KB", bytes / 1024.0);
+        return String.format(Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0));
     }
 
     static String sanitizeMimeType(String mimeType) {
