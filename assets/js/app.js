@@ -1133,12 +1133,45 @@ const app = createApp({
         };
         const imageRefineProviderOptions = computed(() => [
             { value: '', label: '未选择' },
-            ...imageProviderSelectOptions.value.filter(opt => supportsImageRefineProvider(opt.value))
+            ...imageProviderSelectOptions.value
         ]);
+        const imageRefineSlot = computed(() => {
+            const id = String(settings.imageRefineProviderId || '').trim();
+            return (id && settings.imageProviders?.[id]) ? settings.imageProviders[id] : null;
+        });
+        const imageRefineProtocolDriverId = computed(() => {
+            const id = String(settings.imageRefineProviderId || '').trim();
+            if (!id || !imageRefineSlot.value) return '';
+            return resolveImageProtocolDriverId(id, imageRefineSlot.value);
+        });
         const imageRefineProviderUnsupported = computed(() => {
             const id = String(settings.imageRefineProviderId || '').trim();
             return Boolean(id) && !supportsImageRefineProvider(id);
         });
+        const onImageRefineProviderChange = (providerId) => {
+            const id = String(providerId || '').trim();
+            settings.imageRefineProviderId = id;
+            if (id && !settings.imageProviders[id]) {
+                settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            }
+        };
+        const updateImageRefineProviderParam = (key, value) => {
+            const id = String(settings.imageRefineProviderId || '').trim();
+            if (!id) return;
+            if (!settings.imageProviders[id]) {
+                settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            }
+            const slot = settings.imageProviders[id];
+            if (!slot.params || typeof slot.params !== 'object') slot.params = {};
+            if (key === 'comfyOrgApiKey' && !String(value || '').trim()) {
+                delete slot.params[key];
+            } else {
+                slot.params[key] = value;
+            }
+            if (key === 'comfyOrgApiKey') {
+                rememberCustomKeyBindingOrigin(id, slot);
+            }
+        };
         const imageRefineTriggerOptions = [
             { value: 'nsfw', label: '仅 NSFW 标签' },
             { value: 'always', label: '所有生图' }
@@ -11076,7 +11109,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineProviderUnsupported, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineSlot, imageRefineProtocolDriverId, imageRefineProviderUnsupported, onImageRefineProviderChange, updateImageRefineProviderParam, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
