@@ -26,6 +26,7 @@ test('buildOptimizeMessages includes tag, scene, character, style and negative c
     assert.equal(messages[1].role, 'user');
     assert.match(messages[0].content, /先写场景与环境/);
     assert.match(messages[0].content, /NSFW/);
+    assert.match(messages[0].content, /薄纱/);
     assert.match(messages[0].content, /不要写 Avoid 清单/);
     assert.match(messages[1].content, /1girl, silver hair, black dress, sitting on bed/);
     assert.doesNotMatch(messages[1].content, /image###/);

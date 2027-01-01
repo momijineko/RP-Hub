@@ -182,7 +182,7 @@
             else if (key === 'params') continue;
             else out[key] = JSON.parse(JSON.stringify(value ?? ''));
         }
-        // Keep non-secret generation params (endpointMode / negativePrompt / seed / resolution / moderation / promptOptimize / promptOptimizeModel / endpointOverride) only.
+        // Keep non-secret generation params (endpointMode / negativePrompt / seed / resolution / moderation / promptOptimize / promptOptimizeModel / GPT API mode fields / endpointOverride) only.
         if (isObject(slot.params)) {
             const params = {};
             for (const key of ['endpointMode', 'negativePrompt', 'negative_prompt', 'seed']) {
@@ -201,6 +201,18 @@
             }
             if (slot.params.promptOptimizeModel === 'main' || slot.params.promptOptimizeModel === 'assist') {
                 params.promptOptimizeModel = slot.params.promptOptimizeModel;
+            }
+            if (slot.params.gptApiMode === 'images' || slot.params.gptApiMode === 'responses') {
+                params.gptApiMode = slot.params.gptApiMode;
+            }
+            if (slot.params.responsesModel !== undefined) {
+                params.responsesModel = String(slot.params.responsesModel).slice(0, 200);
+            }
+            if (typeof slot.params.responsesUseInstructions === 'boolean') {
+                params.responsesUseInstructions = slot.params.responsesUseInstructions;
+            }
+            if (slot.params.responsesInstructions !== undefined) {
+                params.responsesInstructions = String(slot.params.responsesInstructions).slice(0, 4000);
             }
             const cleanOverride = sanitizeEndpointOverride(slot.params.endpointOverride, slot.baseUrl || BUILT_IN_IMAGE_PROVIDERS[effectiveId]?.baseUrl);
             if (cleanOverride) params.endpointOverride = cleanOverride;

@@ -1141,6 +1141,10 @@ const app = createApp({
             { value: 'main', label: '聊天主模型' },
             { value: 'assist', label: '安科与回复建议模型' }
         ];
+        const gptImageApiModeOptions = [
+            { value: 'images', label: '图片接口 /images/generations（默认）' },
+            { value: 'responses', label: 'Responses API（需中转支持）' }
+        ];
         const DALLE_IMAGE_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?[23](?![.\d])(?:[-_/.:]|$)/i;
         const FIXED_SIZE_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:dall[-_]?e[-_]?[23]|gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?)(?![.\d])(?:[-_/.:]|$)/i;
         const isDalleImageModel = computed(() => DALLE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
@@ -10816,7 +10820,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
