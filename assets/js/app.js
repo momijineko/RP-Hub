@@ -3284,7 +3284,33 @@ const app = createApp({
             root.querySelectorAll?.('.generated-image-card').forEach(releaseCardObjectUrl);
         };
 
+        const cardImageRenderSeq = new WeakMap();
+        const normalizeImageDimensions = (width, height) => {
+            if ((typeof width !== 'number' && typeof width !== 'string') || (typeof height !== 'number' && typeof height !== 'string')) return null;
+            const rawW = typeof width === 'string' ? width.trim() : width;
+            const rawH = typeof height === 'string' ? height.trim() : height;
+            if (rawW === '' || rawH === '') return null;
+            const w = Math.round(Number(rawW));
+            const h = Math.round(Number(rawH));
+            if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return null;
+            const ratio = w / h;
+            if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 10) return null;
+            return { width: w, height: h };
+        };
+        const applyGeneratedImageAspectRatio = (targetCard, width, height) => {
+            const dims = normalizeImageDimensions(width, height);
+            if (targetCard && dims) targetCard.style.aspectRatio = `${dims.width} / ${dims.height}`;
+        };
+
         const renderGeneratedImageState = (card, state) => {
+            const renderSeq = (cardImageRenderSeq.get(card) || 0) + 1;
+            cardImageRenderSeq.set(card, renderSeq);
+            const isCurrentRender = () => cardImageRenderSeq.get(card) === renderSeq;
+            const image = card.querySelector('img');
+            if (image) {
+                image.onload = null;
+                image.onerror = null;
+            }
             const nextObjectUrl = typeof state.src === 'string' && state.src.startsWith('blob:') ? state.src : '';
             const prevRef = cardObjectUrlRefs.get(card);
             if (prevRef && prevRef.url !== nextObjectUrl) releaseCardObjectUrl(card);
@@ -3330,25 +3356,19 @@ const app = createApp({
             } else {
                 delete card.dataset.imageAssetId;
             }
-            const applyGeneratedImageAspectRatio = (targetCard, width, height) => {
-                const w = Number(width);
-                const h = Number(height);
-                if (targetCard && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-                    targetCard.style.aspectRatio = `${w} / ${h}`;
-                }
-            };
             applyGeneratedImageAspectRatio(card, state.width, state.height);
-            const image = card.querySelector('img');
             image.style.height = '100%';
             image.onload = () => {
+                if (!isCurrentRender()) return;
                 applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
             };
             image.onerror = () => {
+                if (!isCurrentRender()) return;
                 card.classList.add('is-generation-error');
                 if (label) label.textContent = '原图加载失败，可手动重新生成';
             };
             image.src = imageUrl;
-            if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+            if (isCurrentRender() && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
                 applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
             }
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
@@ -3482,13 +3502,15 @@ const app = createApp({
             // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
             const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
+            const savedDims = reuse ? normalizeImageDimensions(saved?.width, saved?.height) : null;
             const explicitSizeMatch = String(size || '').trim().match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
-            if (reuse && Number(saved?.width) > 0 && Number(saved?.height) > 0) {
-                card.style.aspectRatio = `${Number(saved.width)} / ${Number(saved.height)}`;
+            const explicitDims = explicitSizeMatch ? normalizeImageDimensions(explicitSizeMatch[1], explicitSizeMatch[2]) : null;
+            if (savedDims) {
+                card.style.aspectRatio = `${savedDims.width} / ${savedDims.height}`;
             } else if (String(size || '').trim().toLowerCase() === 'auto') {
                 card.style.aspectRatio = '1';
-            } else if (explicitSizeMatch && Number(explicitSizeMatch[1]) > 0 && Number(explicitSizeMatch[2]) > 0) {
-                card.style.aspectRatio = `${Number(explicitSizeMatch[1])} / ${Number(explicitSizeMatch[2])}`;
+            } else if (explicitDims) {
+                card.style.aspectRatio = `${explicitDims.width} / ${explicitDims.height}`;
             } else {
                 card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
             }
@@ -3524,11 +3546,10 @@ const app = createApp({
                 };
                 if (clean.assetId) recordToSave.assetId = clean.assetId;
                 if (clean.model) recordToSave.model = clean.model;
-                const resultWidth = Number(result.width ?? clean.width);
-                const resultHeight = Number(result.height ?? clean.height);
-                if (Number.isFinite(resultWidth) && Number.isFinite(resultHeight) && resultWidth > 0 && resultHeight > 0) {
-                    recordToSave.width = Math.round(resultWidth);
-                    recordToSave.height = Math.round(resultHeight);
+                const resultDims = normalizeImageDimensions(result.width ?? clean.width, result.height ?? clean.height);
+                if (resultDims) {
+                    recordToSave.width = resultDims.width;
+                    recordToSave.height = resultDims.height;
                 }
                 message.generatedImages ??= [];
                 message.generatedImages[index] = recordToSave;
