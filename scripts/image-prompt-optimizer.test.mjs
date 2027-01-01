@@ -177,3 +177,111 @@ test('GPT image drivers expose isGptImageModel for optimizer gating', () => {
         assert.equal(driver.isGptImageModel(''), false);
     }
 });
+
+test('isPolicyBlockedError distinguishes moderation blocks from non-policy failures', () => {
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'Your request was rejected as a result of our safety system.' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'HTTP 400: content_policy_violation', httpStatus: 400, code: 'http_error' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: '请求被内容审核拦截' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'unknown failure', policyBlocked: true }), true);
+
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'content policy', httpStatus: 401, code: 'auth_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'safety block', httpStatus: 403, code: 'auth_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'rate limit exceeded', httpStatus: 429, code: 'rate_limit' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'not found', httpStatus: 404, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'policy rejected', code: 'ABORTED' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'network error', code: 'network_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'internal server error', httpStatus: 500, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError(null), false);
+});
+
+test('buildDowngradeRewriteMessages escalates downgrade level and includes rejection context', () => {
+    const level1 = Optimizer.buildDowngradeRewriteMessages({
+        tag: '1girl, bed, soft light',
+        previousPrompt: 'A woman in sheer clothes on a bed.',
+        rejectionReason: 'safety system rejected',
+        level: 1,
+        scene: '夜雨窗边',
+        characterName: '紅葉',
+        style: 'cinematic photo'
+    });
+    const level3 = Optimizer.buildDowngradeRewriteMessages({
+        tag: '1girl, bed, soft light',
+        previousPrompt: 'A woman in sheer clothes on a bed.',
+        rejectionReason: 'safety system rejected',
+        level: 9
+    });
+    assert.match(level1[0].content, /降级强度 1/);
+    assert.match(level1[1].content, /<downgrade_level>1\/3<\/downgrade_level>/);
+    assert.match(level1[1].content, /safety system rejected/);
+    assert.match(level1[1].content, /A woman in sheer clothes on a bed\./);
+    assert.match(level3[0].content, /降级强度 3/);
+    assert.match(level3[1].content, /<downgrade_level>3\/3<\/downgrade_level>/);
+});
+
+test('rewritePromptForModeration rewrites safely and rejects unchanged prompts', async () => {
+    const calls = [];
+    const ok = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'A woman resting on a bed in soft light. Avoid: text, watermark.',
+        rejectionReason: 'content_policy_violation',
+        level: 2,
+        negativePrompt: 'blurry face'
+    }, {
+        chatCompletion: async request => {
+            calls.push(request);
+            return { content: 'Wide cinematic shot of a quiet rainy bedroom at dusk, a woman standing by the window in a long coat.' };
+        }
+    });
+    assert.equal(ok.rewritten, true);
+    assert.equal(ok.level, 2);
+    assert.match(ok.prompt, /^Wide cinematic shot/);
+    assert.match(ok.prompt, /Avoid: blurry face/);
+    assert.equal(calls.length, 1);
+
+    const unchanged = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'A woman resting on a bed in soft light. Avoid: text.',
+        rejectionReason: 'content_policy_violation',
+        level: 1
+    }, {
+        chatCompletion: async () => ({ content: 'a woman resting on a bed in soft light!' })
+    });
+    assert.equal(unchanged.rewritten, false);
+    assert.equal(unchanged.reason, 'unchanged_prompt');
+    assert.equal(unchanged.prompt, '');
+
+    const repeated = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'Attempt two prompt.',
+        triedPrompts: ['Attempt one prompt. Avoid: watermark.'],
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'Attempt one prompt.' })
+    });
+    assert.equal(repeated.rewritten, false);
+    assert.equal(repeated.reason, 'unchanged_prompt');
+});
+
+test('rewritePromptForModeration handles abort, timeout and missing callback', async () => {
+    const noCallback = await Optimizer.rewritePromptForModeration({ level: 1 }, {});
+    assert.equal(noCallback.rewritten, false);
+    assert.equal(noCallback.reason, 'chat_completion_unavailable');
+
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = await Optimizer.rewritePromptForModeration({ level: 1 }, {
+        signal: controller.signal,
+        chatCompletion: async () => ({ content: 'never' })
+    });
+    assert.equal(aborted.rewritten, false);
+    assert.equal(aborted.aborted, true);
+    assert.equal(aborted.reason, 'aborted');
+
+    const timedOut = await Optimizer.rewritePromptForModeration({ level: 1 }, {
+        timeoutMs: 20,
+        chatCompletion: () => new Promise(() => { })
+    });
+    assert.equal(timedOut.rewritten, false);
+    assert.equal(timedOut.aborted, true);
+    assert.equal(timedOut.reason, 'timeout');
+});

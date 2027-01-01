@@ -182,7 +182,7 @@
             else if (key === 'params') continue;
             else out[key] = JSON.parse(JSON.stringify(value ?? ''));
         }
-        // Keep non-secret generation params (endpointMode / negativePrompt / seed / resolution / moderation / promptOptimize / promptOptimizeModel / GPT API mode fields / endpointOverride) only.
+        // Keep non-secret generation params (endpointMode / negativePrompt / seed / resolution / moderation / promptOptimize / promptModerationRetry / promptOptimizeModel / GPT API mode fields / endpointOverride) only.
         if (isObject(slot.params)) {
             const params = {};
             for (const key of ['endpointMode', 'negativePrompt', 'negative_prompt', 'seed']) {
@@ -198,6 +198,9 @@
             }
             if (typeof slot.params.promptOptimize === 'boolean') {
                 params.promptOptimize = slot.params.promptOptimize;
+            }
+            if (typeof slot.params.promptModerationRetry === 'boolean') {
+                params.promptModerationRetry = slot.params.promptModerationRetry;
             }
             if (slot.params.promptOptimizeModel === 'main' || slot.params.promptOptimizeModel === 'assist') {
                 params.promptOptimizeModel = slot.params.promptOptimizeModel;
