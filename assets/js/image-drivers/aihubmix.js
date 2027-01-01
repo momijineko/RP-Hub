@@ -460,6 +460,11 @@
             .map(id => id.trim());
     }
 
+    // 仅 GPT Image 系列适合在原生图片接口之外增加自然语言提示词改写。
+    function isGptImageModel(model) {
+        return GPT_IMAGE_MODEL_RE.test(String(model || '').trim());
+    }
+
     async function listModels(context = {}) {
         const ctx = resolveContext(context);
         const { modelsUrl } = normalizeEndpoint(ctx.config);
@@ -665,6 +670,7 @@
             seed: true,
             aspectRatio: true,
             customArtists: true,
+            promptOptimization: true,
             authTypes: AUTH_TYPES.slice(),
             defaultBaseUrl: DEFAULT_BASE_URL,
             legacyBaseUrl: LEGACY_BASE_URL,
@@ -675,7 +681,8 @@
         normalizeEndpoint,
         listModels,
         probe,
-        generate
+        generate,
+        isGptImageModel
     };
 
     if (root) {

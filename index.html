@@ -1997,6 +1997,30 @@
                                             <p id="image-moderation-hint" class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型支持；默认不向接口传递该参数。</p>
                                         </div>
 
+                                        <!-- Prompt optimization for GPT image models (OpenAI Images / AIHubMix) -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
+                                            <label class="settings-label">GPT 生图提示词优化</label>
+                                            <div class="flex flex-wrap items-center gap-2">
+                                                <label class="flex cursor-pointer items-center gap-2 rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100">
+                                                    <span class="relative inline-flex flex-none items-center">
+                                                        <input type="checkbox" :checked="activeImageProviderConfig.params?.promptOptimize !== false"
+                                                            @change="updateImageProviderParam('promptOptimize', $event.target.checked)"
+                                                            class="settings-toggle-input sr-only">
+                                                        <span class="settings-toggle settings-toggle--compact settings-toggle--solid"></span>
+                                                    </span>
+                                                    <span>自动改写为自然语言</span>
+                                                </label>
+                                                <div class="min-w-[9rem] flex-1">
+                                                    <custom-select :model-value="activeImageProviderConfig.params?.promptOptimizeModel || 'main'"
+                                                        @update:model-value="updateImageProviderParam('promptOptimizeModel', $event)"
+                                                        :options="imagePromptOptimizeModelOptions"
+                                                        aria-label="生图提示词改写模型"
+                                                        button-class="settings-control" menu-class="text-sm"></custom-select>
+                                                </div>
+                                            </div>
+                                            <p class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型生效；生成前用所选聊天模型把标签改写为自然语言画面描述，失败时自动回退原标签。默认开启。</p>
+                                        </div>
+
                                         <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
@@ -3288,7 +3312,7 @@
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
                 'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-generation',
+                'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-prompt-optimizer', 'image-generation',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });

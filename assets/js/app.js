@@ -4,6 +4,7 @@ const { createMessageRenderer } = window.RPHubMessageRenderer;
 const { AppNavigation } = window.RPHubLayoutComponents;
 const { requestChatCompletion, requestJson } = window.RPHubApiClient;
 const { buildApiEndpoint, buildUserInputToolMessages } = window.RPHubApiUtils;
+const RPHubImagePromptOptimizer = window.RPHubImagePromptOptimizer;
 const {
     ActionConfirmModal,
     ActiveToolEditorModal,
@@ -1135,6 +1136,10 @@ const app = createApp({
             { value: '1k', label: '1K（默认）' },
             { value: '2k', label: '2K' },
             { value: '4k', label: '4K' }
+        ];
+        const imagePromptOptimizeModelOptions = [
+            { value: 'main', label: '聊天主模型' },
+            { value: 'assist', label: '安科与回复建议模型' }
         ];
         const DALLE_IMAGE_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?[23](?![.\d])(?:[-_/.:]|$)/i;
         const FIXED_SIZE_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:dall[-_]?e[-_]?[23]|gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?)(?![.\d])(?:[-_/.:]|$)/i;
@@ -3318,14 +3323,17 @@ const app = createApp({
             const progress = Math.max(0, Math.min(100, Number(state.progress ?? state.generationProgress?.percent ?? 0)));
             const label = card.querySelector('.generated-image-progress-label');
             const bar = card.querySelector('.generated-image-progress-bar');
-            const isQueued = state.status === 'queued' || state.status === 'loading' || !state.status;
+            const isQueued = state.status === 'queued' || state.status === 'loading'
+                || state.status === 'optimizing' || !state.status;
             card.classList.toggle('is-waiting', isQueued);
             if (bar) bar.style.width = `${progress}%`;
 
             if (isQueued) {
-                if (label) label.textContent = state.queuePosition
-                    ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
-                    : '等待生成';
+                if (label) label.textContent = state.status === 'optimizing'
+                    ? '优化提示词…'
+                    : state.queuePosition
+                        ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
+                        : '等待生成';
                 return;
             }
             if (state.status === 'running') {
@@ -3404,6 +3412,51 @@ const app = createApp({
             return { providerId, slot, snapshot: { ...slot, key: imageProviderKeys[providerId] || '' } };
         };
 
+        const resolveGeneratedImageDriver = (providerId, slot) => {
+            const custom = String(providerId || '').startsWith('custom-');
+            const preset = RPHubImageProviders.PRESETS?.[providerId] || null;
+            const driverId = custom
+                ? (slot?.driver || '')
+                : (preset?.driver || slot?.driver || providerId || '');
+            if (!driverId) return null;
+            return window.RPHubImageDrivers?.[driverId] || window.RPHubImageDrivers?.[providerId] || null;
+        };
+
+        const getGeneratedImageSceneExcerpt = (messageId) => {
+            if (messageId === undefined || messageId === null || messageId === '') return '';
+            const message = chatHistory.value.find(item => String(item?.id ?? '') === String(messageId));
+            if (!message) return '';
+            const rawContent = typeof message.content === 'string' ? message.content : '';
+            const main = parseCot(rawContent).main;
+            return RPHubImagePromptOptimizer?.stripImageTags
+                ? RPHubImagePromptOptimizer.stripImageTags(main)
+                : main;
+        };
+
+        const optimizeGeneratedImagePrompt = async (tag, messageId, slot, customArtists, signal) => {
+            if (!RPHubImagePromptOptimizer || typeof RPHubImagePromptOptimizer.optimizeImagePrompt !== 'function') {
+                return { prompt: tag, optimized: false, reason: 'optimizer_unavailable' };
+            }
+            const optimizeTarget = slot?.params?.promptOptimizeModel === 'assist' ? 'assistModel' : 'model';
+            const route = resolveModel(optimizeTarget);
+            return RPHubImagePromptOptimizer.optimizeImagePrompt({
+                tag,
+                scene: getGeneratedImageSceneExcerpt(messageId),
+                characterName: currentCharacter.value?.name || '',
+                style: customArtists,
+                negativePrompt: slot?.params?.negativePrompt || slot?.params?.negative_prompt || ''
+            }, {
+                signal,
+                chatCompletion: async ({ messages, stream, temperature, signal: requestSignal }) => {
+                    const response = await requestTrackedChatCompletion({
+                        ...route, messages, stream, temperature, signal: requestSignal
+                    }, 'image_prompt');
+                    const content = typeof response?.content === 'string' ? response.content : '';
+                    return { content: parseCot(content).main };
+                }
+            });
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
             // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
             const { providerId, slot, snapshot } = snapshotActiveImageForTask();
@@ -3414,7 +3467,8 @@ const app = createApp({
 
             const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
             const customArtists = RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
-            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '' };
+            const controller = new AbortController();
+            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '', controller };
             const publish = job => {
                 task.job = { ...job, providerId };
                 for (const card of [...task.cards]) {
@@ -3434,24 +3488,48 @@ const app = createApp({
                     }
                 }
             };
-            task.promise = imageGenerationService.generate({
-                providerId,
-                taskKey: key || undefined,
-                fresh: Boolean(fresh),
-                prompt: tag,
-                tag,
-                model: slot.model,
-                size,
-                style: slot.style,
-                customImageArtists: customArtists,
-                customArtists,
-                negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
-                seed: slot.params?.seed,
-                snapshot,
-                onProgress: progress => {
-                    if (progress && progress.status !== 'done') publish(progress);
+            const runImageGeneration = async () => {
+                let imagePrompt = tag;
+                const driver = resolveGeneratedImageDriver(providerId, slot);
+                const model = String(slot.model || slot.params?.model || '').trim();
+                const optimizeEnabled = slot.params?.promptOptimize !== false;
+                const isGptImage = typeof driver?.isGptImageModel === 'function' && driver.isGptImageModel(model);
+                if (optimizeEnabled && isGptImage) {
+                    publish({ status: 'optimizing' });
+                    const optimized = await optimizeGeneratedImagePrompt(tag, messageId, slot, customArtists, controller.signal);
+                    if (controller.signal.aborted) {
+                        return { status: 'failed', error: '已取消' };
+                    }
+                    if (optimized?.optimized && optimized.prompt) {
+                        imagePrompt = optimized.prompt;
+                    } else if (optimized?.reason && optimized.reason !== 'aborted') {
+                        console.warn('GPT image prompt optimization skipped:', optimized.reason);
+                    }
                 }
-            }).then(record => {
+                if (controller.signal.aborted) {
+                    return { status: 'failed', error: '已取消' };
+                }
+                publish({ status: 'running' });
+                return imageGenerationService.generate({
+                    providerId,
+                    taskKey: key || undefined,
+                    fresh: Boolean(fresh),
+                    prompt: imagePrompt,
+                    tag,
+                    model: slot.model,
+                    size,
+                    style: slot.style,
+                    customImageArtists: customArtists,
+                    customArtists,
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
+                    seed: slot.params?.seed,
+                    snapshot,
+                    onProgress: progress => {
+                        if (progress && progress.status !== 'done') publish(progress);
+                    }
+                });
+            };
+            task.promise = runImageGeneration().then(record => {
                 const finalRecord = { ...record, providerId: record.providerId || providerId, size };
                 if (finalRecord.status !== 'done') {
                     publish({ status: 'failed', error: finalRecord.error || '生成失败' });
@@ -10462,6 +10540,7 @@ const app = createApp({
             activeSortable?.destroy();
             historyRowObserver?.disconnect();
             generatedImageObserver?.disconnect();
+            generatedImageTasks.forEach(task => task.controller?.abort());
             generatedImageTasks.clear();
             clearTimeout(imageKeysSaveTimer);
             saveImageProviderKeysNow().catch(() => { });
@@ -10737,7 +10816,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,

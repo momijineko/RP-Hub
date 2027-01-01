@@ -2404,7 +2404,7 @@
                             <div class="usage-row__main">
                                 <div class="usage-row__model" :title="record.model">{{ record.model || '未知模型' }}</div>
                                 <div class="usage-row__meta">
-                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ record.type === 'anko' ? '安科' : record.type === 'reply_assist' ? '回复建议' : typeLabels[getCategory(record.type)] }}</span>
+                                    <span class="usage-type" :class="'usage-type--' + getCategory(record.type)">{{ record.type === 'anko' ? '安科' : record.type === 'reply_assist' ? '回复建议' : record.type === 'image_prompt' ? '生图提示词' : typeLabels[getCategory(record.type)] }}</span>
                                     <time>{{ formatTime(record.timestamp) }}</time>
                                     <span v-if="formatDuration(record.durationMs)">{{ formatDuration(record.durationMs) }}</span>
                                     <span v-if="formatOutputSpeed(record)">{{ formatOutputSpeed(record) }}</span>
