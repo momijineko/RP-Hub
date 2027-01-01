@@ -182,11 +182,19 @@
             else if (key === 'params') continue;
             else out[key] = JSON.parse(JSON.stringify(value ?? ''));
         }
-        // Keep non-secret generation params (endpointMode / negativePrompt / seed / endpointOverride) only.
+        // Keep non-secret generation params (endpointMode / negativePrompt / seed / resolution / moderation / endpointOverride) only.
         if (isObject(slot.params)) {
             const params = {};
             for (const key of ['endpointMode', 'negativePrompt', 'negative_prompt', 'seed']) {
                 if (slot.params[key] !== undefined) params[key] = String(slot.params[key]);
+            }
+            if (slot.params.resolution !== undefined) {
+                const res = String(slot.params.resolution).trim().toLowerCase();
+                if (res === '1k' || res === '2k' || res === '4k') params.resolution = res;
+            }
+            if (slot.params.moderation !== undefined) {
+                const mod = String(slot.params.moderation).trim().toLowerCase();
+                if (mod === 'auto' || mod === 'low') params.moderation = mod;
             }
             const cleanOverride = sanitizeEndpointOverride(slot.params.endpointOverride, slot.baseUrl || BUILT_IN_IMAGE_PROVIDERS[effectiveId]?.baseUrl);
             if (cleanOverride) params.endpointOverride = cleanOverride;

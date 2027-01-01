@@ -862,3 +862,64 @@ test('local-backup: withImageAssetLock uses cross-tab Web Locks API and is reent
     assert.deepEqual(calls, ['rphub-media:media', 'rphub-media:media'], 'each non-reentrant task requests rphub-media:<key> once');
     assert.equal(held.size, 0);
 });
+
+test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderation params and drops invalid values', async () => {
+    const initialStored = baseStored();
+    initialStored.settings.imageProviderId = 'sta1n-ai';
+    initialStored.settings.imageProviders['sta1n-ai'] = {
+        id: 'sta1n-ai',
+        driver: 'openai-images',
+        baseUrl: 'https://cdn.sta1n.cn/v1',
+        model: 'gpt-image-1.5',
+        size: '竖图',
+        params: { resolution: '4K', moderation: 'LOW' }
+    };
+    initialStored.settings.imageProviders['aihubmix'] = {
+        id: 'aihubmix',
+        driver: 'aihubmix',
+        baseUrl: 'https://aihubmix.com/ai/v1',
+        model: 'gpt-image-1',
+        size: 'auto',
+        params: { resolution: '8k', moderation: 'strict', endpointMode: 'unified' }
+    };
+
+    const sourceDb = makeStoredDb(initialStored);
+    const sourceStore = assetsApi.createAssetStore({ storageAdapter: makeMemoryAdapter() });
+    const { api: exporter, localApi } = loadCloudBackup({ window: { RPHubStorage: sourceDb } });
+
+    const sanitized = localApi.sanitizePreferencesForBackup(initialStored.settings);
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.resolution, '4k');
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.moderation, 'low');
+    assert.equal('resolution' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('moderation' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal(sanitized.imageProviders['aihubmix'].params.endpointMode, 'unified');
+
+    // Full ZIP export -> fresh device import roundtrip
+    const built = await exporter.buildZipBackup({ assetStore: sourceStore });
+    const freshDb = makeStoredDb({
+        ...baseStored(),
+        settings: { imageProviderVersion: 1, imageProviderId: 'sta1n-nai', imageProviders: {} }
+    });
+    const freshStore = assetsApi.createAssetStore({ storageAdapter: makeMemoryAdapter() });
+    const targetBundle = loadCloudBackup({
+        window: { RPHubStorage: freshDb, rebindTavernBooks: async () => {} }
+    });
+    const ui = targetBundle.api.useBackup({
+        saveAll: async () => {},
+        toast: () => {},
+        assetStore: freshStore
+    });
+    const file = new File([await built.blob.arrayBuffer()], 'backup-params.zip', { type: 'application/zip' });
+    await ui.openBackup('local');
+    await ui.previewBackup(file);
+    assert.equal(ui.backup.error, '', 'ZIP preview error: ' + ui.backup.error);
+    ui.backup.includeConfig = true;
+    await ui.importBackup();
+    assert.equal(ui.backup.error, '', 'ZIP import error: ' + ui.backup.error);
+
+    const restoredSettings = await freshDb.getStoredValue('settings');
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.resolution, '4k');
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.moderation, 'low');
+    assert.equal('resolution' in restoredSettings.imageProviders['aihubmix'].params, false);
+    assert.equal('moderation' in restoredSettings.imageProviders['aihubmix'].params, false);
+});

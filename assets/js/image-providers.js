@@ -206,9 +206,37 @@
         return redactUrl(out, Array.isArray(secrets) ? secrets : [secrets]);
     };
 
-    const normalizeSize = (size) => {
+    const AUTO_SIZE_DRIVERS = new Set(['openai-images', 'aihubmix']);
+
+    const EXPLICIT_SIZE_RE = /^(\d+)\s*[x×*]\s*(\d+)$/i;
+
+    const isExplicitDimensionsSize = (size) => {
+        if (size && typeof size === 'object' && !Array.isArray(size)) {
+            const w = Number(size.width);
+            const h = Number(size.height);
+            return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0;
+        }
+        if (typeof size === 'string') {
+            const m = size.trim().match(EXPLICIT_SIZE_RE);
+            return Boolean(m && Number(m[1]) > 0 && Number(m[2]) > 0);
+        }
+        return false;
+    };
+
+    const normalizeSize = (size, driver) => {
         if (size === '横图' || size === '方图' || size === '竖图') return size;
-        const text = String(size || '');
+        if (isExplicitDimensionsSize(size)) {
+            if (typeof size === 'string') {
+                const m = size.trim().match(EXPLICIT_SIZE_RE);
+                return `${Number(m[1])}x${Number(m[2])}`;
+            }
+            return { width: Math.round(Number(size.width)), height: Math.round(Number(size.height)) };
+        }
+        const text = String(size || '').trim();
+        if (text.toLowerCase() === 'auto') {
+            if (!driver || AUTO_SIZE_DRIVERS.has(String(driver))) return 'auto';
+            return '竖图';
+        }
         return text.includes('横') ? '横图' : text.includes('方') ? '方图' : '竖图';
     };
 
@@ -229,14 +257,15 @@
         };
         merged.baseUrl = normalizeBaseUrl(merged.baseUrl);
         if (merged.fallbackBaseUrl !== undefined) merged.fallbackBaseUrl = normalizeBaseUrl(merged.fallbackBaseUrl);
-        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
+        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图', merged.driver);
         // Persist runtime config fields used by drivers alongside preset metadata.
         merged.model = overrides.model !== undefined ? overrides.model : (merged.model ?? merged.defaultModel ?? '');
         merged.style = overrides.style !== undefined ? overrides.style : (merged.style ?? merged.defaultStyle ?? 'vertical');
-        merged.size = overrides.size !== undefined ? overrides.size : (merged.size ?? merged.defaultSize ?? '竖图');
+        merged.size = normalizeSize(overrides.size !== undefined ? overrides.size : (merged.size ?? merged.defaultSize ?? '竖图'), merged.driver);
         merged.customImageArtists = overrides.customImageArtists !== undefined
             ? String(overrides.customImageArtists ?? '')
             : String(merged.customImageArtists ?? '');
+        merged.params = isPlainObject(merged.params) ? { ...merged.params } : {};
         return merged;
     };
 
@@ -297,11 +326,12 @@
             merged.baseUrl = defaults.baseUrl;
             merged.params = migrateLegacySta1nEndpointOverride(merged.params, defaults.baseUrl);
         }
-        merged.size = normalizeSize(merged.size || merged.defaultSize);
-        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图');
+        merged.size = normalizeSize(merged.size || merged.defaultSize, merged.driver);
+        merged.defaultSize = normalizeSize(merged.defaultSize || '竖图', merged.driver);
         if (merged.model === undefined || merged.model === null) merged.model = defaults.model ?? '';
         if (merged.style === undefined || merged.style === null) merged.style = defaults.style ?? 'vertical';
         if (merged.customImageArtists === undefined) merged.customImageArtists = '';
+        merged.params = isPlainObject(merged.params) ? { ...merged.params } : {};
         return merged;
     };
 
@@ -804,6 +834,23 @@
         return '';
     };
 
+    const IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:gpt[-_.a-z0-9]*image|chatgpt[-_]?image|dall[-_]?e|imagen|flux|kontext|sdxl|sd3|sd[-_][a-z0-9]+|stable[-_]?diffusion|stable[-_]?image|kolors|midjourney|ideogram|recraft|hidream|qwen[-_]?image|z[-_]?image|seedream|jimeng|kling[-_]?image|wanx|cogview|playground|grok[-_.a-z0-9]*image|gemini[-_.a-z0-9]*image|nano[-_]?banana|novelai|nai[-_]?diffusion|illustrious|pony|noobai|animagine|aura[-_]?flow|lumina|chroma|hunyuan[-_]?image|step[-_]?image|omnigen|bria|reve|photon|riverflow|aurora|text[-_]?to[-_]?image|txt2img|img2img|t2i|i2i|image[-_]?gen(?:eration)?)(?:[-_/.:]|$|\d)/i;
+    const NON_IMAGE_MODEL_ID_RE = /(?:^|[-_/.:])(?:embedding|embeddings|embed|rerank|reranker|whisper|tts|transcribe|transcription|realtime|audio|speech|video|moderation|search|deep[-_]?research|flux[-_]?general[-_](?:en|multi))(?:[-_/.:]|$|\d)/i;
+
+    const isLikelyImageModelId = (modelId) => {
+        const id = String(modelId || '').trim();
+        if (!id) return false;
+        if (NON_IMAGE_MODEL_ID_RE.test(id)) return false;
+        return IMAGE_MODEL_ID_RE.test(id);
+    };
+
+    const filterImageModelIds = (models) => {
+        if (!Array.isArray(models)) return [];
+        return models
+            .map(item => String(item || '').trim())
+            .filter(id => id && isLikelyImageModelId(id));
+    };
+
     const api = {
         IMAGE_PROVIDER_VERSION,
         IMAGE_PROVIDER_KEYS_STORAGE_KEY,
@@ -815,6 +862,7 @@
         V5_UNSUPPORTED_IMAGE_STYLES,
         NATURAL_STYLE_PRESETS,
         normalizeBaseUrl,
+        normalizeSize,
         redactSecret,
         createDefaultProviderConfig,
         createCustomProviderId,
@@ -832,7 +880,9 @@
         resolveValidatedEndpoint,
         isLegacySta1nGenerateUrl,
         rewriteLegacySta1nGenerateToken,
-        detectRasterImageMime
+        detectRasterImageMime,
+        isLikelyImageModelId,
+        filterImageModelIds
     };
 
     if (typeof window !== 'undefined') window.RPHubImageProviders = api;

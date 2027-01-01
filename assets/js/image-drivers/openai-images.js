@@ -13,7 +13,22 @@
         '横图': '1216x832',
         '横': '1216x832',
         '方图': '1024x1024',
-        '方': '1024x1024'
+        '方': '1024x1024',
+        auto: 'auto'
+    };
+    const DALLE_2_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?2(?:[-_/.:]|$)/i;
+    const DALLE_3_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?3(?:[-_/.:]|$)/i;
+    const GPT_IMAGE_1_MODEL_RE = /(?:^|[-_/.:])gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?(?![.\d])(?:[-_/.:]|$)/i;
+    const GPT_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:gpt[-_]?image|chatgpt[-_]?image)/i;
+    const DALLE_2_SIZES = { portrait: '1024x1024', landscape: '1024x1024', square: '1024x1024' };
+    const DALLE_3_SIZES = { portrait: '1024x1792', landscape: '1792x1024', square: '1024x1024' };
+    const GPT_IMAGE_1_SIZES = { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' };
+    const DALLE_3_ALLOWED_SIZES = new Set(['1024x1024', '1024x1792', '1792x1024']);
+    const GPT_IMAGE_1_ALLOWED_SIZES = new Set(['1024x1024', '1024x1536', '1536x1024']);
+    const RESOLUTION_TIERS = {
+        '1k': { default: { portrait: '832x1216', landscape: '1216x832', square: '1024x1024' }, gpt: { portrait: '1024x1536', landscape: '1536x1024', square: '1024x1024' } },
+        '2k': { default: { portrait: '1408x2048', landscape: '2048x1408', square: '2048x2048' }, gpt: { portrait: '1536x2304', landscape: '2304x1536', square: '2048x2048' } },
+        '4k': { default: { portrait: '2160x3840', landscape: '3840x2160', square: '2880x2880' }, gpt: { portrait: '2160x3840', landscape: '3840x2160', square: '2880x2880' } }
     };
     const DEFAULT_SIZE = '1024x1024';
     // Internal NAI preset keys must never leak into OpenAI Images' native `style` field.
@@ -175,18 +190,79 @@
         return result;
     }
 
-    function normalizeSize(size, fallback = DEFAULT_SIZE) {
+    function resolveSizePalette(resolution = '1k', model = '') {
+        const modelStr = String(model || '');
+        if (DALLE_2_MODEL_RE.test(modelStr)) return DALLE_2_SIZES;
+        if (DALLE_3_MODEL_RE.test(modelStr)) return DALLE_3_SIZES;
+        if (GPT_IMAGE_1_MODEL_RE.test(modelStr)) return GPT_IMAGE_1_SIZES;
+        const tierKey = String(resolution || '1k').trim().toLowerCase();
+        const tier = RESOLUTION_TIERS[tierKey] || RESOLUTION_TIERS['1k'];
+        return GPT_IMAGE_MODEL_RE.test(modelStr) ? tier.gpt : tier.default;
+    }
+
+    function clampSizeForModel(value, modelStr) {
+        if (DALLE_2_MODEL_RE.test(modelStr)) return '1024x1024';
+        const isDalle3 = DALLE_3_MODEL_RE.test(modelStr);
+        const isGptImage1 = !isDalle3 && GPT_IMAGE_1_MODEL_RE.test(modelStr);
+        if (!isDalle3 && !isGptImage1) return value;
+
+        const str = String(value || '').trim();
+        if (str.toLowerCase() === 'auto') {
+            return isDalle3 ? '1024x1024' : 'auto';
+        }
+        if (isDalle3 && DALLE_3_ALLOWED_SIZES.has(str)) return str;
+        if (isGptImage1 && GPT_IMAGE_1_ALLOWED_SIZES.has(str)) return str;
+
+        const match = str.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+        if (match) {
+            const w = Number(match[1]);
+            const h = Number(match[2]);
+            if (w > h) return isDalle3 ? DALLE_3_SIZES.landscape : GPT_IMAGE_1_SIZES.landscape;
+            if (h > w) return isDalle3 ? DALLE_3_SIZES.portrait : GPT_IMAGE_1_SIZES.portrait;
+        }
+        return '1024x1024';
+    }
+
+    function normalizeSize(size, fallback = DEFAULT_SIZE, resolution = '1k', model = '') {
+        const modelStr = String(model || '');
+        if (DALLE_2_MODEL_RE.test(modelStr)) return '1024x1024';
+        let resolved;
         if (size && typeof size === 'object') {
             const w = Number(size.width);
             const h = Number(size.height);
-            if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) return `${Math.round(w)}x${Math.round(h)}`;
+            if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+                resolved = `${Math.round(w)}x${Math.round(h)}`;
+            } else {
+                resolved = fallback;
+            }
+        } else {
+            const raw = String(size || '').trim();
+            if (!raw) {
+                resolved = fallback;
+            } else if (raw.toLowerCase() === 'auto') {
+                resolved = 'auto';
+            } else {
+                const palette = resolveSizePalette(resolution, model);
+                if (raw === '竖图' || raw === '竖') resolved = palette.portrait;
+                else if (raw === '横图' || raw === '横') resolved = palette.landscape;
+                else if (raw === '方图' || raw === '方') resolved = palette.square;
+                else if (SIZE_PRESETS[raw]) resolved = SIZE_PRESETS[raw];
+                else {
+                    const match = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+                    resolved = match ? `${Number(match[1])}x${Number(match[2])}` : raw;
+                }
+            }
         }
-        const raw = String(size || '').trim();
-        if (!raw) return fallback;
-        if (SIZE_PRESETS[raw]) return SIZE_PRESETS[raw];
-        const match = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
-        if (match) return `${Number(match[1])}x${Number(match[2])}`;
-        return raw;
+        return clampSizeForModel(resolved, modelStr);
+    }
+
+    function resolveValidModeration(...candidates) {
+        for (const candidate of candidates) {
+            if (typeof candidate !== 'string') continue;
+            const normalized = candidate.trim().toLowerCase();
+            if (normalized === 'auto' || normalized === 'low') return normalized;
+        }
+        return '';
     }
 
     function resolveContext(context = {}) {
@@ -458,16 +534,18 @@
         if (!model) throw new Error('生图模型 (model) 不能为空');
         if (typeof ctx.fetchImpl !== 'function') throw new Error('当前环境不支持 fetch');
 
+        const resolution = request.resolution || params.resolution || config.resolution || '1k';
         const body = {
             model,
             prompt,
             n: 1,
-            size: normalizeSize(request.size || params.size || config.size)
+            size: normalizeSize(request.size || params.size || config.size, DEFAULT_SIZE, resolution, model)
         };
         const responseFormat = request.responseFormat || params.responseFormat;
         if (responseFormat) body.response_format = String(responseFormat);
         const quality = request.quality || params.quality;
         if (quality) body.quality = quality;
+        const isGptImageModel = GPT_IMAGE_MODEL_RE.test(model);
         const styleCandidates = [request.style, params.style];
         const style = styleCandidates.find(value => {
             if (typeof value !== 'string') return false;
@@ -475,12 +553,25 @@
             return trimmed !== '' && !NAI_INTERNAL_STYLE_KEYS.has(trimmed);
         });
         if (style) body.style = style.trim();
-        if (isPlainObject(params.extraBody)) {
-            for (const [k, v] of Object.entries(params.extraBody)) {
+        const extraBody = isPlainObject(params.extraBody) ? params.extraBody : null;
+        if (extraBody) {
+            for (const [k, v] of Object.entries(extraBody)) {
                 if (k === 'model' || k === 'prompt' || k === 'n') continue;
                 if (k === 'style' && typeof v === 'string' && NAI_INTERNAL_STYLE_KEYS.has(v.trim())) continue;
                 body[k] = v;
             }
+        }
+        body.size = normalizeSize(body.size, DEFAULT_SIZE, resolution, model);
+        if (!isGptImageModel) {
+            delete body.moderation;
+        } else {
+            const resolvedModeration = resolveValidModeration(
+                request.moderation,
+                params.moderation,
+                extraBody?.moderation
+            );
+            if (resolvedModeration) body.moderation = resolvedModeration;
+            else delete body.moderation;
         }
 
         let response;
@@ -523,7 +614,7 @@
             authTypes: AUTH_TYPES.slice(),
             defaultBaseUrl: DEFAULT_BASE_URL,
             defaultSize: DEFAULT_SIZE,
-            sizes: ['1024x1024', '832x1216', '1216x832']
+            sizes: ['auto', '1024x1024', '1024x1536', '1536x1024', '832x1216', '1216x832']
         },
         validate,
         normalizeEndpoint,

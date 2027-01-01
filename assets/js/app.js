@@ -1126,6 +1126,27 @@ const app = createApp({
             { value: 'unified', label: '统一接口 /ai/v1（默认）' },
             { value: 'openai-legacy', label: '兼容接口 /v1' }
         ];
+        const imageModerationOptions = [
+            { value: '', label: '默认（不传递）' },
+            { value: 'auto', label: 'auto（标准审核）' },
+            { value: 'low', label: 'low（放宽审核）' }
+        ];
+        const imageResolutionOptions = [
+            { value: '1k', label: '1K（默认）' },
+            { value: '2k', label: '2K' },
+            { value: '4k', label: '4K' }
+        ];
+        const DALLE_IMAGE_MODEL_RE = /(?:^|[-_/.:])dall[-_]?e[-_]?[23](?![.\d])(?:[-_/.:]|$)/i;
+        const FIXED_SIZE_IMAGE_MODEL_RE = /(?:^|[-_/.:])(?:dall[-_]?e[-_]?[23]|gpt[-_]?image[-_]?1(?:(?:\.5)|[-_]?mini)?)(?![.\d])(?:[-_/.:]|$)/i;
+        const isDalleImageModel = computed(() => DALLE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
+        const isFixedSizeImageModel = computed(() => FIXED_SIZE_IMAGE_MODEL_RE.test(String(activeImageProviderConfig.value?.model || '').trim()));
+        const isImageResolutionDisabled = computed(() => activeImageProviderConfig.value?.size === 'auto' || isFixedSizeImageModel.value);
+        const activeImageSizeOptions = computed(() => {
+            if (activeImageProtocolDriver.value === 'openai-images' || activeImageProtocolDriver.value === 'aihubmix') {
+                return [{ value: 'auto', label: 'auto（自动）' }, ...imageSizeOptions];
+            }
+            return imageSizeOptions;
+        });
         const fetchedImageModels = ref([]);
         const fetchedImageModelOptions = computed(() => fetchedImageModels.value.map(id => ({ value: id, label: id })));
         const imageModelsLoading = ref(false);
@@ -1280,8 +1301,27 @@ const app = createApp({
             onImageProviderSelectChange('sta1n-nai');
         };
 
+        const invalidateFetchedImageModels = () => {
+            imageModelsSeq += 1;
+            activeModelsAbortController?.abort();
+            activeModelsAbortController = null;
+            imageModelsLoading.value = false;
+            fetchedImageModels.value = [];
+        };
+
+        const onCustomDriverChange = (nextDriver) => {
+            const slot = ensureActiveImageProviderSlot();
+            slot.driver = nextDriver;
+            if (nextDriver !== 'openai-images' && nextDriver !== 'aihubmix'
+                && String(slot.size || '').trim().toLowerCase() === 'auto') {
+                slot.size = '竖图';
+            }
+            invalidateFetchedImageModels();
+        };
+
         const onCustomBaseUrlChange = (event) => {
             const id = settings.imageProviderId;
+            invalidateFetchedImageModels();
             if (revokeCustomKeyIfDomainChanged(id)) {
                 showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
             } else if (String(imageProviderKeys[id] || '').trim()) {
@@ -1294,12 +1334,15 @@ const app = createApp({
             const slot = ensureActiveImageProviderSlot();
             slot.params.endpointMode = mode;
             slot.baseUrl = mode === 'openai-legacy' ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1';
+            invalidateFetchedImageModels();
         };
 
         const updateImageProviderParam = (key, value) => {
             const providerId = settings.imageProviderId;
             const slot = ensureActiveImageProviderSlot();
-            if ((key === 'endpointOverride' || key === 'negativePrompt') && !String(value || '').trim()) {
+            if ((key === 'endpointOverride' || key === 'negativePrompt' || key === 'moderation') && !String(value || '').trim()) {
+                delete slot.params[key];
+            } else if (key === 'resolution' && (!String(value || '').trim() || String(value).trim().toLowerCase() === '1k')) {
                 delete slot.params[key];
             } else {
                 slot.params[key] = value;
@@ -1362,8 +1405,16 @@ const app = createApp({
             const providerId = settings.imageProviderId;
             ensureActiveImageProviderSlot();
             const snapshot = buildImageSnapshot(providerId);
-            const isCurrent = () => requestId === imageModelsSeq && epoch === providerEpoch
-                && !controller.signal.aborted && settings.imageProviderId === providerId;
+            const startDriver = String(snapshot.driver || '');
+            const startBaseUrl = String(snapshot.baseUrl || '').trim();
+            const isCurrent = () => {
+                if (requestId !== imageModelsSeq || epoch !== providerEpoch
+                    || controller.signal.aborted || settings.imageProviderId !== providerId) return false;
+                const currentSlot = settings.imageProviders[providerId];
+                if (!currentSlot) return false;
+                return String(currentSlot.driver || '') === startDriver
+                    && String(currentSlot.baseUrl || '').trim() === startBaseUrl;
+            };
             imageModelsLoading.value = true;
             try {
                 const result = await imageGenerationService.listModels(providerId, { snapshot, signal: controller.signal });
@@ -1371,8 +1422,27 @@ const app = createApp({
                 if (result?.supported === false) {
                     showToast('当前协议不支持获取模型列表，请手动输入模型 ID', 'warning');
                 } else {
-                    fetchedImageModels.value = result?.models || [];
-                    showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                    const rawModels = Array.isArray(result?.models) ? result.models : [];
+                    const shouldFilter = activeImageProtocolDriver.value === 'openai-images'
+                        || activeImageProtocolDriver.value === 'aihubmix';
+                    if (shouldFilter && rawModels.length) {
+                        const filtered = RPHubImageProviders.filterImageModelIds
+                            ? RPHubImageProviders.filterImageModelIds(rawModels)
+                            : rawModels;
+                        if (filtered.length) {
+                            fetchedImageModels.value = filtered;
+                            const hiddenCount = rawModels.length - filtered.length;
+                            showToast(hiddenCount > 0
+                                ? `获取到 ${filtered.length} 个生图模型（已过滤 ${hiddenCount} 个非生图模型）`
+                                : `获取到 ${filtered.length} 个生图模型`, 'success');
+                        } else {
+                            fetchedImageModels.value = rawModels;
+                            showToast(`未识别到常见生图模型，已保留全部 ${rawModels.length} 个模型`, 'warning');
+                        }
+                    } else {
+                        fetchedImageModels.value = rawModels;
+                        showToast(fetchedImageModels.value.length ? `获取到 ${fetchedImageModels.value.length} 个模型` : '未获取到可用模型', fetchedImageModels.value.length ? 'success' : 'warning');
+                    }
                 }
             } catch (error) {
                 if (!isCurrent() || error?.name === 'AbortError') return;
@@ -10614,13 +10684,13 @@ const app = createApp({
             showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
             modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
-            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey,
+            user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
-            onCustomBaseUrlChange, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
+            onCustomDriverChange, onCustomBaseUrlChange, invalidateFetchedImageModels, onAihubmixEndpointModeChange, updateImageProviderParam, showImageBaseUrlInput,
             probeActiveImageProvider, fetchActiveImageModels, testActiveImageProvider,
             apiProviderOptions, selectedApiProvider, isCustomApiProvider, customApiProviderOptions, showApiProviderSelector, selectApiProvider, characters, currentCharacter, currentCharacterAvatar, currentCharacterIndex, switchingCharacterIndex, chatHistory, displayedChatMessages, handleChatScroll, presets, presetRoleOptions, fontSizeRange, availableImageStyleOptions, activeProtocolImageStyleOptions, naturalStylePresets, applyNaturalStylePreset, onActiveProtocolStyleChange, imageModelOptions, imageStyleOptions, imageSizeOptions, imageGenCountOptions, scopeOptions, uiTemplatePlacementOptions, worldInfoPositionOptions, getPresetRoleLabel, getPresetRoleDisplayLabel, getPresetRoleBadgeClass, getSortableItemKey, regexScripts, worldInfo,
             activeTools, activeToolAggressivenessOptions: ACTIVE_TOOL_AGGRESSIVENESS_OPTIONS, editingActiveTool, normalizeActiveTools, isWebActiveTool, getActiveToolDisplayDescription, getActiveToolResultCountMin, getActiveToolResultCountMax,

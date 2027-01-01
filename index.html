@@ -1782,7 +1782,8 @@
                                             </div>
                                             <div class="min-w-0">
                                                 <label class="settings-label">协议类型</label>
-                                                <custom-select v-model="activeImageProviderConfig.driver"
+                                                <custom-select :model-value="activeImageProviderConfig.driver"
+                                                    @update:model-value="onCustomDriverChange"
                                                     :options="imageDriverOptions" button-class="settings-control"
                                                     menu-class="text-sm"></custom-select>
                                             </div>
@@ -1813,7 +1814,8 @@
                                         <!-- ComfyUI API Workflow JSON -->
                                         <div v-if="activeImageProtocolDriver === 'comfyui'" class="min-w-0 md:col-span-2">
                                             <label class="settings-label">ComfyUI 工作流 JSON（API 格式）</label>
-                                            <textarea v-model="activeImageProviderConfig.params.workflow" rows="5"
+                                            <textarea :value="activeImageProviderConfig.params?.workflow || ''"
+                                                @input="updateImageProviderParam('workflow', $event.target.value)" rows="5"
                                                 class="settings-control font-mono text-xs resize-y custom-scrollbar"
                                                 placeholder="粘贴从 ComfyUI 导出的 API 格式工作流 JSON（Save (API Format)）"></textarea>
                                             <p class="mt-1 text-xs text-gray-500">提交前会做纯 JSON 安全校验，并自动识别 CLIPTextEncode、EmptyLatentImage、KSampler 与 CheckpointLoaderSimple 节点。</p>
@@ -1832,6 +1834,8 @@
                                                 <div class="min-w-0">
                                                     <label class="settings-label">Base URL</label>
                                                     <input v-model="activeImageProviderConfig.baseUrl" type="url"
+                                                        @input="invalidateFetchedImageModels"
+                                                        @change="invalidateFetchedImageModels"
                                                         class="settings-control font-mono"
                                                         :placeholder="(activeImageProviderConfig.params?.endpointMode === 'openai-legacy') ? 'https://aihubmix.com/v1' : 'https://aihubmix.com/ai/v1'">
                                                 </div>
@@ -1846,7 +1850,7 @@
                                                 menu-class="text-sm"></custom-select>
                                         </div>
                                         <div v-if="showImageAuthFields" class="min-w-0">
-                                            <label class="settings-label">端点覆盖（可选相对路径）</label>
+                                            <label class="settings-label">端点覆盖（相对路径）</label>
                                             <input :value="activeImageProviderConfig.params?.endpointOverride || ''"
                                                 @input="updateImageProviderParam('endpointOverride', $event.target.value)"
                                                 type="text" class="settings-control font-mono"
@@ -1934,14 +1938,14 @@
                                         <!-- AIHubMix extra parameters -->
                                         <template v-if="settings.imageProviderId === 'aihubmix' || (isCustomImageProvider && activeImageProviderConfig.driver === 'aihubmix')">
                                             <div class="min-w-0 md:col-span-2">
-                                                <label class="settings-label">负面提示词 negative_prompt（可选）</label>
+                                                <label class="settings-label">负面提示词</label>
                                                 <textarea :value="activeImageProviderConfig.params?.negativePrompt || ''"
                                                     @input="updateImageProviderParam('negativePrompt', $event.target.value)"
                                                     rows="2" class="settings-control resize-y custom-scrollbar"
                                                     placeholder="可选负面提示词"></textarea>
                                             </div>
                                             <div class="min-w-0">
-                                                <label class="settings-label">随机种子 seed（可选）</label>
+                                                <label class="settings-label">随机种子</label>
                                                 <input :value="activeImageProviderConfig.params?.seed ?? ''"
                                                     @input="updateImageProviderParam('seed', $event.target.value)"
                                                     type="text" class="settings-control font-mono" placeholder="留空随机">
@@ -1981,10 +1985,22 @@
                                             </div>
                                         </template>
 
+                                        <!-- Content moderation for OpenAI Images / AIHubMix (GPT image models) -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
+                                            <label id="image-moderation-label" class="settings-label">内容审核</label>
+                                            <custom-select :model-value="activeImageProviderConfig.params?.moderation || ''"
+                                                @update:model-value="updateImageProviderParam('moderation', $event)"
+                                                :options="imageModerationOptions"
+                                                aria-labelledby="image-moderation-label"
+                                                aria-describedby="image-moderation-hint"
+                                                button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            <p id="image-moderation-hint" class="mt-1 text-[11px] text-gray-400">仅 GPT 生图模型支持；默认不向接口传递该参数。</p>
+                                        </div>
+
                                         <!-- Natural-language style description + quick presets for OpenAI Images / AIHubMix -->
                                         <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
                                             <div class="flex flex-wrap items-center justify-between gap-2 mb-1.5">
-                                                <label class="settings-label !mb-0">自定义风格描述 / 画师串（可选）</label>
+                                                <label class="settings-label !mb-0">自定义风格描述 / 画师串</label>
                                                 <div class="flex flex-wrap gap-1.5">
                                                     <button v-for="preset in naturalStylePresets" :key="preset.id" type="button"
                                                         @click="applyNaturalStylePreset(preset.prompt)"
@@ -2005,8 +2021,23 @@
                                         <!-- Size for non-NAI (and custom sta1n-nai protocol) -->
                                         <div v-if="settings.imageProviderId !== 'sta1n-nai'" class="min-w-0">
                                             <label class="settings-label">生图比例</label>
-                                            <custom-select v-model="activeImageProviderConfig.size" :options="imageSizeOptions"
+                                            <custom-select v-model="activeImageProviderConfig.size" :options="activeImageSizeOptions"
                                                 button-class="settings-control" menu-class="text-sm"></custom-select>
+                                        </div>
+
+                                        <!-- Resolution tier for OpenAI Images / AIHubMix -->
+                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0">
+                                            <label id="image-resolution-label" class="settings-label">输出分辨率</label>
+                                            <custom-select :model-value="activeImageProviderConfig.params?.resolution || '1k'"
+                                                @update:model-value="updateImageProviderParam('resolution', $event)"
+                                                :options="imageResolutionOptions"
+                                                :disabled="isImageResolutionDisabled"
+                                                aria-labelledby="image-resolution-label"
+                                                :aria-describedby="isImageResolutionDisabled ? 'image-resolution-disabled-hint' : ''"
+                                                button-class="settings-control" menu-class="text-sm"></custom-select>
+                                            <p v-if="activeImageProviderConfig.size === 'auto' && isDalleImageModel" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">当前模型不支持自动比例，默认将使用 1024×1024。</p>
+                                            <p v-else-if="activeImageProviderConfig.size === 'auto'" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">选择 auto 比例时，输出分辨率由服务端自动决定。</p>
+                                            <p v-else-if="isFixedSizeImageModel" id="image-resolution-disabled-hint" class="mt-1 text-[11px] text-gray-400">当前模型仅支持固定尺寸，忽略 2K / 4K 分辨率档位。</p>
                                         </div>
 
                                         <!-- Image Size for sta1n-nai (original position/look) -->

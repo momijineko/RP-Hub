@@ -186,6 +186,11 @@
             if (options.rawBody !== undefined && !('content-type' in nativeHeaders)) {
                 nativeHeaders['content-type'] = 'text/plain;charset=UTF-8';
             }
+            const connectTimeout = Number.isFinite(options.connectTimeout) && options.connectTimeout > 0 ? options.connectTimeout : 120000;
+            const readTimeout = Number.isFinite(options.readTimeout) && options.readTimeout > 0 ? options.readTimeout : 120000;
+            const isIOS = typeof window !== 'undefined' && window.Capacitor?.getPlatform?.() === 'ios';
+            // Capacitor iOS uses (connectTimeout ?? readTimeout) as the single URLRequest timeoutInterval.
+            const effectiveConnectTimeout = isIOS ? Math.max(connectTimeout, readTimeout) : connectTimeout;
             const nativeRes = await requestNativeHttp(nativeHttp, {
                 url: url.href,
                 method,
@@ -193,8 +198,8 @@
                 ...(fallbackBody === undefined ? {} : { data: fallbackBody }),
                 responseType: options.responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
                 ...(disableRedirects ? { disableRedirects: true } : {}),
-                connectTimeout: 120000,
-                readTimeout: 120000
+                connectTimeout: effectiveConnectTimeout,
+                readTimeout
             }, signal);
             if (signal?.aborted) throw createAbortError();
             const status = nativeRes?.status;
@@ -654,6 +659,7 @@
 
         const method = String(init.method || 'GET').toUpperCase();
         const rawBody = typeof init.body === 'string' ? init.body : undefined;
+        const isIOS = typeof window !== 'undefined' && window.Capacitor?.getPlatform?.() === 'ios';
         const transportOptions = {
             url: parsedUrl.href,
             method,
@@ -661,6 +667,8 @@
             responseType: 'arraybuffer',
             redirect: init.redirect,
             disableRedirects: init.redirect === 'manual' || init.redirect === 'error',
+            connectTimeout: isIOS ? 240000 : 30000,
+            readTimeout: 240000,
             browserFetch: () => fetch(input, init)
         };
 
