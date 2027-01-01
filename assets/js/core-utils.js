@@ -1119,6 +1119,8 @@ window.RPHubUtils = {
     const getParentDownloadBlob = () => {
         try {
             if (typeof window === 'undefined' || !window.parent || window.parent === window) return null;
+            const pathname = String(window.location?.pathname || '');
+            if (!/\/(?:character|novel)(?:\/index\.html|\/?$)/.test(pathname)) return null;
             const parentDownload = window.parent.RPHubCardUtils?.downloadBlob;
             return typeof parentDownload === 'function' ? parentDownload : null;
         } catch (_) {

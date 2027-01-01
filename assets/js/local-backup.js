@@ -501,6 +501,17 @@
     };
     const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     const ZIP_LIMITS = Object.freeze({ maxFiles: 4096, maxFileSize: 128 * 1024 * 1024, maxTotalSize: 256 * 1024 * 1024 });
+    const ANDROID_MAX_BACKUP_BYTES = 96 * 1024 * 1024;
+    const isAndroidNativeBackup = () => (
+        typeof window !== 'undefined'
+        && Boolean(window.Capacitor?.isNativePlatform?.())
+        && window.Capacitor?.getPlatform?.() === 'android'
+    );
+    const activeZipLimits = () => (
+        isAndroidNativeBackup()
+            ? { maxFiles: ZIP_LIMITS.maxFiles, maxFileSize: 64 * 1024 * 1024, maxTotalSize: ANDROID_MAX_BACKUP_BYTES }
+            : ZIP_LIMITS
+    );
     const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
     const isValidAssetId = id => typeof id === 'string' && ASSET_ID_RE.test(id);
     // Pure-JS SHA-256 fallback so integrity checks never silently pass without crypto.subtle.
@@ -1076,6 +1087,9 @@
             const data = await collect();
             const stamp = data.createdAt.slice(0, 19).replaceAll(':', '-');
             const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
+            if (isAndroidNativeBackup() && file.size > ANDROID_MAX_BACKUP_BYTES) {
+                throw new Error('备份体积超过 Android 端安全上限（96 MB），请在桌面浏览器中导出');
+            }
             const downloadResult = await window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
             backup.mode = '';
             toast(
@@ -1089,6 +1103,7 @@
             backup.progress = '正在打包角色数据与图片…';
             const result = await buildZipBackup({
                 assetStore,
+                limits: activeZipLimits(),
                 saveAll: async () => {
                     backup.progress = '正在整理本地数据…';
                     await saveAll();
