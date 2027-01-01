@@ -610,3 +610,61 @@ test('generate 将 inputImage 透传给支持图生图的异步驱动', async ()
     assert.equal(seen[0].inputImage, dataUrl);
     assert.equal(seen[0].prompt, '编辑指令');
 });
+
+test('统一超时覆盖 submit 与 resolveImage，并区分超时与用户取消', async () => {
+    // 1. submit 挂起超时 -> failed 且非 ABORTED
+    const svcSubmitTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: () => new Promise(() => {}),
+                poll: async () => ({ status: 'queued' })
+            }
+        },
+        assets: null
+    });
+    const rSubmitTimeout = await svcSubmitTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 25, fresh: true });
+    assert.equal(rSubmitTimeout.status, 'failed');
+    assert.match(rSubmitTimeout.error, /超时/);
+    assert.notEqual(rSubmitTimeout.code, 'ABORTED');
+
+    // 2. resolveImage 挂起超时 -> failed 且非 ABORTED
+    const svcResolveTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: async () => ({ id: 'j-res', status: 'queued' }),
+                poll: async () => ({ id: 'j-res', status: 'done', imageUrl: 'https://example.com/out.png' }),
+                resolveImage: () => new Promise(() => {})
+            }
+        },
+        assets: null,
+        pollIntervalMs: 5
+    });
+    const rResolveTimeout = await svcResolveTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 30, fresh: true });
+    assert.equal(rResolveTimeout.status, 'failed');
+    assert.match(rResolveTimeout.error, /超时/);
+    assert.notEqual(rResolveTimeout.code, 'ABORTED');
+
+    // 3. submit 挂起时用户取消 -> ABORTED
+    const controller = new AbortController();
+    const cancelPromise = svcSubmitTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 60000, signal: controller.signal, fresh: true });
+    setTimeout(() => controller.abort(), 15);
+    const rUserAbort = await cancelPromise;
+    assert.equal(rUserAbort.code, 'ABORTED');
+
+    // 4. 错误消息脱敏 comfyOrgApiKey
+    const svcLeak = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd', params: { comfyOrgApiKey: 'comfyui-leak-check-123' } } },
+        drivers: {
+            d: {
+                submit: async () => { throw new Error('failed with comfyui-leak-check-123'); },
+                poll: async () => ({ status: 'done' })
+            }
+        },
+        assets: null
+    });
+    const rLeak = await svcLeak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+    assert.equal(rLeak.status, 'failed');
+    assert.doesNotMatch(rLeak.error, /comfyui-leak-check-123/);
+});

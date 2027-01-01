@@ -585,9 +585,103 @@ test('内置 Seedream 图生图：上传参考图、组装 ByteDanceSeedreamNode
     assert.equal(liteBody.prompt['2'].inputs['model.fail_on_partial'], false);
     assert.equal(liteBody.prompt['2'].inputs['model.prompt_optimization'], undefined);
     assert.equal(liteBody.extra_data, undefined);
-    // seed 超过 int32 上限时必须取模（否则 ComfyUI 节点校验 400）
+    // seed 合法上界 2147483647 应原样保留；2147483648 与超过上限的值才归一化
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed max', inputImage: `data:image/png;base64,${b64}`, seed: 2147483647 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    assert.equal(JSON.parse(calls[1].opts.body).prompt['2'].inputs['model.seed'], 2147483647);
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed overflow', inputImage: `data:image/png;base64,${b64}`, seed: 2147483648 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    assert.equal(JSON.parse(calls[1].opts.body).prompt['2'].inputs['model.seed'], 0);
     calls.length = 0;
     await comfyuiDriver.submit({ prompt: 'seed 测试', inputImage: `data:image/png;base64,${b64}`, seed: 3000000000 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
     const seedBody = JSON.parse(calls[1].opts.body);
-    assert.equal(seedBody.prompt['2'].inputs['model.seed'], 3000000000 % 2147483647);
+    assert.equal(seedBody.prompt['2'].inputs['model.seed'], 3000000000 % 2147483648);
+});
+
+test('内置 Seedream 图生图：并发上传使用唯一文件名且禁用覆盖、保留 subfolder、request.model 优先、统一脱敏 Org Key 与 Basic 凭据', async () => {
+    const uploadedFiles = [];
+    const fetchImpl = async (url, opts = {}) => {
+        if (url.endsWith('/upload/image')) {
+            const file = opts.body.get('image');
+            uploadedFiles.push({ name: file.name, overwrite: opts.body.get('overwrite') });
+            return jsonResponse({ name: `srv_${uploadedFiles.length}.png`, subfolder: 'refs/2027', type: 'input' });
+        }
+        if (url.endsWith('/prompt')) return jsonResponse({ prompt_id: 'p-override', number: 1, node_errors: {} });
+        return jsonResponse({}, { status: 404 });
+    };
+    const b64 = Buffer.from('fake-image').toString('base64');
+    const ctx = {
+        baseUrl: 'https://comfy.example',
+        authType: 'basic',
+        key: 'alice:supersecretpass',
+        params: {
+            workflowMode: 'seedream-edit',
+            seedreamModel: 'seedream 5.0 lite',
+            comfyOrgApiKey: 'comfyui-secret-org-key-999'
+        },
+        fetchImpl
+    };
+    const [r1, r2] = await Promise.all([
+        comfyuiDriver.submit({ prompt: 'edit 1', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` }, ctx),
+        comfyuiDriver.submit({ prompt: 'edit 2', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` }, ctx)
+    ]);
+    assert.equal(r1.promptId, 'p-override');
+    assert.equal(r2.promptId, 'p-override');
+    assert.equal(uploadedFiles.length, 2);
+    assert.notEqual(uploadedFiles[0].name, uploadedFiles[1].name);
+    assert.equal(uploadedFiles[0].overwrite, 'false');
+    assert.equal(uploadedFiles[1].overwrite, 'false');
+
+    // 验证 subfolder 拼接与 request.model 覆盖
+    let submittedPrompt = null;
+    await comfyuiDriver.submit(
+        { prompt: 'override model', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` },
+        {
+            ...ctx,
+            fetchImpl: async (url, opts = {}) => {
+                if (url.endsWith('/upload/image')) return jsonResponse({ name: 'img.png', subfolder: 'sub/dir', type: 'input' });
+                submittedPrompt = JSON.parse(opts.body);
+                return jsonResponse({ prompt_id: 'p-model' });
+            }
+        }
+    );
+    assert.equal(submittedPrompt.prompt['1'].inputs.image, 'sub/dir/img.png');
+    assert.equal(submittedPrompt.prompt['2'].inputs.model, 'seedream 5.0 pro');
+    assert.equal(submittedPrompt.prompt['2'].inputs['model.prompt_optimization'], 'standard');
+
+    // 验证 submit 和 poll 错误响应中的 Org Key 与 Basic 凭据全部脱敏
+    const basicToken = Buffer.from('alice:supersecretpass').toString('base64');
+    await assert.rejects(
+        () => comfyuiDriver.submit(
+            { prompt: 'fail submit', inputImage: `data:image/png;base64,${b64}` },
+            {
+                ...ctx,
+                fetchImpl: async (url) => {
+                    if (url.endsWith('/upload/image')) return jsonResponse({ name: 'ok.png', type: 'input' });
+                    return jsonResponse({ error: `bad key comfyui-secret-org-key-999 and ${basicToken} and supersecretpass` }, { status: 400 });
+                }
+            }
+        ),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
+    const pollRes = await comfyuiDriver.poll('p-err', {
+        ...ctx,
+        fetchImpl: async () => jsonResponse({
+            'p-err': {
+                status: {
+                    status_str: 'error',
+                    messages: [['execution_error', { exception_message: `echo comfyui-secret-org-key-999 ${basicToken} supersecretpass` }]]
+                }
+            }
+        })
+    });
+    assert.equal(pollRes.status, 'failed');
+    assert.doesNotMatch(pollRes.error, /comfyui-secret-org-key-999/);
+    assert.doesNotMatch(pollRes.error, new RegExp(basicToken));
+    assert.doesNotMatch(pollRes.error, /supersecretpass/);
 });

@@ -1818,7 +1818,7 @@
                                                 @update:model-value="updateImageProviderParam('workflowMode', $event)"
                                                 :options="comfyWorkflowModeOptions"
                                                 aria-label="ComfyUI 工作流模式" button-class="settings-control" menu-class="text-sm"></custom-select>
-                                            <p class="mt-1 text-xs text-gray-500">内置 Seedream 图生图模式会自动上传参考图并提交 ByteDanceSeedreamNodeV3 节点；自定义模式使用下方工作流 JSON。</p>
+                                            <p class="mt-1 text-xs text-gray-500">内置 Seedream 图生图模式需要参考图，仅用于「两段式图生图精修」；主生图或「测试生图」请使用自定义工作流或其他服务商。</p>
                                         </div>
 
                                         <!-- ComfyUI Seedream 图生图内置参数 -->
@@ -2097,6 +2097,10 @@
                                                         placeholder="精修模型（可选，留空用服务商默认）">
                                                 </div>
                                             </div>
+                                            <p v-if="imageRefineProviderUnsupported"
+                                                class="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700 border border-amber-200">
+                                                当前选中的精修服务商未启用图生图能力（例如 ComfyUI 未选择「内置 Seedream 图生图」），精修将被跳过并保留底图。
+                                            </p>
                                             <textarea :value="settings.imageRefinePrompt || ''"
                                                 @input="settings.imageRefinePrompt = $event.target.value"
                                                 rows="2" maxlength="1000" class="settings-control resize-y custom-scrollbar mt-2"

@@ -254,7 +254,32 @@
         };
     }
 
-    async function parseErrorResponse(response, key, fallbackLabel) {
+    function getCtxSecrets(ctx = {}) {
+        const secrets = [];
+        if (typeof ctx.key === 'string' && ctx.key.trim()) {
+            const rawKey = ctx.key.trim();
+            secrets.push(rawKey);
+            if (ctx.authType === 'basic') {
+                const rawToken = rawKey.startsWith('Basic ') ? rawKey.slice(6).trim() : toBase64(rawKey);
+                if (rawToken) secrets.push(rawToken);
+                const colonIdx = rawKey.indexOf(':');
+                if (!rawKey.startsWith('Basic ') && colonIdx >= 0) {
+                    const pass = rawKey.slice(colonIdx + 1);
+                    if (pass && pass.trim()) secrets.push(pass.trim());
+                }
+            }
+        }
+        const orgKey = String(ctx.params?.comfyOrgApiKey || ctx.comfyOrgApiKey || '').trim();
+        if (orgKey) secrets.push(orgKey);
+        const authHeader = String(ctx.authHeaders?.Authorization || '').trim();
+        if (authHeader) {
+            const match = authHeader.match(/^(?:Bearer|Basic)\s+(.+)$/i);
+            if (match && match[1]) secrets.push(match[1].trim());
+        }
+        return secrets;
+    }
+
+    async function parseErrorResponse(response, secrets, fallbackLabel) {
         let raw = '';
         try {
             if (typeof response?.text === 'function') raw = await response.text();
@@ -273,7 +298,7 @@
                 || raw;
         } catch (_) { /* not JSON */ }
         const status = Number(response?.status || 0);
-        const cleanDetail = sanitizeText(detail || `${fallbackLabel} HTTP ${status}`, [key]).slice(0, 400);
+        const cleanDetail = sanitizeText(detail || `${fallbackLabel} HTTP ${status}`, secrets).slice(0, 400);
         const prefix = status === 401 || status === 403
             ? `ComfyUI 鉴权失败 (${status})`
             : status === 400
@@ -285,16 +310,16 @@
         return error;
     }
 
-    async function readJsonResponse(response, key, label) {
+    async function readJsonResponse(response, secrets, label) {
         if (!response || response.ok === false || Number(response.status || 0) >= 400) {
-            throw await parseErrorResponse(response || {}, key, label);
+            throw await parseErrorResponse(response || {}, secrets, label);
         }
         try {
             if (typeof response.json === 'function') return await response.json();
             const text = typeof response.text === 'function' ? await response.text() : '';
             return text ? JSON.parse(text) : {};
         } catch (err) {
-            throw new Error(sanitizeText(`${label}响应解析失败: ${err?.message || err}`, [key]));
+            throw new Error(sanitizeText(`${label}响应解析失败: ${err?.message || err}`, secrets));
         }
     }
 
@@ -733,7 +758,7 @@
     }
 
     function buildSeedreamEditWorkflow(request = {}, params = {}, uploadedImageName = '') {
-        const model = String(params.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
+        const model = String(request.model || params.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
         const isPro = /pro/i.test(model);
         const prompt = String(request.prompt ?? request.tag ?? params.prompt ?? '').trim();
         if (!prompt) throw new Error('图生图提示词不能为空');
@@ -742,8 +767,11 @@
         let seed = (rawSeed === undefined || rawSeed === null || rawSeed === '' || !Number.isFinite(Number(rawSeed)) || Number(rawSeed) < 0)
             ? randomSeed()
             : Math.floor(Number(rawSeed));
-        // ComfyUI 节点 seed 上限为 2147483647（int32），而 randomSeed() 是 uint32，必须取模。
-        seed = ((seed % 2147483647) + 2147483647) % 2147483647;
+        // ComfyUI 节点 seed 合法范围为 [0, 2147483647]（int32）；保留范围内值，仅归一化越界值。
+        const MAX_INT32_SEED = 2147483647;
+        if (seed > MAX_INT32_SEED) {
+            seed = seed % (MAX_INT32_SEED + 1);
+        }
         const nodeInputs = {
             prompt,
             model,
@@ -783,13 +811,27 @@
         return new Blob([bytes], { type: mime });
     }
 
+    function makeUniqueUploadFilename(mimeType) {
+        const mime = String(mimeType || '').toLowerCase();
+        const ext = mime === 'image/jpeg' || mime === 'image/jpg'
+            ? '.jpg'
+            : (mime === 'image/webp' ? '.webp' : '.png');
+        let token = '';
+        try {
+            if (root?.crypto?.randomUUID) token = root.crypto.randomUUID().replace(/-/g, '');
+        } catch (_) { /* fallback below */ }
+        if (!token) token = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+        return `rphub_ref_${token}${ext}`;
+    }
+
     async function uploadComfyImage(ctx, inputImage, signal) {
         if (typeof FormData === 'undefined') throw new Error('当前环境不支持图片上传');
+        const secrets = getCtxSecrets(ctx);
         const blob = dataUrlToBlob(inputImage);
-        const filename = blob.type === 'image/jpeg' ? 'rphub_ref.jpg' : 'rphub_ref.png';
+        const filename = makeUniqueUploadFilename(blob.type);
         const form = new FormData();
         form.append('type', 'input');
-        form.append('overwrite', 'true');
+        form.append('overwrite', 'false');
         form.append('image', blob, filename);
         let response;
         try {
@@ -801,15 +843,16 @@
                 signal
             });
         } catch (err) {
-            const error = new Error(sanitizeText(`ComfyUI 参考图上传网络异常: ${err?.message || err}`, [ctx.key]));
+            const error = new Error(sanitizeText(`ComfyUI 参考图上传网络异常: ${err?.message || err}`, secrets));
             error.code = err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
             if (err?.name === 'AbortError') error.name = 'AbortError';
             throw error;
         }
-        const payload = await readJsonResponse(response, ctx.key, 'ComfyUI 参考图上传');
+        const payload = await readJsonResponse(response, secrets, 'ComfyUI 参考图上传');
         const name = String(payload?.name || payload?.filename || '').trim();
         if (!name) throw new Error('ComfyUI 参考图上传未返回文件名');
-        return name;
+        const subfolder = String(payload?.subfolder || '').trim().replace(/^\/+|\/+$/g, '');
+        return subfolder ? `${subfolder}/${name}` : name;
     }
 
     async function submit(request = {}, context = {}) {
@@ -883,6 +926,7 @@
         const submitBody = { prompt: workflow, client_id: clientId };
         if (orgApiKey) submitBody.extra_data = { api_key_comfy_org: orgApiKey };
 
+        const secrets = getCtxSecrets(ctx);
         let response;
         try {
             response = await ctx.fetchImpl(promptUrl, {
@@ -897,18 +941,18 @@
                 signal: request.signal || ctx.signal
             });
         } catch (err) {
-            const error = new Error(sanitizeText(`ComfyUI 提交网络异常: ${err?.message || err}`, [ctx.key]));
+            const error = new Error(sanitizeText(`ComfyUI 提交网络异常: ${err?.message || err}`, secrets));
             error.code = error.name === 'AbortError' || err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
             if (err?.name === 'AbortError') error.name = 'AbortError';
             throw error;
         }
-        const payload = await readJsonResponse(response, ctx.key, 'ComfyUI 任务提交');
+        const payload = await readJsonResponse(response, secrets, 'ComfyUI 任务提交');
         if (payload?.node_errors && typeof payload.node_errors === 'object' && Object.keys(payload.node_errors).length > 0) {
-            throw new Error(sanitizeText(`工作流节点校验失败: ${JSON.stringify(payload.node_errors)}`, [ctx.key]));
+            throw new Error(sanitizeText(`工作流节点校验失败: ${JSON.stringify(payload.node_errors)}`, secrets));
         }
         const promptId = payload?.prompt_id || payload?.id;
         if (!promptId) {
-            const msg = sanitizeText(payload?.error?.message || payload?.error || payload?.message || 'ComfyUI 未返回 prompt_id', [ctx.key]);
+            const msg = sanitizeText(payload?.error?.message || payload?.error || payload?.message || 'ComfyUI 未返回 prompt_id', secrets);
             throw new Error(String(msg));
         }
         return {
@@ -923,23 +967,24 @@
         };
     }
 
-    function extractExecutionError(entry) {
+    function extractExecutionError(entry, secrets = []) {
         const messages = Array.isArray(entry?.status?.messages) ? entry.status.messages : [];
         for (const msg of messages) {
             const type = Array.isArray(msg) ? msg[0] : '';
             const data = Array.isArray(msg) ? msg[1] : null;
             if (String(type).toLowerCase().includes('error')) {
                 const detail = data?.exception_message || data?.message || (typeof data === 'string' ? data : JSON.stringify(data));
-                if (detail) return sanitizeText(detail);
+                if (detail) return sanitizeText(detail, secrets);
             }
         }
-        if (entry?.error) return sanitizeText(typeof entry.error === 'string' ? entry.error : JSON.stringify(entry.error));
+        if (entry?.error) return sanitizeText(typeof entry.error === 'string' ? entry.error : JSON.stringify(entry.error), secrets);
         return '';
     }
 
     // 单次状态查询：不内置循环，重试/超时/取消由 image-generation.js 控制。
     async function poll(task, context = {}) {
         const ctx = resolveContext(context, isPlainObject(task) ? task : {});
+        const secrets = getCtxSecrets(ctx);
         const { historyUrl } = normalizeEndpoint([ctx.config, context, isPlainObject(task) ? task : {}]);
         const promptId = typeof task === 'string' || typeof task === 'number'
             ? String(task)
@@ -953,7 +998,7 @@
             redirect: 'error',
             signal: context.signal || ctx.signal
         });
-        const history = await readJsonResponse(response, ctx.key, 'ComfyUI 状态查询');
+        const history = await readJsonResponse(response, secrets, 'ComfyUI 状态查询');
         const entry = (history && typeof history === 'object' && hasOwn(history, promptId)) ? history[promptId] : null;
         if (!entry || typeof entry !== 'object') {
             return { status: 'queued', id: promptId, promptId };
@@ -965,13 +1010,13 @@
         const hasErrorMessage = messages.some(m => Array.isArray(m) && /error/i.test(String(m[0])));
 
         if (statusStr === 'error' || statusStr === 'failed' || hasErrorMessage || entry.error) {
-            const detail = extractExecutionError(entry) || 'ComfyUI 执行失败';
+            const detail = extractExecutionError(entry, secrets) || 'ComfyUI 执行失败';
             return {
                 status: 'failed',
                 id: promptId,
                 promptId,
-                error: sanitizeText(detail, [ctx.key]),
-                message: sanitizeText(detail, [ctx.key])
+                error: sanitizeText(detail, secrets),
+                message: sanitizeText(detail, secrets)
             };
         }
 
@@ -1052,7 +1097,7 @@
             signal: context.signal || ctx.signal
         });
         if (!response || response.ok === false || Number(response.status || 0) >= 400) {
-            throw await parseErrorResponse(response || {}, ctx.key, 'ComfyUI 图片下载');
+            throw await parseErrorResponse(response || {}, getCtxSecrets(ctx), 'ComfyUI 图片下载');
         }
         const blob = await response.blob();
         const headerType = response.headers?.get ? response.headers.get('content-type') : '';
