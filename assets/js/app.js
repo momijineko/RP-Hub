@@ -8442,7 +8442,7 @@ const app = createApp({
 
         const downloadJsonFile = (data, fileName) => {
             const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json;charset=utf-8' });
-            cardUtils.downloadBlob(blob, fileName);
+            return cardUtils.downloadBlob(blob, fileName);
         };
 
         const readJsonFileInput = (event, handleData, handleError) => {
@@ -11014,7 +11014,7 @@ const app = createApp({
             deselectAllExportItems: () => {
                 selectedExportIndices.value.clear();
             },
-            confirmExport: () => {
+            confirmExport: async () => {
                 const indices = Array.from(selectedExportIndices.value).sort((a, b) => a - b);
                 const items = indices.map(i => exportItems.value[i]);
 
@@ -11041,10 +11041,19 @@ const app = createApp({
                     };
                 }
 
-                downloadJsonFile(dataToExport, fileName);
-
-                showExportModal.value = false;
-                showToast(`成功导出 ${items.length} 个项目`, 'success');
+                try {
+                    const result = await downloadJsonFile(dataToExport, fileName);
+                    showExportModal.value = false;
+                    showToast(
+                        result?.displayPath
+                            ? `已导出 ${items.length} 个项目到 ${result.displayPath}`
+                            : `成功导出 ${items.length} 个项目`,
+                        'success'
+                    );
+                } catch (e) {
+                    console.error('Export error:', e);
+                    showToast('导出失败: ' + e.message, 'error');
+                }
             },
 
             importPresets: (event) => readJsonFileInput(event, data => {

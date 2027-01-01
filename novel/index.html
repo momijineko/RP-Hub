@@ -1940,7 +1940,7 @@
                 };
                 
                 // 导出书籍功能
-                const exportBook = (format = 'txt') => {
+                const exportBook = async (format = 'txt') => {
                    if (needsChapterSave()) return;
                    if (format === 'json') {
                        showImportExportModal.value = false;
@@ -1988,20 +1988,23 @@
                     const clues = NovelImport.encodeClues(chapters.value);
                     if (clues) content += `\n${clues}`;
                     
-                    downloadBook(content, 'txt');
+                    await downloadBook(content, 'txt');
                 };
 
-                const downloadBook = (content, format) => {
+                const downloadBook = async (content, format) => {
                     const blob = new Blob([content], { type: format === 'json' ? 'application/json' : 'text/plain;charset=utf-8' });
-                    const url = URL.createObjectURL(blob);
-                    const link = document.createElement('a');
-                    link.href = url;
-                    link.download = `${novel.value.title || '小说导出'}.${format}`;
-                    document.body.appendChild(link);
-                    link.click();
-                    document.body.removeChild(link);
-                    URL.revokeObjectURL(url);
-                    showToast('小说已开始导出', 'success');
+                    const filename = `${novel.value.title || '小说导出'}.${format}`;
+                    try {
+                        const result = await window.RPHubCardUtils.downloadBlob(blob, filename);
+                        showToast(
+                            result?.displayPath
+                                ? `小说已保存到 ${result.displayPath}`
+                                : '小说已开始导出',
+                            'success'
+                        );
+                    } catch (error) {
+                        showToast('小说导出失败：' + (error?.message || error), 'error');
+                    }
                 };
 
                 const triggerImport = () => {

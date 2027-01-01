@@ -3501,16 +3501,25 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     exportPicker.selected = exportPicker.items.map(() => shouldSelect);
                 };
 
-                const confirmSelectiveExport = () => {
+                const confirmSelectiveExport = async () => {
                     const config = getSelectiveExportConfig(exportPicker.type);
                     const selectedMeta = exportPicker.items.filter((_, index) => exportPicker.selected[index]);
                     const selectedItems = selectedMeta.map(item => config.source[item.index]);
                     const data = config.build(selectedItems);
                     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
                     const filename = buildSelectiveExportFilename(exportPicker.type, selectedItems, selectedMeta);
-                    downloadFile(blob, filename);
-                    exportPicker.show = false;
-                    showToast(`已导出 ${selectedItems.length} 个${config.title}`, 'success');
+                    try {
+                        const result = await downloadFile(blob, filename);
+                        exportPicker.show = false;
+                        showToast(
+                            result?.displayPath
+                                ? `已导出 ${selectedItems.length} 个${config.title}到 ${result.displayPath}`
+                                : `已导出 ${selectedItems.length} 个${config.title}`,
+                            'success'
+                        );
+                    } catch (error) {
+                        showToast('导出失败：' + error.message, 'error');
+                    }
                 };
 
                 return {

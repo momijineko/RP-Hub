@@ -1114,18 +1114,30 @@ window.RPHubUtils = {
         img.src = src;
     });
 
+    const ANDROID_SAVE_CHUNK_BYTES = 256 * 1024;
+
+    const getParentDownloadBlob = () => {
+        try {
+            if (typeof window === 'undefined' || !window.parent || window.parent === window) return null;
+            const parentDownload = window.parent.RPHubCardUtils?.downloadBlob;
+            return typeof parentDownload === 'function' ? parentDownload : null;
+        } catch (_) {
+            return null;
+        }
+    };
+
     const getAndroidFileSaver = () => {
         try {
             const cap = typeof window !== 'undefined' ? window.Capacitor : null;
             if (!cap?.isNativePlatform?.() || cap.getPlatform?.() !== 'android') return null;
-            if (typeof cap.Plugins?.RPHubFileSaver?.saveFile === 'function') {
+            if (typeof cap.Plugins?.RPHubFileSaver?.beginSave === 'function') {
                 return cap.Plugins.RPHubFileSaver;
             }
             if (typeof cap.isPluginAvailable === 'function'
                 && cap.isPluginAvailable('RPHubFileSaver')
                 && typeof cap.registerPlugin === 'function') {
                 const plugin = cap.registerPlugin('RPHubFileSaver');
-                if (typeof plugin?.saveFile === 'function') return plugin;
+                if (typeof plugin?.beginSave === 'function') return plugin;
             }
         } catch (_) {
             // Fall through to browser download behavior.
@@ -1142,14 +1154,42 @@ window.RPHubUtils = {
         return dataUrl.slice(commaIndex + 1);
     };
 
+    const saveBlobWithAndroidPlugin = async (plugin, blob, filename) => {
+        const { sessionId } = await plugin.beginSave({
+            filename: String(filename || 'download'),
+            mimeType: blob?.type || 'application/octet-stream'
+        });
+        if (!sessionId) {
+            throw new Error('无法创建 Android 导出会话');
+        }
+        let completed = false;
+        try {
+            const size = Number(blob?.size || 0);
+            for (let offset = 0; offset < size; offset += ANDROID_SAVE_CHUNK_BYTES) {
+                const slice = blob.slice(offset, Math.min(offset + ANDROID_SAVE_CHUNK_BYTES, size));
+                const base64 = await blobToBase64(slice);
+                await plugin.appendChunk({ sessionId, base64 });
+            }
+            const result = await plugin.finishSave({ sessionId });
+            completed = true;
+            return result;
+        } finally {
+            if (!completed && typeof plugin.abortSave === 'function') {
+                try { await plugin.abortSave({ sessionId }); } catch (_) { }
+            }
+        }
+    };
+
     const downloadBlob = (blob, filename, options = {}) => {
+        // Capacitor subframes drop WEB_MESSAGE_LISTENER replies; delegate to same-origin top frame.
+        const parentDownload = getParentDownloadBlob();
+        if (parentDownload) {
+            return parentDownload(blob, filename, options);
+        }
+
         const androidFileSaver = getAndroidFileSaver();
         if (androidFileSaver) {
-            return blobToBase64(blob).then((base64) => androidFileSaver.saveFile({
-                filename: String(filename || 'download'),
-                mimeType: blob?.type || 'application/octet-stream',
-                base64
-            }));
+            return saveBlobWithAndroidPlugin(androidFileSaver, blob, filename);
         }
 
         const url = URL.createObjectURL(blob);

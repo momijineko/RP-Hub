@@ -1076,9 +1076,14 @@
             const data = await collect();
             const stamp = data.createdAt.slice(0, 19).replaceAll(':', '-');
             const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
-            window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
+            const downloadResult = await window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
             backup.mode = '';
-            toast('已生成本地备份，请保存下载的 JSON 文件', 'success');
+            toast(
+                downloadResult?.displayPath
+                    ? `本地备份已保存到 ${downloadResult.displayPath}`
+                    : '已生成本地备份，请保存下载的 JSON 文件',
+                'success'
+            );
         });
         const exportFullBackup = () => run(async () => {
             backup.progress = '正在打包角色数据与图片…';
@@ -1089,9 +1094,14 @@
                     await saveAll();
                 }
             });
-            window.RPHubCardUtils.downloadBlob(result.blob, result.filename, { revokeDelay: 30_000 });
+            const downloadResult = await window.RPHubCardUtils.downloadBlob(result.blob, result.filename, { revokeDelay: 30_000 });
             backup.mode = '';
-            toast(`已生成完整 ZIP 备份（含 ${result.assetCount} 张图片）`, 'success');
+            toast(
+                downloadResult?.displayPath
+                    ? `完整 ZIP 备份已保存到 ${downloadResult.displayPath}（含 ${result.assetCount} 张图片）`
+                    : `已生成完整 ZIP 备份（含 ${result.assetCount} 张图片）`,
+                'success'
+            );
         });
         const previewBackup = file => run(async () => {
             backup.progress = '正在读取备份…';
