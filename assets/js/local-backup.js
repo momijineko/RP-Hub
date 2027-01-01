@@ -21,7 +21,7 @@
         'uiTemplateEnabled', 'uiTemplateModel', 'uiTemplateAnalysisDepth', 'uiTemplateInjectContext',
         'uiTemplateMainModelAnalysis', 'fontSize', 'imageStyle', 'customImageArtists', 'imageModel', 'imageSize',
         'imageGenCount', 'imageProviderVersion', 'imageProviderId', 'imageProviders',
-        'imageRefineEnabled', 'imageRefineProviderId', 'imageRefineTrigger', 'imageRefinePrompt'
+        'imageRefineEnabled', 'imageRefineProviderId', 'imageRefineTrigger', 'imageRefinePrompt', 'imageRefineModel'
     ];
     const IMAGE_PROVIDER_NON_SECRET_FIELDS = new Set([
         'id', 'name', 'driver', 'baseUrl', 'fallbackBaseUrl', 'authType', 'model', 'defaultModel',

@@ -787,6 +787,7 @@ const app = createApp({
             imageRefineProviderId: '',
             imageRefineTrigger: 'nsfw',
             imageRefinePrompt: '',
+            imageRefineModel: '',
             // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
@@ -1118,7 +1119,7 @@ const app = createApp({
         ]);
         const imageRefineTriggerOptions = [
             { value: 'nsfw', label: '仅敏感标签' },
-            { value: 'always', label: '所有 GPT 生图' }
+            { value: 'always', label: '所有生图' }
         ];
         const comfyWorkflowModeOptions = [
             { value: 'custom', label: '自定义工作流 JSON' },
@@ -3528,15 +3529,14 @@ const app = createApp({
         const buildImageRefineInstruction = (tag, extra = '') => {
             const cleanTag = String(tag || '').trim();
             const extraText = String(extra || '').trim();
-            const base = `基于这张底图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，只调整服装状态与身体暴露程度；写实摄影质感，自然的人体结构。`;
+            const base = `基于这张图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，按描述调整画面内容；写实摄影质感，自然的人体结构。`;
             return extraText ? `${base} ${extraText}` : base;
         };
 
-        const shouldRefineGeneratedImage = (tag, isGptImage) => {
-            if (!settings.imageRefineEnabled || !isGptImage) return false;
+        const shouldRefineGeneratedImage = (tag) => {
+            if (!settings.imageRefineEnabled) return false;
             const refineProviderId = String(settings.imageRefineProviderId || '').trim();
             if (!refineProviderId || !settings.imageProviders[refineProviderId]) return false;
-            if (refineProviderId === settings.imageProviderId) return false;
             if ((settings.imageRefineTrigger || 'nsfw') === 'nsfw') {
                 return /\b(?:nsfw|explicit|r18|nude|naked|topless|nipples?|bare breasts?|undressing|nudity)\b/i.test(String(tag || ''));
             }
@@ -3555,13 +3555,14 @@ const app = createApp({
             }
             if (!dataUrl) return record;
             const refineSlot = settings.imageProviders[refineProviderId];
+            const refineModel = String(settings.imageRefineModel || '').trim() || refineSlot.model || '';
             publish({ status: 'running', progress: 0 });
             const refinedRecord = await imageGenerationService.generate({
                 providerId: refineProviderId,
                 prompt: buildImageRefineInstruction(tag, settings.imageRefinePrompt),
                 tag,
                 inputImage: dataUrl,
-                model: refineSlot.model || '',
+                model: refineModel,
                 size: refineSlot.size,
                 snapshot: buildImageSnapshot(refineProviderId),
                 fresh: true,
@@ -3700,7 +3701,7 @@ const app = createApp({
                         record = { ...record, moderationRetries: attempt };
                     }
                 }
-                if (record?.status === 'done' && isGptImage && shouldRefineGeneratedImage(tag, isGptImage)) {
+                if (record?.status === 'done' && shouldRefineGeneratedImage(tag)) {
                     record = await refineGeneratedImageRecord(record, { tag, publish, controller });
                 }
                 return record;
