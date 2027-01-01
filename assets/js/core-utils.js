@@ -1114,7 +1114,97 @@ window.RPHubUtils = {
         img.src = src;
     });
 
+    const ANDROID_SAVE_CHUNK_BYTES = 256 * 1024;
+
+    const getParentDownloadBlob = () => {
+        try {
+            if (typeof window === 'undefined' || !window.parent || window.parent === window) return null;
+            const pathname = String(window.location?.pathname || '');
+            if (!/\/(?:character|novel)(?:\/index\.html|\/?$)/.test(pathname)) return null;
+            const parentDownload = window.parent.RPHubCardUtils?.downloadBlob;
+            return typeof parentDownload === 'function' ? parentDownload : null;
+        } catch (_) {
+            return null;
+        }
+    };
+
+    const getAndroidFileSaver = () => {
+        try {
+            const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+            if (!cap?.isNativePlatform?.() || cap.getPlatform?.() !== 'android') return null;
+            if (typeof cap.Plugins?.RPHubFileSaver?.beginSave === 'function') {
+                return cap.Plugins.RPHubFileSaver;
+            }
+            if (typeof cap.isPluginAvailable === 'function'
+                && cap.isPluginAvailable('RPHubFileSaver')
+                && typeof cap.registerPlugin === 'function') {
+                const plugin = cap.registerPlugin('RPHubFileSaver');
+                if (typeof plugin?.beginSave === 'function') return plugin;
+            }
+        } catch (_) {
+            // Fall through to browser download behavior.
+        }
+        return null;
+    };
+
+    const blobToBase64 = async (blob) => {
+        const dataUrl = await blobToDataUrl(blob);
+        const commaIndex = String(dataUrl || '').indexOf(',');
+        if (commaIndex < 0) {
+            throw new Error('无法读取导出文件内容');
+        }
+        return dataUrl.slice(commaIndex + 1);
+    };
+
+    const saveBlobWithAndroidPlugin = async (plugin, blob, filename) => {
+        const { sessionId } = await plugin.beginSave({
+            filename: String(filename || 'download'),
+            mimeType: blob?.type || 'application/octet-stream'
+        });
+        if (!sessionId) {
+            throw new Error('无法创建 Android 导出会话');
+        }
+        let completed = false;
+        try {
+            const size = Number(blob?.size || 0);
+            for (let offset = 0; offset < size; offset += ANDROID_SAVE_CHUNK_BYTES) {
+                const slice = blob.slice(offset, Math.min(offset + ANDROID_SAVE_CHUNK_BYTES, size));
+                const base64 = await blobToBase64(slice);
+                await plugin.appendChunk({ sessionId, base64 });
+            }
+            const result = await plugin.finishSave({ sessionId });
+            completed = true;
+            return result;
+        } finally {
+            if (!completed && typeof plugin.abortSave === 'function') {
+                try { await plugin.abortSave({ sessionId }); } catch (_) { }
+            }
+        }
+    };
+
     const downloadBlob = (blob, filename, options = {}) => {
+        // Capacitor subframes drop WEB_MESSAGE_LISTENER replies; delegate to same-origin top frame.
+        const parentDownload = getParentDownloadBlob();
+        if (parentDownload) {
+            return parentDownload(blob, filename, options);
+        }
+
+        const isAndroidNative = (() => {
+            try {
+                const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+                return Boolean(cap?.isNativePlatform?.() && cap.getPlatform?.() === 'android');
+            } catch (_) {
+                return false;
+            }
+        })();
+        if (isAndroidNative) {
+            const androidFileSaver = getAndroidFileSaver();
+            if (!androidFileSaver) {
+                return Promise.reject(new Error('Android 原生保存插件不可用，请更新或重启应用后重试'));
+            }
+            return saveBlobWithAndroidPlugin(androidFileSaver, blob, filename);
+        }
+
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -1134,6 +1224,7 @@ window.RPHubUtils = {
         } else {
             cleanup();
         }
+        return Promise.resolve({ saved: true, fallback: true });
     };
 
     window.RPHubCardUtils = {

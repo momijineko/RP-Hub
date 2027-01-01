@@ -501,6 +501,17 @@
     };
     const SUPPORTED_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif']);
     const ZIP_LIMITS = Object.freeze({ maxFiles: 4096, maxFileSize: 128 * 1024 * 1024, maxTotalSize: 256 * 1024 * 1024 });
+    const ANDROID_MAX_BACKUP_BYTES = 96 * 1024 * 1024;
+    const isAndroidNativeBackup = () => (
+        typeof window !== 'undefined'
+        && Boolean(window.Capacitor?.isNativePlatform?.())
+        && window.Capacitor?.getPlatform?.() === 'android'
+    );
+    const activeZipLimits = () => (
+        isAndroidNativeBackup()
+            ? { maxFiles: ZIP_LIMITS.maxFiles, maxFileSize: 64 * 1024 * 1024, maxTotalSize: ANDROID_MAX_BACKUP_BYTES }
+            : ZIP_LIMITS
+    );
     const ASSET_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
     const isValidAssetId = id => typeof id === 'string' && ASSET_ID_RE.test(id);
     // Pure-JS SHA-256 fallback so integrity checks never silently pass without crypto.subtle.
@@ -682,9 +693,17 @@
             if (!isValidAssetId(assetId)) continue;
             const record = store.exportAsset ? await store.exportAsset(assetId) : await store.getAsset(assetId);
             if (!record?.blob) continue;
-            const declaredSize = Number(record.byteLength ?? record.blob.size ?? 0);
+            const metaSize = Number(record.byteLength);
+            const blobSize = Number(record.blob.size);
+            const declaredSize = Math.max(
+                Number.isFinite(metaSize) && metaSize >= 0 ? metaSize : 0,
+                Number.isFinite(blobSize) && blobSize >= 0 ? blobSize : 0
+            );
             if (declaredSize > effectiveLimits.maxFileSize) {
                 throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);
+            }
+            if (imageBytes + declaredSize > effectiveLimits.maxTotalSize) {
+                throw new Error('图片总体积超出完整备份上限');
             }
             const bytes = new Uint8Array(await record.blob.arrayBuffer());
             if (bytes.byteLength > effectiveLimits.maxFileSize) {
@@ -1076,22 +1095,36 @@
             const data = await collect();
             const stamp = data.createdAt.slice(0, 19).replaceAll(':', '-');
             const file = new Blob([JSON.stringify(data)], { type: 'application/json' });
-            window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
+            if (isAndroidNativeBackup() && file.size > ANDROID_MAX_BACKUP_BYTES) {
+                throw new Error('备份体积超过 Android 端安全上限（96 MB），请在桌面浏览器中导出');
+            }
+            const downloadResult = await window.RPHubCardUtils.downloadBlob(file, `RP-Hub-${stamp}.json`, { revokeDelay: 30_000 });
             backup.mode = '';
-            toast('已生成本地备份，请保存下载的 JSON 文件', 'success');
+            toast(
+                downloadResult?.displayPath
+                    ? `本地备份已保存到 ${downloadResult.displayPath}`
+                    : '已生成本地备份，请保存下载的 JSON 文件',
+                'success'
+            );
         });
         const exportFullBackup = () => run(async () => {
             backup.progress = '正在打包角色数据与图片…';
             const result = await buildZipBackup({
                 assetStore,
+                limits: activeZipLimits(),
                 saveAll: async () => {
                     backup.progress = '正在整理本地数据…';
                     await saveAll();
                 }
             });
-            window.RPHubCardUtils.downloadBlob(result.blob, result.filename, { revokeDelay: 30_000 });
+            const downloadResult = await window.RPHubCardUtils.downloadBlob(result.blob, result.filename, { revokeDelay: 30_000 });
             backup.mode = '';
-            toast(`已生成完整 ZIP 备份（含 ${result.assetCount} 张图片）`, 'success');
+            toast(
+                downloadResult?.displayPath
+                    ? `完整 ZIP 备份已保存到 ${downloadResult.displayPath}（含 ${result.assetCount} 张图片）`
+                    : `已生成完整 ZIP 备份（含 ${result.assetCount} 张图片）`,
+                'success'
+            );
         });
         const previewBackup = file => run(async () => {
             backup.progress = '正在读取备份…';
