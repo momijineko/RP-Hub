@@ -3284,7 +3284,33 @@ const app = createApp({
             root.querySelectorAll?.('.generated-image-card').forEach(releaseCardObjectUrl);
         };
 
+        const cardImageRenderSeq = new WeakMap();
+        const normalizeImageDimensions = (width, height) => {
+            if ((typeof width !== 'number' && typeof width !== 'string') || (typeof height !== 'number' && typeof height !== 'string')) return null;
+            const rawW = typeof width === 'string' ? width.trim() : width;
+            const rawH = typeof height === 'string' ? height.trim() : height;
+            if (rawW === '' || rawH === '') return null;
+            const w = Math.round(Number(rawW));
+            const h = Math.round(Number(rawH));
+            if (!Number.isFinite(w) || !Number.isFinite(h) || w < 1 || h < 1) return null;
+            const ratio = w / h;
+            if (!Number.isFinite(ratio) || ratio < 0.1 || ratio > 10) return null;
+            return { width: w, height: h };
+        };
+        const applyGeneratedImageAspectRatio = (targetCard, width, height) => {
+            const dims = normalizeImageDimensions(width, height);
+            if (targetCard && dims) targetCard.style.aspectRatio = `${dims.width} / ${dims.height}`;
+        };
+
         const renderGeneratedImageState = (card, state) => {
+            const renderSeq = (cardImageRenderSeq.get(card) || 0) + 1;
+            cardImageRenderSeq.set(card, renderSeq);
+            const isCurrentRender = () => cardImageRenderSeq.get(card) === renderSeq;
+            const image = card.querySelector('img');
+            if (image) {
+                image.onload = null;
+                image.onerror = null;
+            }
             const nextObjectUrl = typeof state.src === 'string' && state.src.startsWith('blob:') ? state.src : '';
             const prevRef = cardObjectUrlRefs.get(card);
             if (prevRef && prevRef.url !== nextObjectUrl) releaseCardObjectUrl(card);
@@ -3330,13 +3356,21 @@ const app = createApp({
             } else {
                 delete card.dataset.imageAssetId;
             }
-            const image = card.querySelector('img');
+            applyGeneratedImageAspectRatio(card, state.width, state.height);
             image.style.height = '100%';
+            image.onload = () => {
+                if (!isCurrentRender()) return;
+                applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
+            };
             image.onerror = () => {
+                if (!isCurrentRender()) return;
                 card.classList.add('is-generation-error');
                 if (label) label.textContent = '原图加载失败，可手动重新生成';
             };
             image.src = imageUrl;
+            if (isCurrentRender() && image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+                applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
+            }
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
             card.dataset.imageJobState = 'done';
         };
@@ -3347,13 +3381,14 @@ const app = createApp({
             if (!card.isConnected) return resolved;
             if (resolved.source === 'asset') {
                 const url = imageObjectUrlRegistry.acquire(saved.assetId, resolved.blob);
-                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url });
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url, width: saved.width, height: saved.height });
             } else if (resolved.source === 'url') {
-                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url });
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url, width: saved.width, height: saved.height });
             } else if (resolved.source === 'driver-job') {
                 renderGeneratedImageState(card, {
                     status: 'done', id: resolved.jobId,
-                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId)
+                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId),
+                    width: saved.width, height: saved.height
                 });
             } else {
                 renderGeneratedImageState(card, { status: 'missing', reason: resolved.reason, id: saved.id || '' });
@@ -3467,7 +3502,18 @@ const app = createApp({
             // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
             const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
-            card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
+            const savedDims = reuse ? normalizeImageDimensions(saved?.width, saved?.height) : null;
+            const explicitSizeMatch = String(size || '').trim().match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+            const explicitDims = explicitSizeMatch ? normalizeImageDimensions(explicitSizeMatch[1], explicitSizeMatch[2]) : null;
+            if (savedDims) {
+                card.style.aspectRatio = `${savedDims.width} / ${savedDims.height}`;
+            } else if (String(size || '').trim().toLowerCase() === 'auto') {
+                card.style.aspectRatio = '1';
+            } else if (explicitDims) {
+                card.style.aspectRatio = `${explicitDims.width} / ${explicitDims.height}`;
+            } else {
+                card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
+            }
             if (reuse) {
                 return renderSavedGeneratedImage(card, saved);
             }
@@ -3500,6 +3546,11 @@ const app = createApp({
                 };
                 if (clean.assetId) recordToSave.assetId = clean.assetId;
                 if (clean.model) recordToSave.model = clean.model;
+                const resultDims = normalizeImageDimensions(result.width ?? clean.width, result.height ?? clean.height);
+                if (resultDims) {
+                    recordToSave.width = resultDims.width;
+                    recordToSave.height = resultDims.height;
+                }
                 message.generatedImages ??= [];
                 message.generatedImages[index] = recordToSave;
                 scheduleChatHistorySave();
