@@ -3605,7 +3605,7 @@ const app = createApp({
                             triedPrompts,
                             signal: controller.signal
                         });
-                        if (controller.signal.aborted || rewritten?.aborted) {
+                        if (controller.signal.aborted || rewritten?.reason === 'aborted') {
                             return { status: 'failed', code: 'ABORTED', error: '已取消' };
                         }
                         if (!rewritten?.rewritten || !rewritten.prompt) {

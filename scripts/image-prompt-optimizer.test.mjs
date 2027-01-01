@@ -181,9 +181,16 @@ test('GPT image drivers expose isGptImageModel for optimizer gating', () => {
 test('isPolicyBlockedError distinguishes moderation blocks from non-policy failures', () => {
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'Your request was rejected as a result of our safety system.' }), true);
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'HTTP 400: content_policy_violation', httpStatus: 400, code: 'http_error' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'This prompt may violate our usage policies.' }), true);
     assert.equal(Optimizer.isPolicyBlockedError({ error: '请求被内容审核拦截' }), true);
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'unknown failure', policyBlocked: true }), true);
 
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'connect ECONNREFUSED 127.0.0.1:8080', httpStatus: 0, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'Connection refused by upstream' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'invalid parameter rejected', httpStatus: 400, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'region restricted or IP blocked', httpStatus: 400, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'safety check unavailable', httpStatus: 502, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'moderation service down', httpStatus: 503, code: 'http_error' }), false);
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'content policy', httpStatus: 401, code: 'auth_error' }), false);
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'safety block', httpStatus: 403, code: 'auth_error' }), false);
     assert.equal(Optimizer.isPolicyBlockedError({ error: 'rate limit exceeded', httpStatus: 429, code: 'rate_limit' }), false);
@@ -260,6 +267,26 @@ test('rewritePromptForModeration rewrites safely and rejects unchanged prompts',
     });
     assert.equal(repeated.rewritten, false);
     assert.equal(repeated.reason, 'unchanged_prompt');
+
+    const bangAvoid = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, storm, sea',
+        previousPrompt: 'Storm over the sea! Avoid: text, watermark.',
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'Storm over the sea!' })
+    });
+    assert.equal(bangAvoid.rewritten, false);
+    assert.equal(bangAvoid.reason, 'unchanged_prompt');
+
+    const stringTried = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, rain',
+        previousPrompt: 'Old prompt.',
+        triedPrompts: 'a',
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'a' })
+    });
+    assert.equal(stringTried.rewritten, true);
 });
 
 test('rewritePromptForModeration handles abort, timeout and missing callback', async () => {

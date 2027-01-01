@@ -21,9 +21,10 @@
     const MAX_TAG_CHARS = 6000;
     const MAX_REJECTION_CHARS = 500;
     const DEFAULT_TEMPERATURE = 0.6;
-    const POLICY_BLOCK_RE = /(?:content[_\s-]?policy|moderation|safety|refus|violat|policy|flag|prohibit|restrict|block|reject|inappropriate|审核|违规|敏感|拒绝|不适当)/i;
+    const POLICY_BLOCK_RE = /(?:content[_\s-]?policy|moderation|safety\s+(?:system|policy|filter|check|block|reject|violation|violated)|violat(?:e|es|ed|ing)\s+(?:our\s+)?(?:content\s+|safety\s+|usage\s+)?polic|policy[_\s-]?violation|usage[_\s-]?policy|(?:rejected|blocked|flagged|refused)\s+(?:by|as\s+a\s+result\s+of|due\s+to)\s+(?:our\s+)?(?:content\s+|safety\s+|moderation\s+)?(?:policy|system|filter|guidelines)|inappropriate\s+(?:content|prompt|image|request)|nsfw\s+(?:filter|block|detect|reject)|内容审核|审核未通过|审核拦截|违规内容|敏感内容|安全策略|触发(?:了)?(?:安全|审核|内容)|违反(?:了)?(?:内容|安全|使用)?(?:政策|规定|规范)|不适当内容)/i;
+    const NON_POLICY_MESSAGE_RE = /(?:econnrefused|connrefused|connection\s+refused|upstream\s+refused|ip\s+blocked|region\s+restricted|invalid\s+parameter|invalid\s+flag)/i;
     const NON_POLICY_CODES = new Set(['auth_error', 'rate_limit', 'ABORTED', 'network_error', 'config_error', 'timeout']);
-    const NON_POLICY_HTTP_STATUS = new Set([401, 403, 404, 429]);
+    const NON_POLICY_HTTP_STATUS = new Set([401, 403, 404, 429, 502, 503, 504]);
     const DEFAULT_AVOID_TERMS = [
         'deformed hands',
         'extra fingers',
@@ -85,7 +86,7 @@
         return clipHead(terms.join(', '), MAX_NEGATIVE_CHARS + 400);
     };
 
-    const AVOID_CLAUSE_RE = /(?:^|\n|\.\s+)avoid\s*:\s*([^\n]*)/gi;
+    const AVOID_CLAUSE_RE = /(?:^|\n|[.!?。！？]\s+)avoid\s*:\s*([^\n]*)/gi;
 
     const appendAvoidClause = (prompt, negativePrompt) => {
         const raw = String(prompt || '').trim();
@@ -303,6 +304,7 @@
         const text = [errorOrRecord.error, errorOrRecord.detail, errorOrRecord.message, code]
             .filter(Boolean)
             .join(' ');
+        if (!text || NON_POLICY_MESSAGE_RE.test(text)) return false;
         return POLICY_BLOCK_RE.test(text);
     };
 
@@ -414,7 +416,7 @@
             const nextKey = normalizePromptForCompare(prompt);
             const tried = new Set();
             if (input.previousPrompt) tried.add(normalizePromptForCompare(input.previousPrompt));
-            if (input.triedPrompts) {
+            if (Array.isArray(input.triedPrompts) || input.triedPrompts instanceof Set) {
                 for (const item of input.triedPrompts) {
                     const key = normalizePromptForCompare(item);
                     if (key) tried.add(key);
