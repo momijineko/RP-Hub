@@ -254,18 +254,40 @@
         };
     }
 
+    function fromBase64(token) {
+        try {
+            if (typeof Buffer !== 'undefined') return Buffer.from(token, 'base64').toString('utf8');
+            return decodeURIComponent(escape(atob(token)));
+        } catch (_) {
+            return '';
+        }
+    }
+
     function getCtxSecrets(ctx = {}) {
         const secrets = [];
+        const pushBasicSecrets = (value) => {
+            if (!value) return;
+            secrets.push(value);
+            const colonIdx = value.indexOf(':');
+            if (colonIdx >= 0) {
+                const pass = value.slice(colonIdx + 1);
+                if (pass && pass.trim()) secrets.push(pass.trim());
+            }
+        };
         if (typeof ctx.key === 'string' && ctx.key.trim()) {
             const rawKey = ctx.key.trim();
             secrets.push(rawKey);
             if (ctx.authType === 'basic') {
-                const rawToken = rawKey.startsWith('Basic ') ? rawKey.slice(6).trim() : toBase64(rawKey);
-                if (rawToken) secrets.push(rawToken);
-                const colonIdx = rawKey.indexOf(':');
-                if (!rawKey.startsWith('Basic ') && colonIdx >= 0) {
-                    const pass = rawKey.slice(colonIdx + 1);
-                    if (pass && pass.trim()) secrets.push(pass.trim());
+                if (rawKey.startsWith('Basic ')) {
+                    const rawToken = rawKey.slice(6).trim();
+                    if (rawToken) {
+                        secrets.push(rawToken);
+                        pushBasicSecrets(fromBase64(rawToken));
+                    }
+                } else {
+                    const rawToken = toBase64(rawKey);
+                    if (rawToken) secrets.push(rawToken);
+                    pushBasicSecrets(rawKey);
                 }
             }
         }
@@ -273,8 +295,12 @@
         if (orgKey) secrets.push(orgKey);
         const authHeader = String(ctx.authHeaders?.Authorization || '').trim();
         if (authHeader) {
-            const match = authHeader.match(/^(?:Bearer|Basic)\s+(.+)$/i);
-            if (match && match[1]) secrets.push(match[1].trim());
+            const match = authHeader.match(/^(Bearer|Basic)\s+(.+)$/i);
+            if (match && match[2]) {
+                const token = match[2].trim();
+                secrets.push(token);
+                if (match[1].toLowerCase() === 'basic') pushBasicSecrets(fromBase64(token));
+            }
         }
         return secrets;
     }
@@ -992,12 +1018,20 @@
         if (!promptId) throw new Error('缺少 ComfyUI prompt_id');
         if (typeof ctx.fetchImpl !== 'function') throw new Error('当前环境不支持 fetch');
 
-        const response = await ctx.fetchImpl(historyUrl(promptId), {
-            method: 'GET',
-            headers: { Accept: 'application/json', ...ctx.authHeaders },
-            redirect: 'error',
-            signal: context.signal || ctx.signal
-        });
+        let response;
+        try {
+            response = await ctx.fetchImpl(historyUrl(promptId), {
+                method: 'GET',
+                headers: { Accept: 'application/json', ...ctx.authHeaders },
+                redirect: 'error',
+                signal: context.signal || ctx.signal
+            });
+        } catch (err) {
+            const error = new Error(sanitizeText(`ComfyUI 状态查询网络异常: ${err?.message || err}`, secrets));
+            error.code = err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
+            if (err?.name === 'AbortError') error.name = 'AbortError';
+            throw error;
+        }
         const history = await readJsonResponse(response, secrets, 'ComfyUI 状态查询');
         const entry = (history && typeof history === 'object' && hasOwn(history, promptId)) ? history[promptId] : null;
         if (!entry || typeof entry !== 'object') {
@@ -1089,17 +1123,34 @@
         const headers = { Accept: 'image/*' };
         if (sameOrigin) Object.assign(headers, ctx.authHeaders);
 
-        const response = await ctx.fetchImpl(parsedTarget.href, {
-            method: 'GET',
-            headers,
-            credentials: sameOrigin ? 'same-origin' : 'omit',
-            redirect: sameOrigin ? 'error' : 'follow',
-            signal: context.signal || ctx.signal
-        });
-        if (!response || response.ok === false || Number(response.status || 0) >= 400) {
-            throw await parseErrorResponse(response || {}, getCtxSecrets(ctx), 'ComfyUI 图片下载');
+        const secrets = getCtxSecrets(ctx);
+        let response;
+        try {
+            response = await ctx.fetchImpl(parsedTarget.href, {
+                method: 'GET',
+                headers,
+                credentials: sameOrigin ? 'same-origin' : 'omit',
+                redirect: sameOrigin ? 'error' : 'follow',
+                signal: context.signal || ctx.signal
+            });
+        } catch (err) {
+            const error = new Error(sanitizeText(`ComfyUI 图片下载网络异常: ${err?.message || err}`, secrets));
+            error.code = err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
+            if (err?.name === 'AbortError') error.name = 'AbortError';
+            throw error;
         }
-        const blob = await response.blob();
+        if (!response || response.ok === false || Number(response.status || 0) >= 400) {
+            throw await parseErrorResponse(response || {}, secrets, 'ComfyUI 图片下载');
+        }
+        let blob;
+        try {
+            blob = await response.blob();
+        } catch (err) {
+            const error = new Error(sanitizeText(`ComfyUI 图片响应读取失败: ${err?.message || err}`, secrets));
+            error.code = err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
+            if (err?.name === 'AbortError') error.name = 'AbortError';
+            throw error;
+        }
         const headerType = response.headers?.get ? response.headers.get('content-type') : '';
         const mimeType = blob.type || headerType || 'image/png';
         return {

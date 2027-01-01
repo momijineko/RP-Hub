@@ -447,7 +447,13 @@
                                 if (signal?.aborted) throw makeAbortError();
                                 if (deadlineController.signal.aborted || Date.now() >= deadline) break;
                                 if (++pollErrors >= 5) throw error;
-                                await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                                try {
+                                    await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                                } catch (sleepErr) {
+                                    if (signal?.aborted) throw makeAbortError();
+                                    if (deadlineController.signal.aborted || Date.now() >= deadline) break;
+                                    throw sleepErr;
+                                }
                                 continue;
                             } finally {
                                 taskController.signal.removeEventListener('abort', onTaskAbort);
@@ -463,7 +469,13 @@
                             if (isFailedStatus(job)) {
                                 throw new Error(job?.error || job?.message || '图片生成失败');
                             }
-                            await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                            try {
+                                await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                            } catch (sleepErr) {
+                                if (signal?.aborted) throw makeAbortError();
+                                if (deadlineController.signal.aborted || Date.now() >= deadline) break;
+                                throw sleepErr;
+                            }
                         }
                         if (!finalJob) throw new Error('图片生成超时');
                     }
@@ -628,9 +640,34 @@
                     const httpStatus = Number(error?.status || 0);
                     const code = typeof error?.code === 'string' ? error.code : '';
                     const policyBlocked = Boolean(error?.policyBlocked);
+                    const secrets = [];
+                    if (context.key) {
+                        const rawKey = String(context.key).trim();
+                        secrets.push(rawKey);
+                        if (context.authType === 'basic') {
+                            try {
+                                if (rawKey.startsWith('Basic ')) {
+                                    const token = rawKey.slice(6).trim();
+                                    if (token) secrets.push(token);
+                                    const decoded = typeof Buffer !== 'undefined' ? Buffer.from(token, 'base64').toString('utf8') : atob(token);
+                                    if (decoded) {
+                                        secrets.push(decoded);
+                                        const idx = decoded.indexOf(':');
+                                        if (idx >= 0 && decoded.slice(idx + 1)) secrets.push(decoded.slice(idx + 1));
+                                    }
+                                } else {
+                                    const token = typeof Buffer !== 'undefined' ? Buffer.from(rawKey, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(rawKey)));
+                                    if (token) secrets.push(token);
+                                    const idx = rawKey.indexOf(':');
+                                    if (idx >= 0 && rawKey.slice(idx + 1)) secrets.push(rawKey.slice(idx + 1));
+                                }
+                            } catch (_) { /* ignore decode errors */ }
+                        }
+                    }
+                    if (context.params?.comfyOrgApiKey) secrets.push(context.params.comfyOrgApiKey);
                     return {
                         status: 'failed',
-                        error: sanitizeError(error, [context.key, context.params?.comfyOrgApiKey].filter(Boolean)),
+                        error: sanitizeError(error, secrets),
                         providerId: context.providerId,
                         ...(httpStatus > 0 ? { httpStatus } : {}),
                         ...(code ? { code } : {}),

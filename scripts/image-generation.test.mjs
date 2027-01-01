@@ -667,4 +667,39 @@ test('统一超时覆盖 submit 与 resolveImage，并区分超时与用户取�
     const rLeak = await svcLeak.generate({ providerId: 'p', prompt: 'x', fresh: true });
     assert.equal(rLeak.status, 'failed');
     assert.doesNotMatch(rLeak.error, /comfyui-leak-check-123/);
+
+    // 5. 轮询间隔内超时 -> failed 且非 ABORTED（不能误报为用户取消）
+    const svcSleepTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: async () => ({ id: 'j-sleep', status: 'queued' }),
+                poll: async () => ({ id: 'j-sleep', status: 'running' })
+            }
+        },
+        assets: null,
+        pollIntervalMs: 500
+    });
+    const rSleepTimeout = await svcSleepTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 30, fresh: true });
+    assert.equal(rSleepTimeout.status, 'failed');
+    assert.match(rSleepTimeout.error, /超时/);
+    assert.notEqual(rSleepTimeout.code, 'ABORTED');
+
+    // 6. Basic 鉴权兜底脱敏派生 token 与明文密码
+    const rawBasic = 'alice:hiddenpass999';
+    const b64Basic = Buffer.from(rawBasic, 'utf8').toString('base64');
+    const svcBasicLeak = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd', authType: 'basic', key: rawBasic } },
+        drivers: {
+            d: {
+                submit: async () => { throw new Error(`leak ${b64Basic} and hiddenpass999`); },
+                poll: async () => ({ status: 'done' })
+            }
+        },
+        assets: null
+    });
+    const rBasicLeak = await svcBasicLeak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+    assert.equal(rBasicLeak.status, 'failed');
+    assert.doesNotMatch(rBasicLeak.error, new RegExp(b64Basic));
+    assert.doesNotMatch(rBasicLeak.error, /hiddenpass999/);
 });

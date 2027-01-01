@@ -3609,8 +3609,7 @@ const app = createApp({
             // URL-only 首版图没有本地 Blob 可作为参考图上传，直接保留原图。
             if (!record || record.status !== 'done' || !record.blob) return record;
             const refineProviderId = String(settings.imageRefineProviderId || '').trim();
-            const refineSlot = settings.imageProviders[refineProviderId];
-            if (!refineProviderId || !supportsImageRefineProvider(refineProviderId, refineSlot)) return record;
+            if (!refineProviderId || !settings.imageProviders[refineProviderId]) return record;
             let dataUrl = '';
             try {
                 dataUrl = await cardUtils.blobToDataUrl(record.blob);
@@ -3618,7 +3617,10 @@ const app = createApp({
                 return record;
             }
             if (!dataUrl) return record;
-            const refineModel = resolveImageRefineModel(refineProviderId, refineSlot);
+            // 在异步读取 Blob 之后统一抓取快照，确保能力判断、模型解析和实际提交使用同一份配置。
+            const refineSnapshot = buildImageSnapshot(refineProviderId);
+            if (!supportsImageRefineProvider(refineProviderId, refineSnapshot)) return record;
+            const refineModel = resolveImageRefineModel(refineProviderId, refineSnapshot);
             publish({ status: 'running', progress: 0 });
             const refinedRecord = await imageGenerationService.generate({
                 providerId: refineProviderId,
@@ -3626,8 +3628,8 @@ const app = createApp({
                 tag,
                 inputImage: dataUrl,
                 model: refineModel,
-                size: refineSlot.size,
-                snapshot: buildImageSnapshot(refineProviderId),
+                size: refineSnapshot.size,
+                snapshot: refineSnapshot,
                 fresh: true,
                 purpose: 'refine',
                 timeoutMs: 420000,

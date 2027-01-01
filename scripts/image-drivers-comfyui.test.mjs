@@ -684,4 +684,39 @@ test('内置 Seedream 图生图：并发上传使用唯一文件名且禁用覆�
     assert.doesNotMatch(pollRes.error, /comfyui-secret-org-key-999/);
     assert.doesNotMatch(pollRes.error, new RegExp(basicToken));
     assert.doesNotMatch(pollRes.error, /supersecretpass/);
+
+    // 验证 Basic <base64> 格式下 poll/resolveImage fetch 拒绝与 blob() 失败均脱敏明文密码和 token
+    const basicPrefixedCtx = {
+        ...ctx,
+        key: `Basic ${basicToken}`
+    };
+    await assert.rejects(
+        () => comfyuiDriver.poll('p-net', {
+            ...basicPrefixedCtx,
+            fetchImpl: async () => { throw new Error(`net fail ${basicToken} supersecretpass comfyui-secret-org-key-999`); }
+        }),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
+    await assert.rejects(
+        () => comfyuiDriver.resolveImage('https://comfy.example/view?filename=a.png', {
+            ...basicPrefixedCtx,
+            fetchImpl: async () => ({
+                ok: true,
+                status: 200,
+                headers: { get: () => 'image/png' },
+                blob: async () => { throw new Error(`blob fail ${basicToken} supersecretpass comfyui-secret-org-key-999`); }
+            })
+        }),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
 });
