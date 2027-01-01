@@ -649,7 +649,9 @@
                                 if (rawKey.startsWith('Basic ')) {
                                     const token = rawKey.slice(6).trim();
                                     if (token) secrets.push(token);
-                                    const decoded = typeof Buffer !== 'undefined' ? Buffer.from(token, 'base64').toString('utf8') : atob(token);
+                                    const decoded = typeof Buffer !== 'undefined'
+                                        ? Buffer.from(token, 'base64').toString('utf8')
+                                        : decodeURIComponent(escape(atob(token)));
                                     if (decoded) {
                                         secrets.push(decoded);
                                         const idx = decoded.indexOf(':');

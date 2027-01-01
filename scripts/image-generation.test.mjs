@@ -702,4 +702,29 @@ test('统一超时覆盖 submit 与 resolveImage，并区分超时与用户取�
     assert.equal(rBasicLeak.status, 'failed');
     assert.doesNotMatch(rBasicLeak.error, new RegExp(b64Basic));
     assert.doesNotMatch(rBasicLeak.error, /hiddenpass999/);
+
+    // 7. 模拟浏览器无 Buffer 环境时，Basic <base64> 中的 UTF-8（中文）密码仍能正确脱敏
+    const utf8Pass = '测试密码999';
+    const utf8Basic = `alice:${utf8Pass}`;
+    const utf8B64 = Buffer.from(utf8Basic, 'utf8').toString('base64');
+    const origBuffer = globalThis.Buffer;
+    try {
+        globalThis.Buffer = undefined;
+        const svcUtf8Leak = createImageGenerationService({
+            providers: { p: { id: 'p', driver: 'd', authType: 'basic', key: `Basic ${utf8B64}` } },
+            drivers: {
+                d: {
+                    submit: async () => { throw new Error(`leak ${utf8B64} and ${utf8Pass}`); },
+                    poll: async () => ({ status: 'done' })
+                }
+            },
+            assets: null
+        });
+        const rUtf8Leak = await svcUtf8Leak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+        assert.equal(rUtf8Leak.status, 'failed');
+        assert.doesNotMatch(rUtf8Leak.error, new RegExp(utf8B64));
+        assert.ok(!rUtf8Leak.error.includes(utf8Pass), `UTF-8 password leaked: ${rUtf8Leak.error}`);
+    } finally {
+        globalThis.Buffer = origBuffer;
+    }
 });
