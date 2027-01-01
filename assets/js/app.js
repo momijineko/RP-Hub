@@ -3330,13 +3330,27 @@ const app = createApp({
             } else {
                 delete card.dataset.imageAssetId;
             }
+            const applyGeneratedImageAspectRatio = (targetCard, width, height) => {
+                const w = Number(width);
+                const h = Number(height);
+                if (targetCard && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+                    targetCard.style.aspectRatio = `${w} / ${h}`;
+                }
+            };
+            applyGeneratedImageAspectRatio(card, state.width, state.height);
             const image = card.querySelector('img');
             image.style.height = '100%';
+            image.onload = () => {
+                applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
+            };
             image.onerror = () => {
                 card.classList.add('is-generation-error');
                 if (label) label.textContent = '原图加载失败，可手动重新生成';
             };
             image.src = imageUrl;
+            if (image.complete && image.naturalWidth > 0 && image.naturalHeight > 0) {
+                applyGeneratedImageAspectRatio(card, image.naturalWidth, image.naturalHeight);
+            }
             card.classList.remove('is-generating', 'is-generation-error', 'is-waiting');
             card.dataset.imageJobState = 'done';
         };
@@ -3347,13 +3361,14 @@ const app = createApp({
             if (!card.isConnected) return resolved;
             if (resolved.source === 'asset') {
                 const url = imageObjectUrlRegistry.acquire(saved.assetId, resolved.blob);
-                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url });
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, assetId: saved.assetId, src: url, width: saved.width, height: saved.height });
             } else if (resolved.source === 'url') {
-                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url });
+                renderGeneratedImageState(card, { status: 'done', id: saved.id, imageUrl: resolved.url, width: saved.width, height: saved.height });
             } else if (resolved.source === 'driver-job') {
                 renderGeneratedImageState(card, {
                     status: 'done', id: resolved.jobId,
-                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId)
+                    imageUrl: buildTransientSta1nDisplayUrl(resolved.jobId),
+                    width: saved.width, height: saved.height
                 });
             } else {
                 renderGeneratedImageState(card, { status: 'missing', reason: resolved.reason, id: saved.id || '' });
@@ -3467,7 +3482,16 @@ const app = createApp({
             // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
             const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
-            card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
+            const explicitSizeMatch = String(size || '').trim().match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
+            if (reuse && Number(saved?.width) > 0 && Number(saved?.height) > 0) {
+                card.style.aspectRatio = `${Number(saved.width)} / ${Number(saved.height)}`;
+            } else if (String(size || '').trim().toLowerCase() === 'auto') {
+                card.style.aspectRatio = '1';
+            } else if (explicitSizeMatch && Number(explicitSizeMatch[1]) > 0 && Number(explicitSizeMatch[2]) > 0) {
+                card.style.aspectRatio = `${Number(explicitSizeMatch[1])} / ${Number(explicitSizeMatch[2])}`;
+            } else {
+                card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
+            }
             if (reuse) {
                 return renderSavedGeneratedImage(card, saved);
             }
@@ -3500,6 +3524,12 @@ const app = createApp({
                 };
                 if (clean.assetId) recordToSave.assetId = clean.assetId;
                 if (clean.model) recordToSave.model = clean.model;
+                const resultWidth = Number(result.width ?? clean.width);
+                const resultHeight = Number(result.height ?? clean.height);
+                if (Number.isFinite(resultWidth) && Number.isFinite(resultHeight) && resultWidth > 0 && resultHeight > 0) {
+                    recordToSave.width = Math.round(resultWidth);
+                    recordToSave.height = Math.round(resultHeight);
+                }
                 message.generatedImages ??= [];
                 message.generatedImages[index] = recordToSave;
                 scheduleChatHistorySave();
