@@ -417,7 +417,7 @@ test('index.html and app.js wire image-zip, ZIP export/import and image cache ro
     const idxZip = html.indexOf("'image-zip'");
     const idxApp = html.indexOf("'app'");
     assert.ok(idxAssets !== -1 && idxZip > idxAssets && idxApp > idxZip, 'image-zip loaded after image-assets before app');
-    assert.ok(html.includes('导出完整备份（ZIP）'));
+    assert.match(html, /@click="exportFullBackup"[^>]*>导出完整备份（ZIP/);
     assert.ok(html.includes('accept=".json,.zip'));
     assert.ok(html.includes('图片缓存'));
     assert.ok(html.includes('清理未引用图片'));
@@ -872,7 +872,16 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
         baseUrl: 'https://cdn.sta1n.cn/v1',
         model: 'gpt-image-1.5',
         size: '竖图',
-        params: { resolution: '4K', moderation: 'LOW' }
+        params: {
+            resolution: '4K',
+            moderation: 'LOW',
+            promptOptimize: false,
+            promptOptimizeModel: 'assist',
+            gptApiMode: 'responses',
+            responsesModel: 'gpt-5',
+            responsesUseInstructions: false,
+            responsesInstructions: 'custom system prompt'
+        }
     };
     initialStored.settings.imageProviders['aihubmix'] = {
         id: 'aihubmix',
@@ -880,7 +889,15 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
         baseUrl: 'https://aihubmix.com/ai/v1',
         model: 'gpt-image-1',
         size: 'auto',
-        params: { resolution: '8k', moderation: 'strict', endpointMode: 'unified' }
+        params: {
+            resolution: '8k',
+            moderation: 'strict',
+            endpointMode: 'unified',
+            promptOptimize: 'no',
+            promptOptimizeModel: 'other',
+            gptApiMode: 'invalid',
+            responsesUseInstructions: 'no'
+        }
     };
 
     const sourceDb = makeStoredDb(initialStored);
@@ -890,8 +907,18 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
     const sanitized = localApi.sanitizePreferencesForBackup(initialStored.settings);
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.resolution, '4k');
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.moderation, 'low');
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.promptOptimize, false);
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.promptOptimizeModel, 'assist');
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.gptApiMode, 'responses');
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.responsesModel, 'gpt-5');
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.responsesUseInstructions, false);
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.responsesInstructions, 'custom system prompt');
     assert.equal('resolution' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('moderation' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('promptOptimize' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('promptOptimizeModel' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('gptApiMode' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('responsesUseInstructions' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal(sanitized.imageProviders['aihubmix'].params.endpointMode, 'unified');
 
     // Full ZIP export -> fresh device import roundtrip
@@ -920,6 +947,9 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
     const restoredSettings = await freshDb.getStoredValue('settings');
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.resolution, '4k');
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.moderation, 'low');
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.promptOptimize, false);
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.gptApiMode, 'responses');
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.responsesModel, 'gpt-5');
     assert.equal('resolution' in restoredSettings.imageProviders['aihubmix'].params, false);
     assert.equal('moderation' in restoredSettings.imageProviders['aihubmix'].params, false);
 });

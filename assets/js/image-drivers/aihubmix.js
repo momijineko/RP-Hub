@@ -559,6 +559,110 @@
         return { valid: errors.length === 0, ok: errors.length === 0, errors, error: errors[0] || null };
     }
 
+    const getResponsesApi = () => {
+        if (root && root.RPHubGptResponses) return root.RPHubGptResponses;
+        if (typeof module !== 'undefined' && module.exports && typeof require === 'function') {
+            try { return require('./gpt-responses.js'); } catch (_) { return null; }
+        }
+        return null;
+    };
+
+    // 可选 Responses 模式：instructions 放稳定系统设定，input 放当前画面。
+    // 中转明确不支持时返回 null，调用方自动退回 /images/generations。
+    async function tryResponsesGeneration(ctx, config, params, request, options = {}) {
+        if (String(params.gptApiMode || '').trim().toLowerCase() !== 'responses') return null;
+        if (!isGptImageModel(options.model)) return null;
+        const api = getResponsesApi();
+        if (!api || typeof api.requestImage !== 'function') {
+            const error = new Error('Responses API 支持模块未加载，无法使用 Responses 模式');
+            error.code = 'config_error';
+            throw error;
+        }
+        const responsesModel = String(params.responsesModel || '').trim();
+        if (!responsesModel) {
+            const error = new Error('Responses 模式需要在图片设置中填写 Responses 文本模型（如 gpt-5 / gpt-4o）');
+            error.code = 'config_error';
+            throw error;
+        }
+        const tool = api.buildImageTool({
+            model: options.model,
+            size: options.size,
+            quality: options.quality,
+            moderation: options.moderation,
+            outputFormat: params.output_format || params.outputFormat,
+            outputCompression: params.outputCompression ?? params.output_compression,
+            background: params.background
+        });
+        const useInstructions = params.responsesUseInstructions !== false;
+        const customInstructions = String(params.responsesInstructions || '').trim();
+        const instructions = useInstructions ? (customInstructions || api.DEFAULT_INSTRUCTIONS) : '';
+        const body = {
+            model: responsesModel,
+            input: options.prompt,
+            tools: [tool],
+            tool_choice: 'required',
+            stream: true
+        };
+        if (instructions) body.instructions = instructions;
+        const url = `${options.endpoint.baseUrl}/responses`;
+        const headers = {
+            'Content-Type': 'application/json',
+            Accept: 'text/event-stream, application/json',
+            ...buildAuthHeaders(config, ctx.key)
+        };
+        const callerSignal = request.signal || ctx.signal;
+        const timeout = new AbortController();
+        const configuredTimeout = Number(request.timeoutMs ?? params.timeoutMs);
+        const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 180000;
+        const signal = callerSignal ? AbortSignal.any([callerSignal, timeout.signal]) : timeout.signal;
+        const timer = setTimeout(() => timeout.abort(), timeoutMs);
+        try {
+            const item = await api.requestImage({
+                fetchImpl: ctx.fetchImpl,
+                url,
+                headers,
+                body,
+                signal,
+                onProgress: percent => {
+                    if (typeof request.onProgress === 'function') {
+                        request.onProgress({ status: 'running', progress: percent });
+                    }
+                }
+            });
+            const result = await resolveImageItem(item, { ...ctx, signal });
+            signal.throwIfAborted();
+            return { ...result, apiMode: 'responses' };
+        } catch (error) {
+            if (timeout.signal.aborted && !callerSignal?.aborted) {
+                throw Object.assign(new Error('Responses 图像生成超时'), { code: 'timeout' });
+            }
+            const aborted = Boolean(error?.aborted || error?.name === 'AbortError'
+                || request.signal?.aborted || ctx.signal?.aborted);
+            if (error?.fallbackSafe && !aborted) {
+                if (typeof request.onProgress === 'function') request.onProgress({ status: 'running', progress: 0 });
+                return null;
+            }
+            if (aborted) {
+                const abortError = new Error('图片生成已取消');
+                abortError.name = 'AbortError';
+                throw abortError;
+            }
+            const status = Number(error?.status || 0);
+            const detail = sanitizeText(error?.detail || error?.message || 'Responses 生图失败', [ctx.key]).slice(0, 500);
+            const prefix = status === 401 || status === 403
+                ? `鉴权失败 (${status})`
+                : status === 429
+                    ? `请求过于频繁或额度不足 (${status})`
+                    : `Responses 图像生成失败${status ? ` (HTTP ${status})` : ''}`;
+            const wrapped = new Error(detail && !detail.includes(prefix) ? `${prefix}: ${detail}` : (detail || prefix));
+            wrapped.status = status;
+            wrapped.code = status === 401 || status === 403 ? 'auth_error' : status === 429 ? 'rate_limit' : 'http_error';
+            throw wrapped;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+
     async function generate(request = {}, context = {}) {
         const ctx = resolveContext(context);
         const config = ctx.config || {};
@@ -633,6 +737,16 @@
             }
         }
 
+        const responsesResult = await tryResponsesGeneration(ctx, config, params, request, {
+            model,
+            prompt,
+            size: body.size,
+            quality: body.quality,
+            moderation: body.moderation,
+            endpoint
+        });
+        if (responsesResult) return responsesResult;
+
         let response;
         try {
             response = await ctx.fetchImpl(endpoint.generationsUrl, {
@@ -653,7 +767,9 @@
 
         const payload = await readJsonResponse(response, ctx.key, 'AIHubMix 图像生成');
         const item = Array.isArray(payload?.data) ? payload.data[0] : (payload?.data && typeof payload.data === 'object' ? payload.data : payload);
-        return resolveImageItem(item, { ...ctx, signal: request.signal || ctx.signal });
+        const result = await resolveImageItem(item, { ...ctx, signal: request.signal || ctx.signal });
+        const fallback = isGptImageModel && String(params.gptApiMode || '').trim().toLowerCase() === 'responses';
+        return { ...result, apiMode: fallback ? 'images-fallback' : 'images' };
     }
 
     const aihubmixDriver = {
