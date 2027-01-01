@@ -10274,15 +10274,20 @@ const app = createApp({
             return card;
         };
 
-        const exportCharacterJson = (index) => {
+        const exportCharacterJson = async (index) => {
             const char = characters.value[index];
             if (!char) return;
 
             try {
                 const v2Data = buildCharacterExportData(char);
                 const blob = new Blob([JSON.stringify(v2Data, null, 2)], { type: 'application/json' });
-                cardUtils.downloadBlob(blob, (char.name || 'character') + '.json');
-                showToast('角色卡 JSON 导出成功', 'success');
+                const result = await cardUtils.downloadBlob(blob, (char.name || 'character') + '.json');
+                showToast(
+                    result?.displayPath
+                        ? `角色卡 JSON 已保存到 ${result.displayPath}`
+                        : '角色卡 JSON 导出成功',
+                    'success'
+                );
             } catch (e) {
                 console.error('JSON export error:', e);
                 showToast('JSON 导出失败: ' + e.message, 'error');
@@ -10364,8 +10369,13 @@ const app = createApp({
                 }));
                 const chatLines = [manifest, ...sanitizedBranchChats].map(record => JSON.stringify(record)).join('\n');
                 const chatBlob = new Blob([chatLines], { type: 'application/x-ndjson;charset=utf-8' });
-                cardUtils.downloadBlob(chatBlob, (char.name || 'character') + '_全部分支_chat.jsonl');
-                showToast(`已导出 ${branches.length} 个分支，共 ${totalMessages} 条聊天记录`, 'success');
+                const result = await cardUtils.downloadBlob(chatBlob, (char.name || 'character') + '_全部分支_chat.jsonl');
+                showToast(
+                    result?.displayPath
+                        ? `已导出 ${branches.length} 个分支（${totalMessages} 条）到 ${result.displayPath}`
+                        : `已导出 ${branches.length} 个分支，共 ${totalMessages} 条聊天记录`,
+                    'success'
+                );
             } catch (chatExpError) {
                 console.error('Chat export error:', chatExpError);
                 showToast('聊天记录导出失败: ' + chatExpError.message, 'error');
@@ -10384,8 +10394,13 @@ const app = createApp({
                     'chara',
                     cardUtils.encodeBase64Utf8(JSON.stringify(v2Data))
                 );
-                cardUtils.downloadBlob(new Blob([finalPng], { type: 'image/png' }), (char.name || 'character') + '.png');
-                showToast('角色卡 PNG 导出成功', 'success');
+                const result = await cardUtils.downloadBlob(new Blob([finalPng], { type: 'image/png' }), (char.name || 'character') + '.png');
+                showToast(
+                    result?.displayPath
+                        ? `角色卡 PNG 已保存到 ${result.displayPath}`
+                        : '角色卡 PNG 导出成功',
+                    'success'
+                );
             } catch (e) {
                 console.error('PNG export error:', e);
                 showToast('PNG 导出失败: ' + e.message, 'error');

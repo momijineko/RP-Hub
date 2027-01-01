@@ -1114,7 +1114,44 @@ window.RPHubUtils = {
         img.src = src;
     });
 
+    const getAndroidFileSaver = () => {
+        try {
+            const cap = typeof window !== 'undefined' ? window.Capacitor : null;
+            if (!cap?.isNativePlatform?.() || cap.getPlatform?.() !== 'android') return null;
+            if (typeof cap.Plugins?.RPHubFileSaver?.saveFile === 'function') {
+                return cap.Plugins.RPHubFileSaver;
+            }
+            if (typeof cap.isPluginAvailable === 'function'
+                && cap.isPluginAvailable('RPHubFileSaver')
+                && typeof cap.registerPlugin === 'function') {
+                const plugin = cap.registerPlugin('RPHubFileSaver');
+                if (typeof plugin?.saveFile === 'function') return plugin;
+            }
+        } catch (_) {
+            // Fall through to browser download behavior.
+        }
+        return null;
+    };
+
+    const blobToBase64 = async (blob) => {
+        const dataUrl = await blobToDataUrl(blob);
+        const commaIndex = String(dataUrl || '').indexOf(',');
+        if (commaIndex < 0) {
+            throw new Error('无法读取导出文件内容');
+        }
+        return dataUrl.slice(commaIndex + 1);
+    };
+
     const downloadBlob = (blob, filename, options = {}) => {
+        const androidFileSaver = getAndroidFileSaver();
+        if (androidFileSaver) {
+            return blobToBase64(blob).then((base64) => androidFileSaver.saveFile({
+                filename: String(filename || 'download'),
+                mimeType: blob?.type || 'application/octet-stream',
+                base64
+            }));
+        }
+
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
         a.href = url;
@@ -1134,6 +1171,7 @@ window.RPHubUtils = {
         } else {
             cleanup();
         }
+        return Promise.resolve({ saved: true, fallback: true });
     };
 
     window.RPHubCardUtils = {

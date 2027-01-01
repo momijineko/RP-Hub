@@ -3413,14 +3413,14 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                 };
 
                 const downloadFile = (blob, filename) => {
-                    cardUtils.downloadBlob(blob, filename, { targetBlank: true, revokeDelay: 2000 });
+                    return cardUtils.downloadBlob(blob, filename, { targetBlank: true, revokeDelay: 2000 });
                 };
 
                 const exportJSON = () => {
                     const data = getCardData();
                     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
                     const filename = sanitizeFilename(currentCharacter.value.name) + '.json';
-                    downloadFile(blob, filename);
+                    return downloadFile(blob, filename);
                 };
 
                 const exportPNG = async () => {
@@ -3440,13 +3440,16 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
                     );
                     const blob = new Blob([newPng], { type: 'image/png' });
                     const filename = sanitizeFilename(currentCharacter.value.name) + '.png';
-                    downloadFile(blob, filename);
+                    return downloadFile(blob, filename);
                 };
 
                 const exportCharacterCard = async (format) => {
                     try {
-                        await (format === 'png' ? exportPNG() : exportJSON());
+                        const result = await (format === 'png' ? exportPNG() : exportJSON());
                         showCardExport.value = false;
+                        if (result?.displayPath) {
+                            showToast(`已保存到 ${result.displayPath}`, 'success');
+                        }
                     } catch (error) {
                         showToast('导出失败：' + error.message, 'error');
                     }
