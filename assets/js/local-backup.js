@@ -693,7 +693,7 @@
             if (!isValidAssetId(assetId)) continue;
             const record = store.exportAsset ? await store.exportAsset(assetId) : await store.getAsset(assetId);
             if (!record?.blob) continue;
-            const declaredSize = Number(record.byteLength ?? record.blob.size ?? 0);
+            const declaredSize = Math.max(Number(record.byteLength ?? 0), Number(record.blob.size ?? 0));
             if (declaredSize > effectiveLimits.maxFileSize) {
                 throw new Error(`图片 ${assetId} 超出单文件大小上限，无法导出完整备份`);
             }

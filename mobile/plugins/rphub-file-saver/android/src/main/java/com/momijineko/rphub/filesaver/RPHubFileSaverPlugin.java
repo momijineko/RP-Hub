@@ -27,6 +27,7 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -42,6 +43,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 @CapacitorPlugin(
@@ -56,6 +58,7 @@ import java.util.regex.Pattern;
 public class RPHubFileSaverPlugin extends Plugin {
     static final String STORAGE_ALIAS = "storage";
     static final String EXPORT_SUBDIR = "RoleplayHub";
+    private static final String PRIVATE_STAGING_DIR = "rphub-exports";
     private static final String LEGACY_STAGING_PREFIX = ".rphub-export-";
     private static final String LEGACY_STAGING_SUFFIX = ".tmp";
     private static final int MAX_FILENAME_UTF8_BYTES = 200;
@@ -71,10 +74,22 @@ public class RPHubFileSaverPlugin extends Plugin {
     private final ScheduledExecutorService executor = Executors.newSingleThreadScheduledExecutor();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final Map<String, SaveSession> sessions = new ConcurrentHashMap<>();
+    private final Map<String, ConfirmEntry> activeDialogs = new ConcurrentHashMap<>();
     private final Object permissionLock = new Object();
     private boolean permissionRequestInFlight = false;
     private volatile boolean destroyed = false;
-    private AlertDialog activeConfirmDialog = null;
+
+    private static final class ConfirmEntry {
+        final AlertDialog dialog;
+        final PluginCall call;
+        final AtomicBoolean settled;
+
+        ConfirmEntry(AlertDialog dialog, PluginCall call, AtomicBoolean settled) {
+            this.dialog = dialog;
+            this.call = call;
+            this.settled = settled;
+        }
+    }
 
     private static final class SaveSession {
         final String id;
@@ -82,8 +97,8 @@ public class RPHubFileSaverPlugin extends Plugin {
         final String mimeType;
         final OutputStream outputStream;
         final Uri mediaStoreUri;
-        final File legacyDir;
-        final File legacyStagingFile;
+        final File legacyPublicDir;
+        final File privateStagingFile;
         long bytesWritten = 0L;
         long lastActivityMs;
         boolean streamClosed = false;
@@ -97,16 +112,16 @@ public class RPHubFileSaverPlugin extends Plugin {
             String mimeType,
             OutputStream outputStream,
             Uri mediaStoreUri,
-            File legacyDir,
-            File legacyStagingFile
+            File legacyPublicDir,
+            File privateStagingFile
         ) {
             this.id = id;
             this.filename = filename;
             this.mimeType = mimeType;
             this.outputStream = outputStream;
             this.mediaStoreUri = mediaStoreUri;
-            this.legacyDir = legacyDir;
-            this.legacyStagingFile = legacyStagingFile;
+            this.legacyPublicDir = legacyPublicDir;
+            this.privateStagingFile = privateStagingFile;
             this.lastActivityMs = SystemClock.elapsedRealtime();
         }
     }
@@ -114,10 +129,16 @@ public class RPHubFileSaverPlugin extends Plugin {
     @Override
     public void load() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            try {
-                executor.execute(() -> cleanupStaleLegacyStagingFiles(getLegacyExportDir()));
-            } catch (RejectedExecutionException ignored) {
-                // Ignore if already shutting down.
+            final Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
+            if (appContext != null) {
+                try {
+                    executor.execute(() -> {
+                        cleanupStaleStagingFiles(getPrivateStagingDir(appContext));
+                        cleanupStaleStagingFiles(getLegacyExportDir());
+                    });
+                } catch (RejectedExecutionException ignored) {
+                    // Ignore if already shutting down.
+                }
             }
         }
     }
@@ -129,13 +150,17 @@ public class RPHubFileSaverPlugin extends Plugin {
             permissionRequestInFlight = false;
         }
         mainHandler.post(() -> {
-            if (activeConfirmDialog != null) {
-                try {
-                    activeConfirmDialog.dismiss();
-                } catch (Exception ignored) {
-                    // Best-effort dialog dismissal.
+            List<ConfirmEntry> entries = new ArrayList<>(activeDialogs.values());
+            activeDialogs.clear();
+            for (ConfirmEntry entry : entries) {
+                if (entry.settled.compareAndSet(false, true)) {
+                    try {
+                        entry.dialog.dismiss();
+                    } catch (Exception ignored) {
+                        // Best-effort dialog dismissal.
+                    }
+                    entry.call.reject("File saver is shutting down");
                 }
-                activeConfirmDialog = null;
             }
         });
         final Context appContext = getContext() != null ? getContext().getApplicationContext() : null;
@@ -218,7 +243,7 @@ public class RPHubFileSaverPlugin extends Plugin {
             try {
                 SaveSession session = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
                     ? openMediaStoreSession(appContext, filename, mimeType)
-                    : openLegacySession(filename, mimeType);
+                    : openLegacySession(appContext, filename, mimeType);
                 sessions.put(session.id, session);
                 scheduleExpiry(appContext, session);
                 JSObject result = new JSObject();
@@ -340,7 +365,8 @@ public class RPHubFileSaverPlugin extends Plugin {
             return;
         }
 
-        final boolean[] settled = new boolean[] { false };
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final String sessionId = session.id;
         final String message = "文件名：" + session.filename
             + "\n大小：" + formatBytes(session.bytesWritten)
             + "\n保存位置：Download/" + EXPORT_SUBDIR + "/";
@@ -349,29 +375,26 @@ public class RPHubFileSaverPlugin extends Plugin {
             .setTitle("确认保存导出文件")
             .setMessage(message)
             .setPositiveButton("保存", (d, which) -> {
-                if (settled[0]) return;
-                settled[0] = true;
-                activeConfirmDialog = null;
-                publishSessionOnExecutor(call, appContext, session.id);
+                if (!settled.compareAndSet(false, true)) return;
+                activeDialogs.remove(sessionId);
+                publishSessionOnExecutor(call, appContext, sessionId);
             })
             .setNegativeButton("取消", (d, which) -> {
-                if (settled[0]) return;
-                settled[0] = true;
-                activeConfirmDialog = null;
-                abortSessionOnExecutor(appContext, session.id);
+                if (!settled.compareAndSet(false, true)) return;
+                activeDialogs.remove(sessionId);
+                abortSessionOnExecutor(appContext, sessionId);
                 call.reject("已取消导出");
             })
             .setOnCancelListener(d -> {
-                if (settled[0]) return;
-                settled[0] = true;
-                activeConfirmDialog = null;
-                abortSessionOnExecutor(appContext, session.id);
+                if (!settled.compareAndSet(false, true)) return;
+                activeDialogs.remove(sessionId);
+                abortSessionOnExecutor(appContext, sessionId);
                 call.reject("已取消导出");
             })
             .create();
 
         dialog.setCanceledOnTouchOutside(false);
-        activeConfirmDialog = dialog;
+        activeDialogs.put(sessionId, new ConfirmEntry(dialog, call, settled));
         dialog.show();
     }
 
@@ -402,10 +425,7 @@ public class RPHubFileSaverPlugin extends Plugin {
                 }
             });
         } catch (RejectedExecutionException ignored) {
-            SaveSession session = sessions.remove(sessionId);
-            if (session != null) {
-                abortSessionQuietly(appContext, session);
-            }
+            // handleOnDestroy already drains sessions on the executor or after shutdown.
         }
     }
 
@@ -418,6 +438,17 @@ public class RPHubFileSaverPlugin extends Plugin {
             call.resolve(result);
             return;
         }
+        mainHandler.post(() -> {
+            ConfirmEntry entry = activeDialogs.remove(sessionId);
+            if (entry != null && entry.settled.compareAndSet(false, true)) {
+                try {
+                    entry.dialog.dismiss();
+                } catch (Exception ignored) {
+                    // Best-effort dismissal.
+                }
+                entry.call.reject("已取消导出");
+            }
+        });
         final Context appContext = getContext().getApplicationContext();
         runOnExecutor(call, () -> {
             SaveSession session = sessions.remove(sessionId);
@@ -485,8 +516,8 @@ public class RPHubFileSaverPlugin extends Plugin {
         try {
             session.outputStream.flush();
         } finally {
-            session.streamClosed = true;
             session.outputStream.close();
+            session.streamClosed = true;
         }
     }
 
@@ -523,50 +554,59 @@ public class RPHubFileSaverPlugin extends Plugin {
         }
     }
 
+    private File getPrivateStagingDir(Context context) {
+        return new File(context.getCacheDir(), PRIVATE_STAGING_DIR);
+    }
+
     private File getLegacyExportDir() {
         File downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
         return new File(downloadsDir, EXPORT_SUBDIR);
     }
 
-    private static void cleanupStaleLegacyStagingFiles(File dir) {
+    private void cleanupStaleStagingFiles(File dir) {
         if (dir == null || !dir.isDirectory()) return;
         File[] files = dir.listFiles();
         if (files == null) return;
         long cutoff = System.currentTimeMillis() - SESSION_IDLE_TIMEOUT_MS;
         for (File file : files) {
             String name = file.getName();
-            if (name.startsWith(LEGACY_STAGING_PREFIX)
-                && name.endsWith(LEGACY_STAGING_SUFFIX)
-                && file.isFile()
-                && file.lastModified() < cutoff) {
-                try {
-                    file.delete();
-                } catch (Exception ignored) {
-                    // Best-effort cleanup of stale staging files.
-                }
+            if (!name.startsWith(LEGACY_STAGING_PREFIX)
+                || !name.endsWith(LEGACY_STAGING_SUFFIX)
+                || !file.isFile()
+                || file.lastModified() >= cutoff) {
+                continue;
+            }
+            String id = name.substring(LEGACY_STAGING_PREFIX.length(), name.length() - LEGACY_STAGING_SUFFIX.length());
+            if (sessions.containsKey(id)) {
+                continue;
+            }
+            try {
+                file.delete();
+            } catch (Exception ignored) {
+                // Best-effort cleanup of stale staging files.
             }
         }
     }
 
-    private SaveSession openLegacySession(String filename, String mimeType) throws IOException {
-        File targetDir = getLegacyExportDir();
-        if (!targetDir.exists() && !targetDir.mkdirs()) {
-            throw new IOException("Unable to create Download/" + EXPORT_SUBDIR);
+    private SaveSession openLegacySession(Context context, String filename, String mimeType) throws IOException {
+        File privateDir = getPrivateStagingDir(context);
+        if (!privateDir.exists() && !privateDir.mkdirs()) {
+            throw new IOException("Unable to create private export staging directory");
         }
-        cleanupStaleLegacyStagingFiles(targetDir);
+        cleanupStaleStagingFiles(privateDir);
 
         String sessionId = UUID.randomUUID().toString();
-        File stagingFile = new File(targetDir, LEGACY_STAGING_PREFIX + sessionId + LEGACY_STAGING_SUFFIX);
+        File stagingFile = new File(privateDir, LEGACY_STAGING_PREFIX + sessionId + LEGACY_STAGING_SUFFIX);
         if (!stagingFile.createNewFile()) {
-            throw new IOException("Unable to create staging file in Download/" + EXPORT_SUBDIR);
+            throw new IOException("Unable to create private staging file");
         }
         try {
             FileOutputStream out = new FileOutputStream(stagingFile);
-            return new SaveSession(sessionId, filename, mimeType, out, null, targetDir, stagingFile);
+            return new SaveSession(sessionId, filename, mimeType, out, null, getLegacyExportDir(), stagingFile);
         } catch (Exception error) {
             stagingFile.delete();
             if (error instanceof IOException) throw (IOException) error;
-            throw new IOException(errorMessage(error, "Unable to open staging export file"), error);
+            throw new IOException(errorMessage(error, "Unable to open private staging file"), error);
         }
     }
 
@@ -593,12 +633,30 @@ public class RPHubFileSaverPlugin extends Plugin {
             return result;
         }
 
-        if (session.legacyStagingFile != null && session.legacyDir != null) {
-            File finalFile = reserveUniqueFile(session.legacyDir, session.filename);
-            boolean moved = session.legacyStagingFile.renameTo(finalFile);
-            if (!moved) {
-                finalFile.delete();
-                throw new IOException("Unable to move exported file into Download/" + EXPORT_SUBDIR);
+        if (session.privateStagingFile != null && session.legacyPublicDir != null) {
+            if (!session.legacyPublicDir.exists() && !session.legacyPublicDir.mkdirs()) {
+                throw new IOException("Unable to create Download/" + EXPORT_SUBDIR);
+            }
+            cleanupStaleStagingFiles(session.legacyPublicDir);
+            File publicTemp = new File(
+                session.legacyPublicDir,
+                LEGACY_STAGING_PREFIX + session.id + LEGACY_STAGING_SUFFIX
+            );
+            File finalFile = null;
+            boolean published = false;
+            try {
+                copyFile(session.privateStagingFile, publicTemp);
+                finalFile = reserveUniqueFile(session.legacyPublicDir, session.filename);
+                if (!publicTemp.renameTo(finalFile)) {
+                    throw new IOException("Unable to move exported file into Download/" + EXPORT_SUBDIR);
+                }
+                published = true;
+            } finally {
+                session.privateStagingFile.delete();
+                if (!published) {
+                    publicTemp.delete();
+                    if (finalFile != null) finalFile.delete();
+                }
             }
             MediaScannerConnection.scanFile(
                 context,
@@ -617,13 +675,25 @@ public class RPHubFileSaverPlugin extends Plugin {
         throw new IOException("Export session has no destination");
     }
 
+    private static void copyFile(File source, File target) throws IOException {
+        byte[] buffer = new byte[64 * 1024];
+        try (FileInputStream in = new FileInputStream(source);
+             FileOutputStream out = new FileOutputStream(target)) {
+            int read;
+            while ((read = in.read(buffer)) >= 0) {
+                if (read > 0) out.write(buffer, 0, read);
+            }
+            out.flush();
+        }
+    }
+
     private static void abortSessionQuietly(Context context, SaveSession session) {
         if (session == null || session.completed) return;
         cancelExpiry(session);
         if (!session.streamClosed) {
             try {
-                session.streamClosed = true;
                 session.outputStream.close();
+                session.streamClosed = true;
             } catch (Exception ignored) {
                 // Best-effort stream close.
             }
@@ -635,9 +705,9 @@ public class RPHubFileSaverPlugin extends Plugin {
                 // Best-effort cleanup of the pending entry.
             }
         }
-        if (session.legacyStagingFile != null) {
+        if (session.privateStagingFile != null) {
             try {
-                session.legacyStagingFile.delete();
+                session.privateStagingFile.delete();
             } catch (Exception ignored) {
                 // Best-effort cleanup of the staging file.
             }
