@@ -656,7 +656,13 @@
                     : `Responses 图像生成失败${status ? ` (HTTP ${status})` : ''}`;
             const wrapped = new Error(detail && !detail.includes(prefix) ? `${prefix}: ${detail}` : (detail || prefix));
             wrapped.status = status;
-            wrapped.code = status === 401 || status === 403 ? 'auth_error' : status === 429 ? 'rate_limit' : 'http_error';
+            wrapped.code = error?.code === 'network_error' || error?.code === 'config_error'
+                ? error.code
+                : status === 401 || status === 403
+                    ? 'auth_error'
+                    : status === 429
+                        ? 'rate_limit'
+                        : 'http_error';
             throw wrapped;
         } finally {
             clearTimeout(timer);

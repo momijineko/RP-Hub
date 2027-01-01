@@ -3337,16 +3337,20 @@ const app = createApp({
             const label = card.querySelector('.generated-image-progress-label');
             const bar = card.querySelector('.generated-image-progress-bar');
             const isQueued = state.status === 'queued' || state.status === 'loading'
-                || state.status === 'optimizing' || !state.status;
+                || state.status === 'optimizing' || state.status === 'retrying' || !state.status;
             card.classList.toggle('is-waiting', isQueued);
             if (bar) bar.style.width = `${progress}%`;
 
             if (isQueued) {
                 if (label) label.textContent = state.status === 'optimizing'
                     ? '优化提示词…'
-                    : state.queuePosition
-                        ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
-                        : '等待生成';
+                    : state.status === 'retrying'
+                        ? (state.attempt && state.maxAttempts
+                            ? `被审核拦截，降级重写 (${state.attempt}/${state.maxAttempts})…`
+                            : '被审核拦截，降级重写…')
+                        : state.queuePosition
+                            ? `排队中 · 第 ${state.queuePosition} / ${state.queuedCount || state.queuePosition} 个`
+                            : '等待生成';
                 return;
             }
             if (state.status === 'running') {
@@ -3470,6 +3474,36 @@ const app = createApp({
             });
         };
 
+        const rewriteGeneratedImagePrompt = async ({
+            tag, messageId, slot, customArtists, previousPrompt, rejectionReason, level, triedPrompts, signal
+        }) => {
+            if (!RPHubImagePromptOptimizer || typeof RPHubImagePromptOptimizer.rewritePromptForModeration !== 'function') {
+                return { prompt: '', rewritten: false, level, reason: 'optimizer_unavailable' };
+            }
+            const optimizeTarget = slot?.params?.promptOptimizeModel === 'assist' ? 'assistModel' : 'model';
+            const route = resolveModel(optimizeTarget);
+            return RPHubImagePromptOptimizer.rewritePromptForModeration({
+                tag,
+                previousPrompt,
+                rejectionReason,
+                level,
+                triedPrompts,
+                scene: getGeneratedImageSceneExcerpt(messageId),
+                characterName: currentCharacter.value?.name || '',
+                style: customArtists,
+                negativePrompt: slot?.params?.negativePrompt || slot?.params?.negative_prompt || ''
+            }, {
+                signal,
+                chatCompletion: async ({ messages, stream, temperature, signal: requestSignal }) => {
+                    const response = await requestTrackedChatCompletion({
+                        ...route, messages, stream, temperature, signal: requestSignal
+                    }, 'image_prompt');
+                    const content = typeof response?.content === 'string' ? response.content : '';
+                    return { content: parseCot(content).main };
+                }
+            });
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
             // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
             const { providerId, slot, snapshot } = snapshotActiveImageForTask();
@@ -3506,12 +3540,14 @@ const app = createApp({
                 const driver = resolveGeneratedImageDriver(providerId, slot);
                 const model = String(slot.model || slot.params?.model || '').trim();
                 const optimizeEnabled = slot.params?.promptOptimize !== false;
+                const moderationRetryEnabled = slot.params?.promptModerationRetry !== false;
                 const isGptImage = typeof driver?.isGptImageModel === 'function' && driver.isGptImageModel(model);
+                const maxModerationRetries = Number(RPHubImagePromptOptimizer?.DEFAULT_MAX_MODERATION_RETRIES) || 3;
                 if (optimizeEnabled && isGptImage) {
                     publish({ status: 'optimizing' });
                     const optimized = await optimizeGeneratedImagePrompt(tag, messageId, slot, customArtists, controller.signal);
                     if (controller.signal.aborted) {
-                        return { status: 'failed', error: '已取消' };
+                        return { status: 'failed', code: 'ABORTED', error: '已取消' };
                     }
                     if (optimized?.optimized && optimized.prompt) {
                         imagePrompt = optimized.prompt;
@@ -3520,14 +3556,14 @@ const app = createApp({
                     }
                 }
                 if (controller.signal.aborted) {
-                    return { status: 'failed', error: '已取消' };
+                    return { status: 'failed', code: 'ABORTED', error: '已取消' };
                 }
-                publish({ status: 'running' });
-                return imageGenerationService.generate({
+
+                const generateAttempt = (promptText, useFresh) => imageGenerationService.generate({
                     providerId,
                     taskKey: key || undefined,
-                    fresh: Boolean(fresh),
-                    prompt: imagePrompt,
+                    fresh: Boolean(useFresh),
+                    prompt: promptText,
                     tag,
                     model: slot.model,
                     size,
@@ -3537,10 +3573,60 @@ const app = createApp({
                     negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt || undefined,
                     seed: slot.params?.seed,
                     snapshot,
+                    signal: controller.signal,
                     onProgress: progress => {
                         if (progress && progress.status !== 'done') publish(progress);
                     }
                 });
+
+                const triedPrompts = new Set();
+                triedPrompts.add(imagePrompt);
+                publish({ status: 'running' });
+                let record = await generateAttempt(imagePrompt, fresh);
+
+                if (moderationRetryEnabled && isGptImage
+                    && typeof RPHubImagePromptOptimizer?.isPolicyBlockedError === 'function'
+                    && typeof RPHubImagePromptOptimizer?.rewritePromptForModeration === 'function') {
+                    let attempt = 0;
+                    while (attempt < maxModerationRetries
+                        && !controller.signal.aborted
+                        && record?.status !== 'done'
+                        && RPHubImagePromptOptimizer.isPolicyBlockedError(record)) {
+                        attempt += 1;
+                        publish({ status: 'retrying', attempt, maxAttempts: maxModerationRetries });
+                        const rewritten = await rewriteGeneratedImagePrompt({
+                            tag,
+                            messageId,
+                            slot,
+                            customArtists,
+                            previousPrompt: imagePrompt,
+                            rejectionReason: record?.error || '',
+                            level: attempt,
+                            triedPrompts,
+                            signal: controller.signal
+                        });
+                        if (controller.signal.aborted || rewritten?.reason === 'aborted') {
+                            return { status: 'failed', code: 'ABORTED', error: '已取消' };
+                        }
+                        if (!rewritten?.rewritten || !rewritten.prompt) {
+                            if (rewritten?.reason) {
+                                console.warn(`GPT image moderation rewrite level ${attempt} skipped:`, rewritten.reason);
+                            }
+                            if (rewritten?.reason === 'unchanged_prompt' && attempt < maxModerationRetries) {
+                                continue;
+                            }
+                            break;
+                        }
+                        imagePrompt = rewritten.prompt;
+                        triedPrompts.add(imagePrompt);
+                        publish({ status: 'running', progress: 0 });
+                        record = await generateAttempt(imagePrompt, true);
+                    }
+                    if (attempt > 0 && record && typeof record === 'object') {
+                        record = { ...record, moderationRetries: attempt };
+                    }
+                }
+                return record;
             };
             task.promise = runImageGeneration().then(record => {
                 const finalRecord = { ...record, providerId: record.providerId || providerId, size };

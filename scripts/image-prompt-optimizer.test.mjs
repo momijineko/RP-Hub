@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 const Optimizer = require('../assets/js/image-prompt-optimizer.js');
 const OpenAIImagesDriver = require('../assets/js/image-drivers/openai-images.js');
 const AIHubMixDriver = require('../assets/js/image-drivers/aihubmix.js');
+const ImageGeneration = require('../assets/js/image-generation.js');
 
 test('stripImageTags removes image tags and normalizes whitespace', () => {
     const text = '她靠在窗边。\nimage###1girl, silver hair, by window###\n雨还在下。';
@@ -175,5 +176,188 @@ test('GPT image drivers expose isGptImageModel for optimizer gating', () => {
         assert.equal(driver.isGptImageModel('dall-e-3'), false);
         assert.equal(driver.isGptImageModel('flux-pro'), false);
         assert.equal(driver.isGptImageModel(''), false);
+    }
+});
+
+test('isPolicyBlockedError distinguishes moderation blocks from non-policy failures', () => {
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'Your request was rejected as a result of our safety system.' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'HTTP 400: content_policy_violation', httpStatus: 400, code: 'http_error' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'This prompt may violate our usage policies.' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: '请求被内容审核拦截' }), true);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'unknown failure', policyBlocked: true }), true);
+
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'connect ECONNREFUSED 127.0.0.1:8080', httpStatus: 0, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'Connection refused by upstream' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'invalid parameter rejected', httpStatus: 400, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'region restricted or IP blocked', httpStatus: 400, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'safety check unavailable', httpStatus: 502, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'moderation service down', httpStatus: 503, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'content policy', httpStatus: 401, code: 'auth_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'safety block', httpStatus: 403, code: 'auth_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'rate limit exceeded', httpStatus: 429, code: 'rate_limit' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'not found', httpStatus: 404, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'policy rejected', code: 'ABORTED' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'network error', code: 'network_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError({ error: 'internal server error', httpStatus: 500, code: 'http_error' }), false);
+    assert.equal(Optimizer.isPolicyBlockedError(null), false);
+});
+
+test('buildDowngradeRewriteMessages escalates downgrade level and includes rejection context', () => {
+    const level1 = Optimizer.buildDowngradeRewriteMessages({
+        tag: '1girl, bed, soft light',
+        previousPrompt: 'A woman in sheer clothes on a bed.',
+        rejectionReason: 'safety system rejected',
+        level: 1,
+        scene: '夜雨窗边',
+        characterName: '紅葉',
+        style: 'cinematic photo'
+    });
+    const level3 = Optimizer.buildDowngradeRewriteMessages({
+        tag: '1girl, bed, soft light',
+        previousPrompt: 'A woman in sheer clothes on a bed.',
+        rejectionReason: 'safety system rejected',
+        level: 9
+    });
+    assert.match(level1[0].content, /降级强度 1/);
+    assert.match(level1[1].content, /<downgrade_level>1\/3<\/downgrade_level>/);
+    assert.match(level1[1].content, /safety system rejected/);
+    assert.match(level1[1].content, /A woman in sheer clothes on a bed\./);
+    assert.match(level3[0].content, /降级强度 3/);
+    assert.match(level3[1].content, /<downgrade_level>3\/3<\/downgrade_level>/);
+});
+
+test('rewritePromptForModeration rewrites safely and rejects unchanged prompts', async () => {
+    const calls = [];
+    const ok = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'A woman resting on a bed in soft light. Avoid: text, watermark.',
+        rejectionReason: 'content_policy_violation',
+        level: 2,
+        negativePrompt: 'blurry face'
+    }, {
+        chatCompletion: async request => {
+            calls.push(request);
+            return { content: 'Wide cinematic shot of a quiet rainy bedroom at dusk, a woman standing by the window in a long coat.' };
+        }
+    });
+    assert.equal(ok.rewritten, true);
+    assert.equal(ok.level, 2);
+    assert.match(ok.prompt, /^Wide cinematic shot/);
+    assert.match(ok.prompt, /Avoid: blurry face/);
+    assert.equal(calls.length, 1);
+
+    const unchanged = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'A woman resting on a bed in soft light. Avoid: text.',
+        rejectionReason: 'content_policy_violation',
+        level: 1
+    }, {
+        chatCompletion: async () => ({ content: 'a woman resting on a bed in soft light!' })
+    });
+    assert.equal(unchanged.rewritten, false);
+    assert.equal(unchanged.reason, 'unchanged_prompt');
+    assert.equal(unchanged.prompt, '');
+
+    const repeated = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, bed, rain',
+        previousPrompt: 'Attempt two prompt.',
+        triedPrompts: ['Attempt one prompt. Avoid: watermark.'],
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'Attempt one prompt.' })
+    });
+    assert.equal(repeated.rewritten, false);
+    assert.equal(repeated.reason, 'unchanged_prompt');
+
+    const bangAvoid = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, storm, sea',
+        previousPrompt: 'Storm over the sea! Avoid: text, watermark.',
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'Storm over the sea!' })
+    });
+    assert.equal(bangAvoid.rewritten, false);
+    assert.equal(bangAvoid.reason, 'unchanged_prompt');
+
+    const stringTried = await Optimizer.rewritePromptForModeration({
+        tag: '1girl, rain',
+        previousPrompt: 'Old prompt.',
+        triedPrompts: 'a',
+        level: 2
+    }, {
+        chatCompletion: async () => ({ content: 'a' })
+    });
+    assert.equal(stringTried.rewritten, true);
+});
+
+test('rewritePromptForModeration handles abort, timeout and missing callback', async () => {
+    const noCallback = await Optimizer.rewritePromptForModeration({ level: 1 }, {});
+    assert.equal(noCallback.rewritten, false);
+    assert.equal(noCallback.reason, 'chat_completion_unavailable');
+
+    const controller = new AbortController();
+    controller.abort();
+    const aborted = await Optimizer.rewritePromptForModeration({ level: 1 }, {
+        signal: controller.signal,
+        chatCompletion: async () => ({ content: 'never' })
+    });
+    assert.equal(aborted.rewritten, false);
+    assert.equal(aborted.aborted, true);
+    assert.equal(aborted.reason, 'aborted');
+
+    const timedOut = await Optimizer.rewritePromptForModeration({ level: 1 }, {
+        timeoutMs: 20,
+        chatCompletion: () => new Promise(() => { })
+    });
+    assert.equal(timedOut.rewritten, false);
+    assert.equal(timedOut.aborted, true);
+    assert.equal(timedOut.reason, 'timeout');
+});
+
+test('imageGenerationService preserves httpStatus, code and policyBlocked on failure', async () => {
+    const fakeDriver = {
+        id: 'mock-gpt',
+        capabilities: { protocol: 'sync' },
+        generate: async () => {
+            const error = new Error('content_policy_violation');
+            error.status = 400;
+            error.code = 'http_error';
+            error.policyBlocked = true;
+            throw error;
+        }
+    };
+    const service = ImageGeneration.createImageGenerationService({
+        drivers: { 'mock-gpt': fakeDriver },
+        getProviderConfig: () => ({ id: 'mock-gpt', driver: 'mock-gpt', baseUrl: 'https://example.com', key: 'secret-key' })
+    });
+    const record = await service.generate({
+        providerId: 'mock-gpt',
+        fresh: true,
+        prompt: 'test prompt'
+    });
+    assert.equal(record.status, 'failed');
+    assert.equal(record.httpStatus, 400);
+    assert.equal(record.code, 'http_error');
+    assert.equal(record.policyBlocked, true);
+    assert.equal(Optimizer.isPolicyBlockedError(record), true);
+});
+
+test('Responses drivers preserve network_error code so ECONNREFUSED is not misclassified as moderation', async () => {
+    for (const driver of [OpenAIImagesDriver, AIHubMixDriver]) {
+        await assert.rejects(
+            () => driver.generate(
+                { prompt: 'quiet room', model: 'gpt-image-1.5', params: { gptApiMode: 'responses', responsesModel: 'gpt-5' } },
+                {
+                    config: { baseUrl: 'https://relay.example.com/v1', model: 'gpt-image-1.5' },
+                    key: 'sk-test',
+                    fetchImpl: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:443'); }
+                }
+            ),
+            error => {
+                assert.equal(error.code, 'network_error');
+                assert.equal(Optimizer.isPolicyBlockedError(error), false);
+                return true;
+            }
+        );
     }
 });

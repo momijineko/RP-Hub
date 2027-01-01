@@ -876,6 +876,7 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
             resolution: '4K',
             moderation: 'LOW',
             promptOptimize: false,
+            promptModerationRetry: false,
             promptOptimizeModel: 'assist',
             gptApiMode: 'responses',
             responsesModel: 'gpt-5',
@@ -894,6 +895,7 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
             moderation: 'strict',
             endpointMode: 'unified',
             promptOptimize: 'no',
+            promptModerationRetry: 'no',
             promptOptimizeModel: 'other',
             gptApiMode: 'invalid',
             responsesUseInstructions: 'no'
@@ -908,6 +910,7 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.resolution, '4k');
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.moderation, 'low');
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.promptOptimize, false);
+    assert.equal(sanitized.imageProviders['sta1n-ai'].params.promptModerationRetry, false);
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.promptOptimizeModel, 'assist');
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.gptApiMode, 'responses');
     assert.equal(sanitized.imageProviders['sta1n-ai'].params.responsesModel, 'gpt-5');
@@ -916,6 +919,7 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
     assert.equal('resolution' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('moderation' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('promptOptimize' in sanitized.imageProviders['aihubmix'].params, false);
+    assert.equal('promptModerationRetry' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('promptOptimizeModel' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('gptApiMode' in sanitized.imageProviders['aihubmix'].params, false);
     assert.equal('responsesUseInstructions' in sanitized.imageProviders['aihubmix'].params, false);
@@ -948,6 +952,7 @@ test('local-backup: JSON/ZIP backup preserves whitelisted resolution and moderat
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.resolution, '4k');
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.moderation, 'low');
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.promptOptimize, false);
+    assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.promptModerationRetry, false);
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.gptApiMode, 'responses');
     assert.equal(restoredSettings.imageProviders['sta1n-ai'].params.responsesModel, 'gpt-5');
     assert.equal('resolution' in restoredSettings.imageProviders['aihubmix'].params, false);

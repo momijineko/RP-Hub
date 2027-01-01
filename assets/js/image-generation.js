@@ -604,10 +604,16 @@
             entry.promise = runGeneration(context, request, controller.signal, notify)
                 .catch(error => {
                     if (error?.name === 'AbortError' || controller.signal.aborted) return abortResult();
+                    const httpStatus = Number(error?.status || 0);
+                    const code = typeof error?.code === 'string' ? error.code : '';
+                    const policyBlocked = Boolean(error?.policyBlocked);
                     return {
                         status: 'failed',
                         error: sanitizeError(error, [context.key]),
-                        providerId: context.providerId
+                        providerId: context.providerId,
+                        ...(httpStatus > 0 ? { httpStatus } : {}),
+                        ...(code ? { code } : {}),
+                        ...(policyBlocked ? { policyBlocked: true } : {})
                     };
                 })
                 .finally(() => {
