@@ -77,7 +77,8 @@ test('挂载到 window.RPHubImageDrivers[comfyui] 并暴露所需能力与接口
         styles: false,
         negativePrompt: true,
         modelsFetch: true,
-        workflow: true
+        workflow: true,
+        imageEdit: true
     });
     for (const method of ['parseWorkflowJson', 'inspectWorkflowNodes', 'applyWorkflowMapping', 'probe', 'listModels', 'validate', 'submit', 'poll', 'resolveImage']) {
         assert.equal(typeof comfyuiDriver[method], 'function', `缺少方法 ${method}`);
@@ -535,4 +536,58 @@ test('submit 未传显式 mapping 时自动使用 inspectWorkflowNodes 建议映
     assert.equal(sentBody.prompt['2'].inputs.text, 'keep defaults');
     assert.equal(sentBody.prompt['3'].inputs.text, 'lowres');
     assert.equal(sentBody.prompt['1'].inputs.ckpt_name, 'default.safetensors');
+});
+
+test('内置 Seedream 图生图：上传参考图、组装 ByteDanceSeedreamNodeV3 工作流并透传 comfyOrgApiKey 与 Basic 鉴权', async () => {
+    const calls = [];
+    const fetchImpl = async (url, opts = {}) => {
+        calls.push({ url, opts });
+        if (url.endsWith('/upload/image')) return jsonResponse({ name: 'uploaded_ref.png', type: 'input' });
+        if (url.endsWith('/prompt')) return jsonResponse({ prompt_id: 'p-sd', number: 1, node_errors: {} });
+        return jsonResponse({}, { status: 404 });
+    };
+    const ctx = {
+        baseUrl: 'https://comfy.example',
+        authType: 'basic',
+        key: 'user:pass123',
+        params: {
+            workflowMode: 'seedream-edit',
+            seedreamModel: 'seedream 5.0 pro',
+            comfyOrgApiKey: 'comfyui-org-key'
+        },
+        fetchImpl
+    };
+    const b64 = Buffer.from('fake-image').toString('base64');
+    const submitted = await comfyuiDriver.submit({ prompt: '改图指令', inputImage: `data:image/png;base64,${b64}`, seed: 7 }, ctx);
+    assert.equal(submitted.promptId, 'p-sd');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].url.endsWith('/upload/image'));
+    assert.equal(calls[0].opts.method, 'POST');
+    assert.equal(calls[0].opts.headers.Authorization, 'Basic ' + Buffer.from('user:pass123').toString('base64'));
+    assert.ok(calls[0].opts.body instanceof FormData);
+    const promptBody = JSON.parse(calls[1].opts.body);
+    assert.deepEqual(promptBody.extra_data, { api_key_comfy_org: 'comfyui-org-key' });
+    assert.equal(promptBody.prompt['1'].class_type, 'LoadImage');
+    assert.equal(promptBody.prompt['1'].inputs.image, 'uploaded_ref.png');
+    assert.equal(promptBody.prompt['2'].class_type, 'ByteDanceSeedreamNodeV3');
+    assert.equal(promptBody.prompt['2'].inputs.prompt, '改图指令');
+    assert.equal(promptBody.prompt['2'].inputs.model, 'seedream 5.0 pro');
+    assert.equal(promptBody.prompt['2'].inputs['model.size_preset'], '(1K) 832x1248 (2:3)');
+    assert.equal(promptBody.prompt['2'].inputs['model.prompt_optimization'], 'standard');
+    assert.equal(promptBody.prompt['2'].inputs['model.thinking'], true);
+    assert.deepEqual(promptBody.prompt['2'].inputs['model.images.image_1'], ['1', 0]);
+    // lite 模式应带 max_images / fail_on_partial 且不需要 prompt_optimization
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'lite 改图', inputImage: `data:image/png;base64,${b64}` }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    const liteBody = JSON.parse(calls[1].opts.body);
+    assert.equal(liteBody.prompt['2'].inputs.model, 'seedream 5.0 lite');
+    assert.equal(liteBody.prompt['2'].inputs['model.max_images'], 1);
+    assert.equal(liteBody.prompt['2'].inputs['model.fail_on_partial'], false);
+    assert.equal(liteBody.prompt['2'].inputs['model.prompt_optimization'], undefined);
+    assert.equal(liteBody.extra_data, undefined);
+    // seed 超过 int32 上限时必须取模（否则 ComfyUI 节点校验 400）
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed 测试', inputImage: `data:image/png;base64,${b64}`, seed: 3000000000 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    const seedBody = JSON.parse(calls[1].opts.body);
+    assert.equal(seedBody.prompt['2'].inputs['model.seed'], 3000000000 % 2147483647);
 });

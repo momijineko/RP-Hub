@@ -20,7 +20,8 @@
         'immersiveMode', 'showLatestUsageBar', 'showAnkoButton', 'preventTruncation', 'styleFilterEnabled', 'replyAssistEnabled',
         'uiTemplateEnabled', 'uiTemplateModel', 'uiTemplateAnalysisDepth', 'uiTemplateInjectContext',
         'uiTemplateMainModelAnalysis', 'fontSize', 'imageStyle', 'customImageArtists', 'imageModel', 'imageSize',
-        'imageGenCount', 'imageProviderVersion', 'imageProviderId', 'imageProviders'
+        'imageGenCount', 'imageProviderVersion', 'imageProviderId', 'imageProviders',
+        'imageRefineEnabled', 'imageRefineProviderId', 'imageRefineTrigger', 'imageRefinePrompt'
     ];
     const IMAGE_PROVIDER_NON_SECRET_FIELDS = new Set([
         'id', 'name', 'driver', 'baseUrl', 'fallbackBaseUrl', 'authType', 'model', 'defaultModel',
@@ -216,6 +217,15 @@
             }
             if (typeof slot.params.responsesInstructions === 'string') {
                 params.responsesInstructions = slot.params.responsesInstructions.slice(0, 4000);
+            }
+            if (slot.params.workflowMode === 'custom' || slot.params.workflowMode === 'seedream-edit') {
+                params.workflowMode = slot.params.workflowMode;
+            }
+            if (typeof slot.params.seedreamModel === 'string') {
+                params.seedreamModel = slot.params.seedreamModel.slice(0, 80);
+            }
+            if (typeof slot.params.seedreamSizePreset === 'string') {
+                params.seedreamSizePreset = slot.params.seedreamSizePreset.slice(0, 80);
             }
             const cleanOverride = sanitizeEndpointOverride(slot.params.endpointOverride, slot.baseUrl || BUILT_IN_IMAGE_PROVIDERS[effectiveId]?.baseUrl);
             if (cleanOverride) params.endpointOverride = cleanOverride;

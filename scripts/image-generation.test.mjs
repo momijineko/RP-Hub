@@ -588,3 +588,25 @@ test('Major 8: poll loop aborts in-flight poll at deadline and rejects late resu
     assert.equal(rCancel.code, 'ABORTED');
     assert.ok(Date.now() - startedCancel < 1000, 'user abort must not wait for the deadline or a hung poll');
 });
+
+test('generate 将 inputImage 透传给支持图生图的异步驱动', async () => {
+    const seen = [];
+    const drivers = {
+        comfyEdit: {
+            submit: async (payload) => {
+                seen.push({ inputImage: payload.inputImage, prompt: payload.prompt });
+                return { id: 'job-i2i', status: 'queued' };
+            },
+            poll: async () => ({ status: 'done', blob: new Blob(['edited'], { type: 'image/png' }) })
+        }
+    };
+    const providers = { p_edit: { id: 'p_edit', driver: 'comfyEdit' } };
+    const service = createImageGenerationService({ providers, drivers });
+    const dataUrl = 'data:image/png;base64,AAAA';
+    const result = await service.generate({ providerId: 'p_edit', prompt: '编辑指令', inputImage: dataUrl, fresh: true });
+    assert.equal(result.status, 'done');
+    assert.equal(result.providerId, 'p_edit');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].inputImage, dataUrl);
+    assert.equal(seen[0].prompt, '编辑指令');
+});

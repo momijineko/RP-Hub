@@ -21,7 +21,7 @@
     'use strict';
 
     const DRIVER_ID = 'comfyui';
-    const AUTH_TYPES = ['none', 'bearer', 'api-key'];
+    const AUTH_TYPES = ['none', 'bearer', 'api-key', 'basic'];
     const MAX_WORKFLOW_BYTES = 2 * 1024 * 1024; // 2 MiB
     const MAX_JSON_DEPTH = 100;
     const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
@@ -31,7 +31,8 @@
         styles: false,
         negativePrompt: true,
         modelsFetch: true,
-        workflow: true
+        workflow: true,
+        imageEdit: true
     });
     const MAPPING_KINDS = ['positive', 'negative', 'width', 'height', 'seed', 'model'];
     const LATENT_CLASS_TYPES = new Set(['EmptyLatentImage', 'EmptySD3LatentImage']);
@@ -206,9 +207,20 @@
         return '';
     }
 
+    function toBase64(text) {
+        if (typeof Buffer !== 'undefined') return Buffer.from(text, 'utf8').toString('base64');
+        return btoa(unescape(encodeURIComponent(text)));
+    }
+
     function buildAuthHeaders(authType, apiKey) {
         if (!apiKey || authType === 'none') return {};
         if (authType === 'api-key') return { 'X-API-Key': apiKey };
+        if (authType === 'basic') {
+            const token = apiKey.startsWith('Basic ')
+                ? apiKey.slice(6).trim()
+                : toBase64(apiKey);
+            return { Authorization: `Basic ${token}` };
+        }
         return { Authorization: `Bearer ${apiKey}` };
     }
 
@@ -720,55 +732,146 @@
         }
     }
 
+    function buildSeedreamEditWorkflow(request = {}, params = {}, uploadedImageName = '') {
+        const model = String(params.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
+        const isPro = /pro/i.test(model);
+        const prompt = String(request.prompt ?? request.tag ?? params.prompt ?? '').trim();
+        if (!prompt) throw new Error('图生图提示词不能为空');
+        const sizePreset = String(params.seedreamSizePreset || (isPro ? '(1K) 832x1248 (2:3)' : '(2K) 1728x2304 (3:4)')).trim();
+        const rawSeed = request.seed ?? params.seed;
+        let seed = (rawSeed === undefined || rawSeed === null || rawSeed === '' || !Number.isFinite(Number(rawSeed)) || Number(rawSeed) < 0)
+            ? randomSeed()
+            : Math.floor(Number(rawSeed));
+        // ComfyUI 节点 seed 上限为 2147483647（int32），而 randomSeed() 是 uint32，必须取模。
+        seed = ((seed % 2147483647) + 2147483647) % 2147483647;
+        const nodeInputs = {
+            prompt,
+            model,
+            'model.size_preset': sizePreset,
+            'model.width': isPro ? 1024 : 2048,
+            'model.height': isPro ? 1536 : 2304,
+            'model.seed': seed,
+            'model.watermark': false,
+            'model.thinking': true,
+            'model.images.image_1': ['1', 0]
+        };
+        if (isPro) {
+            nodeInputs['model.prompt_optimization'] = 'standard';
+        } else {
+            nodeInputs['model.max_images'] = 1;
+            nodeInputs['model.fail_on_partial'] = false;
+        }
+        return {
+            '1': { class_type: 'LoadImage', inputs: { image: uploadedImageName } },
+            '2': { class_type: 'ByteDanceSeedreamNodeV3', inputs: nodeInputs },
+            '3': { class_type: 'SaveImage', inputs: { images: ['2', 0], filename_prefix: 'rphub_seedream' } }
+        };
+    }
+
+    function dataUrlToBlob(inputImage) {
+        if (typeof Blob === 'undefined') throw new Error('当前环境不支持图片上传');
+        if (inputImage instanceof Blob) return inputImage;
+        const raw = String(inputImage || '').trim();
+        if (!raw) throw new Error('缺少参考图数据（inputImage）');
+        const match = raw.match(/^data:([^;,]+)?(?:;base64)?,(.*)$/s);
+        const mime = (match && match[1]) || 'image/png';
+        const b64 = match ? match[2] : raw;
+        if (!/^[A-Za-z0-9+/=\s]+$/.test(b64)) throw new Error('无效的参考图数据');
+        const bin = atob(b64.replace(/\s+/g, ''));
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Blob([bytes], { type: mime });
+    }
+
+    async function uploadComfyImage(ctx, inputImage, signal) {
+        if (typeof FormData === 'undefined') throw new Error('当前环境不支持图片上传');
+        const blob = dataUrlToBlob(inputImage);
+        const filename = blob.type === 'image/jpeg' ? 'rphub_ref.jpg' : 'rphub_ref.png';
+        const form = new FormData();
+        form.append('type', 'input');
+        form.append('overwrite', 'true');
+        form.append('image', blob, filename);
+        let response;
+        try {
+            response = await ctx.fetchImpl(`${ctx.baseUrl}/upload/image`, {
+                method: 'POST',
+                headers: { Accept: 'application/json', ...ctx.authHeaders },
+                redirect: 'error',
+                body: form,
+                signal
+            });
+        } catch (err) {
+            const error = new Error(sanitizeText(`ComfyUI 参考图上传网络异常: ${err?.message || err}`, [ctx.key]));
+            error.code = err?.name === 'AbortError' ? 'ABORTED' : 'network_error';
+            if (err?.name === 'AbortError') error.name = 'AbortError';
+            throw error;
+        }
+        const payload = await readJsonResponse(response, ctx.key, 'ComfyUI 参考图上传');
+        const name = String(payload?.name || payload?.filename || '').trim();
+        if (!name) throw new Error('ComfyUI 参考图上传未返回文件名');
+        return name;
+    }
+
     async function submit(request = {}, context = {}) {
         // image-generation.js 调用 submit(payload, payload)，直接使用单参时也需兼容配置对象。
         const secondIsSame = context === request || !context || Object.keys(context).length === 0;
         const ctx = resolveContext(secondIsSame ? request : context, request);
         const { promptUrl } = normalizeEndpoint([ctx.config, context, request]);
-        const template = getWorkflowSource(request, ctx.config);
-        if (template === undefined) {
-            throw new Error('未配置 ComfyUI 工作流 JSON（workflow）');
-        }
         if (typeof ctx.fetchImpl !== 'function') throw new Error('当前环境不支持 fetch');
 
-        const mapping = getMappingSource(request, ctx.config);
-        let values;
-        if (isPlainObject(request.values) || isPlainObject(ctx.params.values)) {
-            values = { ...(isPlainObject(ctx.params.values) ? ctx.params.values : {}), ...(isPlainObject(request.values) ? request.values : {}) };
+        const workflowMode = String(request.workflowMode || ctx.params.workflowMode || '').trim();
+        const seedreamEdit = workflowMode === 'seedream-edit';
+        let workflow;
+        if (seedreamEdit) {
+            const inputImage = request.inputImage ?? ctx.params.inputImage;
+            if (!inputImage) throw new Error('Seedream 图生图需要参考图（inputImage）');
+            const uploadedName = await uploadComfyImage(ctx, inputImage, request.signal || ctx.signal);
+            workflow = buildSeedreamEditWorkflow(request, ctx.params, uploadedName);
         } else {
-            const dims = parseDimensions(request, ctx.config, ctx.params);
-            const rawSeed = request.seed ?? request.params?.seed ?? ctx.params.seed ?? ctx.config.seed ?? context.seed;
-            const seed = (rawSeed === undefined || rawSeed === null || rawSeed === '' || Number(rawSeed) < 0)
-                ? randomSeed()
-                : rawSeed;
-            values = {
-                positive: request.prompt ?? request.tag ?? ctx.params.prompt ?? '',
-                negative: request.negativePrompt ?? request.negative ?? ctx.params.negativePrompt ?? '',
-                width: dims.width,
-                height: dims.height,
-                seed,
-                model: request.model || ctx.config.model || ctx.params.model || ''
-            };
-        }
+            const template = getWorkflowSource(request, ctx.config);
+            if (template === undefined) {
+                throw new Error('未配置 ComfyUI 工作流 JSON（workflow）');
+            }
 
-        const parsedTemplate = parseWorkflowJson(template);
-        let effectiveMapping;
-        if (mapping && Object.keys(mapping).length > 0) {
-            effectiveMapping = mapping;
-        } else {
-            effectiveMapping = { ...inspectWorkflowNodes(parsedTemplate).suggestions };
-            if (!values.model) {
-                delete effectiveMapping.modelNodeId;
-                delete effectiveMapping.modelField;
+            const mapping = getMappingSource(request, ctx.config);
+            let values;
+            if (isPlainObject(request.values) || isPlainObject(ctx.params.values)) {
+                values = { ...(isPlainObject(ctx.params.values) ? ctx.params.values : {}), ...(isPlainObject(request.values) ? request.values : {}) };
+            } else {
+                const dims = parseDimensions(request, ctx.config, ctx.params);
+                const rawSeed = request.seed ?? request.params?.seed ?? ctx.params.seed ?? ctx.config.seed ?? context.seed;
+                const seed = (rawSeed === undefined || rawSeed === null || rawSeed === '' || Number(rawSeed) < 0)
+                    ? randomSeed()
+                    : rawSeed;
+                values = {
+                    positive: request.prompt ?? request.tag ?? ctx.params.prompt ?? '',
+                    negative: request.negativePrompt ?? request.negative ?? ctx.params.negativePrompt ?? '',
+                    width: dims.width,
+                    height: dims.height,
+                    seed,
+                    model: request.model || ctx.config.model || ctx.params.model || ''
+                };
             }
-            if (!values.negative) {
-                delete effectiveMapping.negativeNodeId;
-                delete effectiveMapping.negativeField;
+
+            const parsedTemplate = parseWorkflowJson(template);
+            let effectiveMapping;
+            if (mapping && Object.keys(mapping).length > 0) {
+                effectiveMapping = mapping;
+            } else {
+                effectiveMapping = { ...inspectWorkflowNodes(parsedTemplate).suggestions };
+                if (!values.model) {
+                    delete effectiveMapping.modelNodeId;
+                    delete effectiveMapping.modelField;
+                }
+                if (!values.negative) {
+                    delete effectiveMapping.negativeNodeId;
+                    delete effectiveMapping.negativeField;
+                }
             }
+            workflow = (effectiveMapping && Object.keys(effectiveMapping).length > 0)
+                ? applyWorkflowMapping(parsedTemplate, effectiveMapping, values)
+                : parsedTemplate;
         }
-        const workflow = (effectiveMapping && Object.keys(effectiveMapping).length > 0)
-            ? applyWorkflowMapping(parsedTemplate, effectiveMapping, values)
-            : parsedTemplate;
 
         const clientId = String(
             request.client_id ?? request.clientId
@@ -776,6 +879,9 @@
             ?? ctx.config.client_id ?? ctx.config.clientId
             ?? defaultClientId
         );
+        const orgApiKey = String(ctx.params.comfyOrgApiKey || '').trim();
+        const submitBody = { prompt: workflow, client_id: clientId };
+        if (orgApiKey) submitBody.extra_data = { api_key_comfy_org: orgApiKey };
 
         let response;
         try {
@@ -787,7 +893,7 @@
                     ...ctx.authHeaders
                 },
                 redirect: 'error',
-                body: JSON.stringify({ prompt: workflow, client_id: clientId }),
+                body: JSON.stringify(submitBody),
                 signal: request.signal || ctx.signal
             });
         } catch (err) {

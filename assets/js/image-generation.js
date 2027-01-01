@@ -354,6 +354,7 @@
                 config: context,
                 prompt: request.prompt,
                 tag: request.prompt,
+                ...(request.inputImage !== undefined ? { inputImage: request.inputImage } : {}),
                 model: request.model || context.model,
                 size: request.size !== undefined ? request.size : context.size,
                 ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),

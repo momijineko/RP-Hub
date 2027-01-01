@@ -783,6 +783,10 @@ const app = createApp({
             imageModel: 'nai-diffusion-4-5-full',
             imageSize: '竖图',
             imageGenCount: 2,
+            imageRefineEnabled: false,
+            imageRefineProviderId: '',
+            imageRefineTrigger: 'nsfw',
+            imageRefinePrompt: '',
             // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
@@ -1108,6 +1112,22 @@ const app = createApp({
         });
         const imageDriverOptions = Object.entries(RPHubImageProviders.DRIVER_LABELS || {})
             .map(([driverId, info]) => ({ value: driverId, label: `${info.label}（${driverId}）` }));
+        const imageRefineProviderOptions = computed(() => [
+            { value: '', label: '未选择' },
+            ...imageProviderSelectOptions.value
+        ]);
+        const imageRefineTriggerOptions = [
+            { value: 'nsfw', label: '仅敏感标签' },
+            { value: 'always', label: '所有 GPT 生图' }
+        ];
+        const comfyWorkflowModeOptions = [
+            { value: 'custom', label: '自定义工作流 JSON' },
+            { value: 'seedream-edit', label: '内置 Seedream 图生图' }
+        ];
+        const seedreamModelOptions = [
+            { value: 'seedream 5.0 lite', label: 'seedream 5.0 lite（2K，推荐）' },
+            { value: 'seedream 5.0 pro', label: 'seedream 5.0 pro（1K，更快）' }
+        ];
         const allImageAuthTypeOptions = [
             ...(RPHubImageProviders.AUTH_TYPE_OPTIONS || [
                 { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
@@ -3504,6 +3524,60 @@ const app = createApp({
             });
         };
 
+        // 两段式图生图精修（如 ComfyUI Seedream）：用原始标签构造编辑指令，保持人物与构图不变
+        const buildImageRefineInstruction = (tag, extra = '') => {
+            const cleanTag = String(tag || '').trim();
+            const extraText = String(extra || '').trim();
+            const base = `基于这张底图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，只调整服装状态与身体暴露程度；写实摄影质感，自然的人体结构。`;
+            return extraText ? `${base} ${extraText}` : base;
+        };
+
+        const shouldRefineGeneratedImage = (tag, isGptImage) => {
+            if (!settings.imageRefineEnabled || !isGptImage) return false;
+            const refineProviderId = String(settings.imageRefineProviderId || '').trim();
+            if (!refineProviderId || !settings.imageProviders[refineProviderId]) return false;
+            if (refineProviderId === settings.imageProviderId) return false;
+            if ((settings.imageRefineTrigger || 'nsfw') === 'nsfw') {
+                return /\b(?:nsfw|explicit|r18|nude|naked|topless|nipples?|bare breasts?|undressing|nudity)\b/i.test(String(tag || ''));
+            }
+            return true;
+        };
+
+        const refineGeneratedImageRecord = async (record, { tag, publish, controller }) => {
+            if (!record || record.status !== 'done' || !record.blob) return record;
+            const refineProviderId = String(settings.imageRefineProviderId || '').trim();
+            if (!refineProviderId || !settings.imageProviders[refineProviderId]) return record;
+            let dataUrl = '';
+            try {
+                dataUrl = await cardUtils.blobToDataUrl(record.blob);
+            } catch (_) {
+                return record;
+            }
+            if (!dataUrl) return record;
+            const refineSlot = settings.imageProviders[refineProviderId];
+            publish({ status: 'running', progress: 0 });
+            const refinedRecord = await imageGenerationService.generate({
+                providerId: refineProviderId,
+                prompt: buildImageRefineInstruction(tag, settings.imageRefinePrompt),
+                tag,
+                inputImage: dataUrl,
+                model: refineSlot.model || '',
+                size: refineSlot.size,
+                snapshot: buildImageSnapshot(refineProviderId),
+                fresh: true,
+                purpose: 'refine',
+                timeoutMs: 420000,
+                signal: controller.signal,
+                onProgress: progress => { if (progress && progress.status !== 'done') publish(progress); }
+            });
+            if (controller.signal.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
+            if (refinedRecord?.status === 'done') {
+                return { ...refinedRecord, refined: true };
+            }
+            console.warn('Image refine failed, keep base image:', refinedRecord?.error || 'unknown');
+            return record;
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
             // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
             const { providerId, slot, snapshot } = snapshotActiveImageForTask();
@@ -3625,6 +3699,9 @@ const app = createApp({
                     if (attempt > 0 && record && typeof record === 'object') {
                         record = { ...record, moderationRetries: attempt };
                     }
+                }
+                if (record?.status === 'done' && isGptImage && shouldRefineGeneratedImage(tag, isGptImage)) {
+                    record = await refineGeneratedImageRecord(record, { tag, publish, controller });
                 }
                 return record;
             };
@@ -10930,7 +11007,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
