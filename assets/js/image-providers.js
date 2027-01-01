@@ -92,7 +92,7 @@
             driver: 'comfyui',
             baseUrl: '',
             authType: 'none',
-            supportedAuthTypes: Object.freeze(['none', 'bearer', 'api-key']),
+            supportedAuthTypes: Object.freeze(['none', 'bearer', 'api-key', 'basic']),
             supportsBalance: false,
             supportsStyles: false,
             supportsModelsFetch: true,

@@ -349,11 +349,47 @@
         const runGeneration = async (context, request, signal, notify) => {
             const driver = context.driver;
             const artist = request.artist !== undefined ? request.artist : context.style;
+            const timeoutMs = Number(request.timeoutMs ?? context.params.timeoutMs) || 180000;
+            const deadline = Date.now() + timeoutMs;
+            const deadlineController = new AbortController();
+            const deadlineTimer = setTimeout(() => deadlineController.abort(), Math.max(0, timeoutMs));
+            const taskController = new AbortController();
+            const onTaskUserAbort = () => taskController.abort();
+            const onTaskDeadlineAbort = () => taskController.abort();
+            if (signal?.aborted || deadlineController.signal.aborted) taskController.abort();
+            else {
+                signal?.addEventListener('abort', onTaskUserAbort, { once: true });
+                deadlineController.signal.addEventListener('abort', onTaskDeadlineAbort, { once: true });
+            }
+            const makeAbortError = () => Object.assign(new Error('已取消'), { name: 'AbortError' });
+            const raceWithTaskLimits = (promise) => {
+                if (signal?.aborted) return Promise.reject(makeAbortError());
+                if (deadlineController.signal.aborted || Date.now() >= deadline) return Promise.reject(new Error('图片生成超时'));
+                let onUserAbortReject;
+                let onDeadlineReject;
+                const userAborted = new Promise((_, reject) => {
+                    onUserAbortReject = () => reject(makeAbortError());
+                    signal?.addEventListener('abort', onUserAbortReject, { once: true });
+                });
+                const deadlineExpired = new Promise((_, reject) => {
+                    onDeadlineReject = () => reject(new Error('图片生成超时'));
+                    deadlineController.signal.addEventListener('abort', onDeadlineReject, { once: true });
+                });
+                return Promise.race([
+                    Promise.resolve(promise),
+                    deadlineExpired,
+                    userAborted
+                ]).finally(() => {
+                    signal?.removeEventListener('abort', onUserAbortReject);
+                    deadlineController.signal.removeEventListener('abort', onDeadlineReject);
+                });
+            };
             const payload = {
                 ...context,
                 config: context,
                 prompt: request.prompt,
                 tag: request.prompt,
+                ...(request.inputImage !== undefined ? { inputImage: request.inputImage } : {}),
                 model: request.model || context.model,
                 size: request.size !== undefined ? request.size : context.size,
                 ...(request.resolution !== undefined ? { resolution: request.resolution } : {}),
@@ -368,7 +404,7 @@
                 params: { ...context.params, ...(request.params || {}) },
                 purpose: request.purpose || 'chat',
                 fresh: Boolean(request.fresh),
-                signal,
+                signal: taskController.signal,
                 ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
                 fetchImpl,
                 onProgress: notify
@@ -379,65 +415,48 @@
             const hasInlineResult = job => Boolean(job?.blob || job?.base64 || (job?.imageUrl && !job?.id && !job?.jobId && !job?.remoteJobId));
 
             let finalJob = null;
-            if (typeof driver.submit === 'function' && typeof driver.poll === 'function') {
-                const submitted = await driver.submit(payload, payload);
-                if (hasInlineResult(submitted) || isDoneStatus(submitted)) {
-                    notify(submitted);
-                    finalJob = submitted;
-                } else if (isFailedStatus(submitted)) {
-                    throw new Error(submitted?.error || submitted?.message || '图片生成失败');
-                } else {
-                    const jobId = submitted?.id || submitted?.jobId || submitted?.remoteJobId || (typeof submitted === 'string' ? submitted : '');
-                    notify(submitted || { status: 'queued' });
-                    let pollErrors = 0;
-                    const interval = request.pollIntervalMs ?? context.params.pollIntervalMs ?? driver.pollIntervalMs ?? pollIntervalMs;
-                    const maxAttempts = Number(request.maxPollAttempts ?? context.params.maxPollAttempts) || 600;
-                    const timeoutMs = Number(request.timeoutMs ?? context.params.timeoutMs) || 180000;
-                    const deadline = Date.now() + timeoutMs;
-                    const deadlineController = new AbortController();
-                    const deadlineTimer = setTimeout(() => deadlineController.abort(), Math.max(0, timeoutMs));
-                    const makeAbortError = () => Object.assign(new Error('已取消'), { name: 'AbortError' });
-                    try {
+            let result = {};
+            let jobIdForImage = '';
+            try {
+                if (typeof driver.submit === 'function' && typeof driver.poll === 'function') {
+                    const submitted = await raceWithTaskLimits(driver.submit(payload, payload));
+                    if (hasInlineResult(submitted) || isDoneStatus(submitted)) {
+                        notify(submitted);
+                        finalJob = submitted;
+                    } else if (isFailedStatus(submitted)) {
+                        throw new Error(submitted?.error || submitted?.message || '图片生成失败');
+                    } else {
+                        const jobId = submitted?.id || submitted?.jobId || submitted?.remoteJobId || (typeof submitted === 'string' ? submitted : '');
+                        notify(submitted || { status: 'queued' });
+                        let pollErrors = 0;
+                        const interval = request.pollIntervalMs ?? context.params.pollIntervalMs ?? driver.pollIntervalMs ?? pollIntervalMs;
+                        const maxAttempts = Number(request.maxPollAttempts ?? context.params.maxPollAttempts) || 600;
                         for (let attempt = 0; attempt < maxAttempts && Date.now() < deadline; attempt++) {
                             if (signal?.aborted) throw makeAbortError();
                             if (deadlineController.signal.aborted || Date.now() >= deadline) break;
                             const pollController = new AbortController();
-                            const onExternalAbort = () => pollController.abort();
-                            const onDeadline = () => pollController.abort();
-                            signal?.addEventListener('abort', onExternalAbort, { once: true });
-                            deadlineController.signal.addEventListener('abort', onDeadline, { once: true });
+                            const onTaskAbort = () => pollController.abort();
+                            taskController.signal.addEventListener('abort', onTaskAbort, { once: true });
                             let job;
                             try {
-                                let onUserAbortReject;
-                                const userAborted = new Promise((_, reject) => {
-                                    onUserAbortReject = () => reject(makeAbortError());
-                                    if (signal?.aborted) onUserAbortReject();
-                                    else signal?.addEventListener('abort', onUserAbortReject, { once: true });
-                                });
-                                const deadlineExpired = new Promise((_, reject) => {
-                                    const rejectTimeout = () => reject(new Error('图片生成超时'));
-                                    if (deadlineController.signal.aborted) rejectTimeout();
-                                    else deadlineController.signal.addEventListener('abort', rejectTimeout, { once: true });
-                                });
-                                try {
-                                    job = await Promise.race([
-                                        Promise.resolve(driver.poll(jobId, { ...payload, job: submitted, signal: pollController.signal })),
-                                        deadlineExpired,
-                                        userAborted
-                                    ]);
-                                } finally {
-                                    signal?.removeEventListener('abort', onUserAbortReject);
-                                }
+                                job = await raceWithTaskLimits(
+                                    driver.poll(jobId, { ...payload, job: submitted, signal: pollController.signal })
+                                );
                                 pollErrors = 0;
                             } catch (error) {
                                 if (signal?.aborted) throw makeAbortError();
                                 if (deadlineController.signal.aborted || Date.now() >= deadline) break;
                                 if (++pollErrors >= 5) throw error;
-                                await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), signal);
+                                try {
+                                    await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                                } catch (sleepErr) {
+                                    if (signal?.aborted) throw makeAbortError();
+                                    if (deadlineController.signal.aborted || Date.now() >= deadline) break;
+                                    throw sleepErr;
+                                }
                                 continue;
                             } finally {
-                                signal?.removeEventListener('abort', onExternalAbort);
-                                deadlineController.signal.removeEventListener('abort', onDeadline);
+                                taskController.signal.removeEventListener('abort', onTaskAbort);
                             }
                             // Reject late results from polls that ignored abort or resolved after the deadline.
                             if (signal?.aborted) throw makeAbortError();
@@ -450,46 +469,60 @@
                             if (isFailedStatus(job)) {
                                 throw new Error(job?.error || job?.message || '图片生成失败');
                             }
-                            await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), signal);
+                            try {
+                                await sleep(Math.min(interval, Math.max(0, deadline - Date.now())), taskController.signal);
+                            } catch (sleepErr) {
+                                if (signal?.aborted) throw makeAbortError();
+                                if (deadlineController.signal.aborted || Date.now() >= deadline) break;
+                                throw sleepErr;
+                            }
                         }
-                    } finally {
-                        clearTimeout(deadlineTimer);
+                        if (!finalJob) throw new Error('图片生成超时');
                     }
-                    if (!finalJob) throw new Error('图片生成超时');
+                } else if (typeof driver.generate === 'function') {
+                    finalJob = await raceWithTaskLimits(driver.generate(payload, payload));
+                } else if (typeof driver.submit === 'function') {
+                    finalJob = await raceWithTaskLimits(driver.submit(payload, payload));
+                } else {
+                    throw new Error('当前生图驱动不支持图片生成');
                 }
-            } else if (typeof driver.generate === 'function') {
-                finalJob = await driver.generate(payload, payload);
-            } else if (typeof driver.submit === 'function') {
-                finalJob = await driver.submit(payload, payload);
-            } else {
-                throw new Error('当前生图驱动不支持图片生成');
-            }
 
-            if (finalJob && (isFailedStatus(finalJob) || isFailedStatus({ status: finalJob.status }))) {
-                throw new Error(finalJob.error || finalJob.message || '图片生成失败');
-            }
-            const result = (finalJob && (finalJob.data && (finalJob.data.blob || finalJob.data.base64 || finalJob.data.imageUrl)))
-                ? { ...finalJob, ...finalJob.data } : (finalJob || {});
+                if (finalJob && (isFailedStatus(finalJob) || isFailedStatus({ status: finalJob.status }))) {
+                    throw new Error(finalJob.error || finalJob.message || '图片生成失败');
+                }
+                result = (finalJob && (finalJob.data && (finalJob.data.blob || finalJob.data.base64 || finalJob.data.imageUrl)))
+                    ? { ...finalJob, ...finalJob.data } : (finalJob || {});
 
-            // STA1N NAI async jobs return job metadata from poll(); fetch image bytes via driver.resolveImage
-            // so callers receive a Blob/assetId (and a transient authed displayUrl when CORS blocks Blob fetch).
-            const jobIdForImage = result.id || result.jobId || result.remoteJobId || '';
-            if (typeof driver.resolveImage === 'function' && !result.blob && !result.base64) {
-                try {
-                    const resolved = await driver.resolveImage({ ...result, id: jobIdForImage }, {
-                        ...context,
-                        config: { ...context, baseUrl: context.baseUrl },
-                        key: context.key,
-                        fetchImpl,
-                        signal
-                    });
-                    if (resolved) Object.assign(result, {
-                        blob: resolved.blob || result.blob || null,
-                        mimeType: resolved.mimeType || result.mimeType || '',
-                        imageUrl: resolved.imageUrl || result.imageUrl || '',
-                        displayUrl: resolved.displayUrl || ''
-                    });
-                } catch (_) { /* fall back to URL below */ }
+                // STA1N NAI async jobs return job metadata from poll(); fetch image bytes via driver.resolveImage
+                // so callers receive a Blob/assetId (and a transient authed displayUrl when CORS blocks Blob fetch).
+                jobIdForImage = result.id || result.jobId || result.remoteJobId || '';
+                if (typeof driver.resolveImage === 'function' && !result.blob && !result.base64) {
+                    try {
+                        const resolved = await raceWithTaskLimits(driver.resolveImage({ ...result, id: jobIdForImage }, {
+                            ...context,
+                            config: { ...context, baseUrl: context.baseUrl },
+                            key: context.key,
+                            fetchImpl,
+                            signal: taskController.signal
+                        }));
+                        if (resolved) Object.assign(result, {
+                            blob: resolved.blob || result.blob || null,
+                            mimeType: resolved.mimeType || result.mimeType || '',
+                            imageUrl: resolved.imageUrl || result.imageUrl || '',
+                            displayUrl: resolved.displayUrl || ''
+                        });
+                    } catch (error) {
+                        if (signal?.aborted) throw makeAbortError();
+                        if (deadlineController.signal.aborted || Date.now() >= deadline) {
+                            throw new Error('图片生成超时');
+                        }
+                        /* fall back to URL below */
+                    }
+                }
+            } finally {
+                clearTimeout(deadlineTimer);
+                signal?.removeEventListener('abort', onTaskUserAbort);
+                deadlineController.signal.removeEventListener('abort', onTaskDeadlineAbort);
             }
 
             const persistAsset = request.persistAsset !== undefined
@@ -607,9 +640,36 @@
                     const httpStatus = Number(error?.status || 0);
                     const code = typeof error?.code === 'string' ? error.code : '';
                     const policyBlocked = Boolean(error?.policyBlocked);
+                    const secrets = [];
+                    if (context.key) {
+                        const rawKey = String(context.key).trim();
+                        secrets.push(rawKey);
+                        if (context.authType === 'basic') {
+                            try {
+                                if (rawKey.startsWith('Basic ')) {
+                                    const token = rawKey.slice(6).trim();
+                                    if (token) secrets.push(token);
+                                    const decoded = typeof Buffer !== 'undefined'
+                                        ? Buffer.from(token, 'base64').toString('utf8')
+                                        : decodeURIComponent(escape(atob(token)));
+                                    if (decoded) {
+                                        secrets.push(decoded);
+                                        const idx = decoded.indexOf(':');
+                                        if (idx >= 0 && decoded.slice(idx + 1)) secrets.push(decoded.slice(idx + 1));
+                                    }
+                                } else {
+                                    const token = typeof Buffer !== 'undefined' ? Buffer.from(rawKey, 'utf8').toString('base64') : btoa(unescape(encodeURIComponent(rawKey)));
+                                    if (token) secrets.push(token);
+                                    const idx = rawKey.indexOf(':');
+                                    if (idx >= 0 && rawKey.slice(idx + 1)) secrets.push(rawKey.slice(idx + 1));
+                                }
+                            } catch (_) { /* ignore decode errors */ }
+                        }
+                    }
+                    if (context.params?.comfyOrgApiKey) secrets.push(context.params.comfyOrgApiKey);
                     return {
                         status: 'failed',
-                        error: sanitizeError(error, [context.key]),
+                        error: sanitizeError(error, secrets),
                         providerId: context.providerId,
                         ...(httpStatus > 0 ? { httpStatus } : {}),
                         ...(code ? { code } : {}),

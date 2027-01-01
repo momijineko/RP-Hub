@@ -77,7 +77,8 @@ test('挂载到 window.RPHubImageDrivers[comfyui] 并暴露所需能力与接口
         styles: false,
         negativePrompt: true,
         modelsFetch: true,
-        workflow: true
+        workflow: true,
+        imageEdit: true
     });
     for (const method of ['parseWorkflowJson', 'inspectWorkflowNodes', 'applyWorkflowMapping', 'probe', 'listModels', 'validate', 'submit', 'poll', 'resolveImage']) {
         assert.equal(typeof comfyuiDriver[method], 'function', `缺少方法 ${method}`);
@@ -535,4 +536,187 @@ test('submit 未传显式 mapping 时自动使用 inspectWorkflowNodes 建议映
     assert.equal(sentBody.prompt['2'].inputs.text, 'keep defaults');
     assert.equal(sentBody.prompt['3'].inputs.text, 'lowres');
     assert.equal(sentBody.prompt['1'].inputs.ckpt_name, 'default.safetensors');
+});
+
+test('内置 Seedream 图生图：上传参考图、组装 ByteDanceSeedreamNodeV3 工作流并透传 comfyOrgApiKey 与 Basic 鉴权', async () => {
+    const calls = [];
+    const fetchImpl = async (url, opts = {}) => {
+        calls.push({ url, opts });
+        if (url.endsWith('/upload/image')) return jsonResponse({ name: 'uploaded_ref.png', type: 'input' });
+        if (url.endsWith('/prompt')) return jsonResponse({ prompt_id: 'p-sd', number: 1, node_errors: {} });
+        return jsonResponse({}, { status: 404 });
+    };
+    const ctx = {
+        baseUrl: 'https://comfy.example',
+        authType: 'basic',
+        key: 'user:pass123',
+        params: {
+            workflowMode: 'seedream-edit',
+            seedreamModel: 'seedream 5.0 pro',
+            comfyOrgApiKey: 'comfyui-org-key'
+        },
+        fetchImpl
+    };
+    const b64 = Buffer.from('fake-image').toString('base64');
+    const submitted = await comfyuiDriver.submit({ prompt: '改图指令', inputImage: `data:image/png;base64,${b64}`, seed: 7 }, ctx);
+    assert.equal(submitted.promptId, 'p-sd');
+    assert.equal(calls.length, 2);
+    assert.ok(calls[0].url.endsWith('/upload/image'));
+    assert.equal(calls[0].opts.method, 'POST');
+    assert.equal(calls[0].opts.headers.Authorization, 'Basic ' + Buffer.from('user:pass123').toString('base64'));
+    assert.ok(calls[0].opts.body instanceof FormData);
+    const promptBody = JSON.parse(calls[1].opts.body);
+    assert.deepEqual(promptBody.extra_data, { api_key_comfy_org: 'comfyui-org-key' });
+    assert.equal(promptBody.prompt['1'].class_type, 'LoadImage');
+    assert.equal(promptBody.prompt['1'].inputs.image, 'uploaded_ref.png');
+    assert.equal(promptBody.prompt['2'].class_type, 'ByteDanceSeedreamNodeV3');
+    assert.equal(promptBody.prompt['2'].inputs.prompt, '改图指令');
+    assert.equal(promptBody.prompt['2'].inputs.model, 'seedream 5.0 pro');
+    assert.equal(promptBody.prompt['2'].inputs['model.size_preset'], '(1K) 832x1248 (2:3)');
+    assert.equal(promptBody.prompt['2'].inputs['model.prompt_optimization'], 'standard');
+    assert.equal(promptBody.prompt['2'].inputs['model.thinking'], true);
+    assert.deepEqual(promptBody.prompt['2'].inputs['model.images.image_1'], ['1', 0]);
+    // lite 模式应带 max_images / fail_on_partial 且不需要 prompt_optimization
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'lite 改图', inputImage: `data:image/png;base64,${b64}` }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    const liteBody = JSON.parse(calls[1].opts.body);
+    assert.equal(liteBody.prompt['2'].inputs.model, 'seedream 5.0 lite');
+    assert.equal(liteBody.prompt['2'].inputs['model.max_images'], 1);
+    assert.equal(liteBody.prompt['2'].inputs['model.fail_on_partial'], false);
+    assert.equal(liteBody.prompt['2'].inputs['model.prompt_optimization'], undefined);
+    assert.equal(liteBody.extra_data, undefined);
+    // seed 合法上界 2147483647 应原样保留；2147483648 与超过上限的值才归一化
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed max', inputImage: `data:image/png;base64,${b64}`, seed: 2147483647 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    assert.equal(JSON.parse(calls[1].opts.body).prompt['2'].inputs['model.seed'], 2147483647);
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed overflow', inputImage: `data:image/png;base64,${b64}`, seed: 2147483648 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    assert.equal(JSON.parse(calls[1].opts.body).prompt['2'].inputs['model.seed'], 0);
+    calls.length = 0;
+    await comfyuiDriver.submit({ prompt: 'seed 测试', inputImage: `data:image/png;base64,${b64}`, seed: 3000000000 }, { ...ctx, params: { workflowMode: 'seedream-edit' } });
+    const seedBody = JSON.parse(calls[1].opts.body);
+    assert.equal(seedBody.prompt['2'].inputs['model.seed'], 3000000000 % 2147483648);
+});
+
+test('内置 Seedream 图生图：并发上传使用唯一文件名且禁用覆盖、保留 subfolder、request.model 优先、统一脱敏 Org Key 与 Basic 凭据', async () => {
+    const uploadedFiles = [];
+    const fetchImpl = async (url, opts = {}) => {
+        if (url.endsWith('/upload/image')) {
+            const file = opts.body.get('image');
+            uploadedFiles.push({ name: file.name, overwrite: opts.body.get('overwrite') });
+            return jsonResponse({ name: `srv_${uploadedFiles.length}.png`, subfolder: 'refs/2027', type: 'input' });
+        }
+        if (url.endsWith('/prompt')) return jsonResponse({ prompt_id: 'p-override', number: 1, node_errors: {} });
+        return jsonResponse({}, { status: 404 });
+    };
+    const b64 = Buffer.from('fake-image').toString('base64');
+    const ctx = {
+        baseUrl: 'https://comfy.example',
+        authType: 'basic',
+        key: 'alice:supersecretpass',
+        params: {
+            workflowMode: 'seedream-edit',
+            seedreamModel: 'seedream 5.0 lite',
+            comfyOrgApiKey: 'comfyui-secret-org-key-999'
+        },
+        fetchImpl
+    };
+    const [r1, r2] = await Promise.all([
+        comfyuiDriver.submit({ prompt: 'edit 1', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` }, ctx),
+        comfyuiDriver.submit({ prompt: 'edit 2', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` }, ctx)
+    ]);
+    assert.equal(r1.promptId, 'p-override');
+    assert.equal(r2.promptId, 'p-override');
+    assert.equal(uploadedFiles.length, 2);
+    assert.notEqual(uploadedFiles[0].name, uploadedFiles[1].name);
+    assert.equal(uploadedFiles[0].overwrite, 'false');
+    assert.equal(uploadedFiles[1].overwrite, 'false');
+
+    // 验证 subfolder 拼接与 request.model 覆盖
+    let submittedPrompt = null;
+    await comfyuiDriver.submit(
+        { prompt: 'override model', model: 'seedream 5.0 pro', inputImage: `data:image/png;base64,${b64}` },
+        {
+            ...ctx,
+            fetchImpl: async (url, opts = {}) => {
+                if (url.endsWith('/upload/image')) return jsonResponse({ name: 'img.png', subfolder: 'sub/dir', type: 'input' });
+                submittedPrompt = JSON.parse(opts.body);
+                return jsonResponse({ prompt_id: 'p-model' });
+            }
+        }
+    );
+    assert.equal(submittedPrompt.prompt['1'].inputs.image, 'sub/dir/img.png');
+    assert.equal(submittedPrompt.prompt['2'].inputs.model, 'seedream 5.0 pro');
+    assert.equal(submittedPrompt.prompt['2'].inputs['model.prompt_optimization'], 'standard');
+
+    // 验证 submit 和 poll 错误响应中的 Org Key 与 Basic 凭据全部脱敏
+    const basicToken = Buffer.from('alice:supersecretpass').toString('base64');
+    await assert.rejects(
+        () => comfyuiDriver.submit(
+            { prompt: 'fail submit', inputImage: `data:image/png;base64,${b64}` },
+            {
+                ...ctx,
+                fetchImpl: async (url) => {
+                    if (url.endsWith('/upload/image')) return jsonResponse({ name: 'ok.png', type: 'input' });
+                    return jsonResponse({ error: `bad key comfyui-secret-org-key-999 and ${basicToken} and supersecretpass` }, { status: 400 });
+                }
+            }
+        ),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
+    const pollRes = await comfyuiDriver.poll('p-err', {
+        ...ctx,
+        fetchImpl: async () => jsonResponse({
+            'p-err': {
+                status: {
+                    status_str: 'error',
+                    messages: [['execution_error', { exception_message: `echo comfyui-secret-org-key-999 ${basicToken} supersecretpass` }]]
+                }
+            }
+        })
+    });
+    assert.equal(pollRes.status, 'failed');
+    assert.doesNotMatch(pollRes.error, /comfyui-secret-org-key-999/);
+    assert.doesNotMatch(pollRes.error, new RegExp(basicToken));
+    assert.doesNotMatch(pollRes.error, /supersecretpass/);
+
+    // 验证 Basic <base64> 格式下 poll/resolveImage fetch 拒绝与 blob() 失败均脱敏明文密码和 token
+    const basicPrefixedCtx = {
+        ...ctx,
+        key: `Basic ${basicToken}`
+    };
+    await assert.rejects(
+        () => comfyuiDriver.poll('p-net', {
+            ...basicPrefixedCtx,
+            fetchImpl: async () => { throw new Error(`net fail ${basicToken} supersecretpass comfyui-secret-org-key-999`); }
+        }),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
+    await assert.rejects(
+        () => comfyuiDriver.resolveImage('https://comfy.example/view?filename=a.png', {
+            ...basicPrefixedCtx,
+            fetchImpl: async () => ({
+                ok: true,
+                status: 200,
+                headers: { get: () => 'image/png' },
+                blob: async () => { throw new Error(`blob fail ${basicToken} supersecretpass comfyui-secret-org-key-999`); }
+            })
+        }),
+        err => {
+            assert.doesNotMatch(err.message, /comfyui-secret-org-key-999/);
+            assert.doesNotMatch(err.message, new RegExp(basicToken));
+            assert.doesNotMatch(err.message, /supersecretpass/);
+            return true;
+        }
+    );
 });

@@ -783,6 +783,11 @@ const app = createApp({
             imageModel: 'nai-diffusion-4-5-full',
             imageSize: '竖图',
             imageGenCount: 2,
+            imageRefineEnabled: false,
+            imageRefineProviderId: '',
+            imageRefineTrigger: 'nsfw',
+            imageRefinePrompt: '',
+            imageRefineModel: '',
             // Preserve original settings for old backups. New selections never write slots.
             qualityModel: DEFAULT_API_CONFIG.qualityModel,
             balancedModel: DEFAULT_API_CONFIG.balancedModel,
@@ -1108,6 +1113,44 @@ const app = createApp({
         });
         const imageDriverOptions = Object.entries(RPHubImageProviders.DRIVER_LABELS || {})
             .map(([driverId, info]) => ({ value: driverId, label: `${info.label}（${driverId}）` }));
+        const resolveImageProtocolDriverId = (providerId, slot) => {
+            const custom = String(providerId || '').startsWith('custom-');
+            const preset = RPHubImageProviders.PRESETS?.[providerId] || null;
+            return custom
+                ? String(slot?.driver || '').trim()
+                : String(preset?.driver || slot?.driver || providerId || '').trim();
+        };
+        const supportsImageRefineProvider = (providerId, slot = settings.imageProviders?.[providerId]) => {
+            const id = String(providerId || '').trim();
+            if (!id || !slot) return false;
+            const driverId = resolveImageProtocolDriverId(id, slot);
+            if (!driverId) return false;
+            if (driverId === 'comfyui') {
+                return String(slot?.params?.workflowMode || 'custom').trim() === 'seedream-edit';
+            }
+            const driver = window.RPHubImageDrivers?.[driverId] || window.RPHubImageDrivers?.[id] || null;
+            return Boolean(driver?.capabilities?.imageEdit);
+        };
+        const imageRefineProviderOptions = computed(() => [
+            { value: '', label: '未选择' },
+            ...imageProviderSelectOptions.value.filter(opt => supportsImageRefineProvider(opt.value))
+        ]);
+        const imageRefineProviderUnsupported = computed(() => {
+            const id = String(settings.imageRefineProviderId || '').trim();
+            return Boolean(id) && !supportsImageRefineProvider(id);
+        });
+        const imageRefineTriggerOptions = [
+            { value: 'nsfw', label: '仅 NSFW 标签' },
+            { value: 'always', label: '所有生图' }
+        ];
+        const comfyWorkflowModeOptions = [
+            { value: 'custom', label: '自定义工作流 JSON' },
+            { value: 'seedream-edit', label: '内置 Seedream 图生图' }
+        ];
+        const seedreamModelOptions = [
+            { value: 'seedream 5.0 lite', label: 'seedream 5.0 lite（2K，推荐）' },
+            { value: 'seedream 5.0 pro', label: 'seedream 5.0 pro（1K，更快）' }
+        ];
         const allImageAuthTypeOptions = [
             ...(RPHubImageProviders.AUTH_TYPE_OPTIONS || [
                 { value: 'bearer', label: 'Bearer Token（Authorization: Bearer）' },
@@ -1212,24 +1255,43 @@ const app = createApp({
         const rememberCustomKeyBindingOrigin = (providerId, slot) => {
             if (!isImageKeyOriginBoundProvider(providerId)) return;
             const key = String(imageProviderKeys[providerId] || '').trim();
-            if (key) customKeyBindingOrigins.set(providerId, { key, origins: getImageProviderRequestOrigins(slot) });
+            const orgKey = String(slot?.params?.comfyOrgApiKey || '').trim();
+            if (key || orgKey) customKeyBindingOrigins.set(providerId, { key, orgKey, origins: getImageProviderRequestOrigins(slot) });
             else customKeyBindingOrigins.delete(providerId);
         };
         const revokeCustomKeyIfDomainChanged = (providerId) => {
             if (!isImageKeyOriginBoundProvider(providerId)) return false;
+            const slot = settings.imageProviders[providerId];
             const bound = customKeyBindingOrigins.get(providerId);
             const currentKey = String(imageProviderKeys[providerId] || '').trim();
-            if (!bound || !currentKey || bound.key !== currentKey) {
-                if (currentKey) rememberCustomKeyBindingOrigin(providerId, settings.imageProviders[providerId]);
+            const currentOrgKey = String(slot?.params?.comfyOrgApiKey || '').trim();
+            if (!bound || (!currentKey && !currentOrgKey)) {
+                if (currentKey || currentOrgKey) rememberCustomKeyBindingOrigin(providerId, slot);
+                else customKeyBindingOrigins.delete(providerId);
                 return false;
             }
-            if (isSameOriginSet(bound.origins, getImageProviderRequestOrigins(settings.imageProviders[providerId]))) return false;
-            imageProviderKeys[providerId] = '';
+            const keyMatches = Boolean(currentKey && bound.key === currentKey);
+            const orgKeyMatches = Boolean(currentOrgKey && bound.orgKey === currentOrgKey);
+            if (!keyMatches && !orgKeyMatches) {
+                rememberCustomKeyBindingOrigin(providerId, slot);
+                return false;
+            }
+            if (isSameOriginSet(bound.origins, getImageProviderRequestOrigins(slot))) return false;
+            let clearedKey = false;
+            if (keyMatches) {
+                imageProviderKeys[providerId] = '';
+                clearedKey = true;
+            }
+            if (orgKeyMatches && slot?.params) {
+                delete slot.params.comfyOrgApiKey;
+            }
             customKeyBindingOrigins.delete(providerId);
             customDomainKeyWarning.value = providerId === settings.imageProviderId;
-            clearTimeout(imageKeysSaveTimer);
-            imageKeysSaveTimer = null;
-            saveImageProviderKeysNow().catch(error => console.error('Clear changed-domain key failed:', error));
+            if (clearedKey) {
+                clearTimeout(imageKeysSaveTimer);
+                imageKeysSaveTimer = null;
+                saveImageProviderKeysNow().catch(error => console.error('Clear changed-domain key failed:', error));
+            }
             return true;
         };
 
@@ -1336,8 +1398,8 @@ const app = createApp({
             const id = settings.imageProviderId;
             invalidateFetchedImageModels();
             if (revokeCustomKeyIfDomainChanged(id)) {
-                showToast('站点域名已变更，旧 API 密钥已停用，请为新站点重新输入密钥', 'warning');
-            } else if (String(imageProviderKeys[id] || '').trim()) {
+                showToast('站点域名已变更，旧凭据已停用，请为新站点重新输入', 'warning');
+            } else if (String(imageProviderKeys[id] || '').trim() || String(settings.imageProviders[id]?.params?.comfyOrgApiKey || '').trim()) {
                 customDomainKeyWarning.value = true;
             }
             if (event?.target) event.target.dataset.domainChanged = '1';
@@ -1353,15 +1415,18 @@ const app = createApp({
         const updateImageProviderParam = (key, value) => {
             const providerId = settings.imageProviderId;
             const slot = ensureActiveImageProviderSlot();
-            if ((key === 'endpointOverride' || key === 'negativePrompt' || key === 'moderation') && !String(value || '').trim()) {
+            if ((key === 'endpointOverride' || key === 'negativePrompt' || key === 'moderation' || key === 'comfyOrgApiKey') && !String(value || '').trim()) {
                 delete slot.params[key];
             } else if (key === 'resolution' && (!String(value || '').trim() || String(value).trim().toLowerCase() === '1k')) {
                 delete slot.params[key];
             } else {
                 slot.params[key] = value;
             }
+            if (key === 'comfyOrgApiKey') {
+                rememberCustomKeyBindingOrigin(providerId, slot);
+            }
             if (key === 'endpointOverride' && revokeCustomKeyIfDomainChanged(providerId)) {
-                showToast('端点覆盖域名已变更，旧 API 密钥已停用，请重新输入密钥', 'warning');
+                showToast('端点覆盖域名已变更，旧凭据已停用，请重新输入', 'warning');
             }
         };
 
@@ -1471,6 +1536,13 @@ const app = createApp({
         const testActiveImageProvider = async () => {
             if (imageTestLoading.value) return;
             const providerId = settings.imageProviderId;
+            const currentSlot = ensureActiveImageProviderSlot();
+            if (activeImageProtocolDriver.value === 'comfyui' && String(currentSlot.params?.workflowMode || 'custom').trim() === 'seedream-edit') {
+                const msg = '内置 Seedream 图生图模式需要参考图，仅用于「两段式图生图精修」；如需验证服务可用性，请使用「测试连接」。';
+                imageTestError.value = msg;
+                showToast(msg, 'warning', 5000);
+                return;
+            }
             const confirmed = await showVueConfirmModal('测试生图', '测试生图会向当前生图服务商提交一次真实请求，可能产生费用。确定继续吗？');
             if (!confirmed || settings.imageProviderId !== providerId) return;
             activeTestAbortController?.abort();
@@ -3038,7 +3110,7 @@ const app = createApp({
                         for (const [pid, keyValue] of Object.entries(migrated.keys)) {
                             if (keyValue || !(pid in imageProviderKeys)) imageProviderKeys[pid] = String(keyValue || '');
                         }
-                        for (const pid of Object.keys(imageProviderKeys)) {
+                        for (const pid of new Set([...Object.keys(imageProviderKeys), ...Object.keys(settings.imageProviders || {})])) {
                             if (isImageKeyOriginBoundProvider(pid)) {
                                 rememberCustomKeyBindingOrigin(pid, settings.imageProviders[pid]);
                             }
@@ -3504,6 +3576,77 @@ const app = createApp({
             });
         };
 
+        // 两段式图生图精修（如 ComfyUI Seedream）：用原始标签构造编辑指令，保持人物与构图不变
+        const buildImageRefineInstruction = (tag, extra = '') => {
+            const cleanTag = String(tag || '').trim();
+            const extraText = String(extra || '').trim();
+            const base = `基于这张底图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，按描述调整服装状态与身体暴露程度；写实摄影质感，自然的人体结构。`;
+            return extraText ? `${base} ${extraText}` : base;
+        };
+
+        const shouldRefineGeneratedImage = (tag) => {
+            if (!settings.imageRefineEnabled) return false;
+            const refineProviderId = String(settings.imageRefineProviderId || '').trim();
+            const refineSlot = settings.imageProviders[refineProviderId];
+            if (!refineProviderId || !supportsImageRefineProvider(refineProviderId, refineSlot)) return false;
+            if ((settings.imageRefineTrigger || 'nsfw') === 'nsfw') {
+                return /\b(?:nsfw|explicit|r18|nude|naked|topless|nipples?|bare breasts?|undressing|nudity)\b/i.test(String(tag || ''));
+            }
+            return true;
+        };
+
+        const resolveImageRefineModel = (providerId, slot) => {
+            const override = String(settings.imageRefineModel || '').trim();
+            if (override) return override;
+            const driverId = resolveImageProtocolDriverId(providerId, slot);
+            if (driverId === 'comfyui' && String(slot?.params?.workflowMode || 'custom').trim() === 'seedream-edit') {
+                return String(slot?.params?.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
+            }
+            return String(slot?.model || '').trim();
+        };
+
+        const refineGeneratedImageRecord = async (record, { tag, publish, controller }) => {
+            // URL-only 首版图没有本地 Blob 可作为参考图上传，直接保留原图。
+            if (!record || record.status !== 'done' || !record.blob) return record;
+            const refineProviderId = String(settings.imageRefineProviderId || '').trim();
+            if (!refineProviderId || !settings.imageProviders[refineProviderId]) return record;
+            let dataUrl = '';
+            try {
+                dataUrl = await cardUtils.blobToDataUrl(record.blob);
+            } catch (_) {
+                return record;
+            }
+            if (!dataUrl) return record;
+            // 在异步读取 Blob 之后统一抓取快照，确保能力判断、模型解析和实际提交使用同一份配置。
+            const refineSnapshot = buildImageSnapshot(refineProviderId);
+            if (!supportsImageRefineProvider(refineProviderId, refineSnapshot)) return record;
+            const refineModel = resolveImageRefineModel(refineProviderId, refineSnapshot);
+            publish({ status: 'running', progress: 0 });
+            const refinedRecord = await imageGenerationService.generate({
+                providerId: refineProviderId,
+                prompt: buildImageRefineInstruction(tag, settings.imageRefinePrompt),
+                tag,
+                inputImage: dataUrl,
+                model: refineModel,
+                size: refineSnapshot.size,
+                snapshot: refineSnapshot,
+                fresh: true,
+                purpose: 'refine',
+                timeoutMs: 420000,
+                signal: controller.signal,
+                onProgress: progress => { if (progress && progress.status !== 'done') publish(progress); }
+            });
+            if (controller.signal.aborted) throw Object.assign(new Error('已取消'), { name: 'AbortError' });
+            const hasDisplayableImage = Boolean(
+                refinedRecord?.blob || refinedRecord?.assetId || refinedRecord?.imageUrl || refinedRecord?.displayUrl
+            );
+            if (refinedRecord?.status === 'done' && hasDisplayableImage) {
+                return { ...refinedRecord, refined: true };
+            }
+            console.warn('Image refine failed or returned no image, keep base image:', refinedRecord?.error || 'empty_result');
+            return record;
+        };
+
         const startGeneratedImageTask = (tag, messageId, fresh) => {
             // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
             const { providerId, slot, snapshot } = snapshotActiveImageForTask();
@@ -3625,6 +3768,9 @@ const app = createApp({
                     if (attempt > 0 && record && typeof record === 'object') {
                         record = { ...record, moderationRetries: attempt };
                     }
+                }
+                if (record?.status === 'done' && shouldRefineGeneratedImage(tag)) {
+                    record = await refineGeneratedImageRecord(record, { tag, publish, controller });
                 }
                 return record;
             };
@@ -10930,7 +11076,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineProviderUnsupported, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,

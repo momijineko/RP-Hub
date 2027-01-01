@@ -588,3 +588,143 @@ test('Major 8: poll loop aborts in-flight poll at deadline and rejects late resu
     assert.equal(rCancel.code, 'ABORTED');
     assert.ok(Date.now() - startedCancel < 1000, 'user abort must not wait for the deadline or a hung poll');
 });
+
+test('generate 将 inputImage 透传给支持图生图的异步驱动', async () => {
+    const seen = [];
+    const drivers = {
+        comfyEdit: {
+            submit: async (payload) => {
+                seen.push({ inputImage: payload.inputImage, prompt: payload.prompt });
+                return { id: 'job-i2i', status: 'queued' };
+            },
+            poll: async () => ({ status: 'done', blob: new Blob(['edited'], { type: 'image/png' }) })
+        }
+    };
+    const providers = { p_edit: { id: 'p_edit', driver: 'comfyEdit' } };
+    const service = createImageGenerationService({ providers, drivers });
+    const dataUrl = 'data:image/png;base64,AAAA';
+    const result = await service.generate({ providerId: 'p_edit', prompt: '编辑指令', inputImage: dataUrl, fresh: true });
+    assert.equal(result.status, 'done');
+    assert.equal(result.providerId, 'p_edit');
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].inputImage, dataUrl);
+    assert.equal(seen[0].prompt, '编辑指令');
+});
+
+test('统一超时覆盖 submit 与 resolveImage，并区分超时与用户取消', async () => {
+    // 1. submit 挂起超时 -> failed 且非 ABORTED
+    const svcSubmitTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: () => new Promise(() => {}),
+                poll: async () => ({ status: 'queued' })
+            }
+        },
+        assets: null
+    });
+    const rSubmitTimeout = await svcSubmitTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 25, fresh: true });
+    assert.equal(rSubmitTimeout.status, 'failed');
+    assert.match(rSubmitTimeout.error, /超时/);
+    assert.notEqual(rSubmitTimeout.code, 'ABORTED');
+
+    // 2. resolveImage 挂起超时 -> failed 且非 ABORTED
+    const svcResolveTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: async () => ({ id: 'j-res', status: 'queued' }),
+                poll: async () => ({ id: 'j-res', status: 'done', imageUrl: 'https://example.com/out.png' }),
+                resolveImage: () => new Promise(() => {})
+            }
+        },
+        assets: null,
+        pollIntervalMs: 5
+    });
+    const rResolveTimeout = await svcResolveTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 30, fresh: true });
+    assert.equal(rResolveTimeout.status, 'failed');
+    assert.match(rResolveTimeout.error, /超时/);
+    assert.notEqual(rResolveTimeout.code, 'ABORTED');
+
+    // 3. submit 挂起时用户取消 -> ABORTED
+    const controller = new AbortController();
+    const cancelPromise = svcSubmitTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 60000, signal: controller.signal, fresh: true });
+    setTimeout(() => controller.abort(), 15);
+    const rUserAbort = await cancelPromise;
+    assert.equal(rUserAbort.code, 'ABORTED');
+
+    // 4. 错误消息脱敏 comfyOrgApiKey
+    const svcLeak = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd', params: { comfyOrgApiKey: 'comfyui-leak-check-123' } } },
+        drivers: {
+            d: {
+                submit: async () => { throw new Error('failed with comfyui-leak-check-123'); },
+                poll: async () => ({ status: 'done' })
+            }
+        },
+        assets: null
+    });
+    const rLeak = await svcLeak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+    assert.equal(rLeak.status, 'failed');
+    assert.doesNotMatch(rLeak.error, /comfyui-leak-check-123/);
+
+    // 5. 轮询间隔内超时 -> failed 且非 ABORTED（不能误报为用户取消）
+    const svcSleepTimeout = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd' } },
+        drivers: {
+            d: {
+                submit: async () => ({ id: 'j-sleep', status: 'queued' }),
+                poll: async () => ({ id: 'j-sleep', status: 'running' })
+            }
+        },
+        assets: null,
+        pollIntervalMs: 500
+    });
+    const rSleepTimeout = await svcSleepTimeout.generate({ providerId: 'p', prompt: 'x', timeoutMs: 30, fresh: true });
+    assert.equal(rSleepTimeout.status, 'failed');
+    assert.match(rSleepTimeout.error, /超时/);
+    assert.notEqual(rSleepTimeout.code, 'ABORTED');
+
+    // 6. Basic 鉴权兜底脱敏派生 token 与明文密码
+    const rawBasic = 'alice:hiddenpass999';
+    const b64Basic = Buffer.from(rawBasic, 'utf8').toString('base64');
+    const svcBasicLeak = createImageGenerationService({
+        providers: { p: { id: 'p', driver: 'd', authType: 'basic', key: rawBasic } },
+        drivers: {
+            d: {
+                submit: async () => { throw new Error(`leak ${b64Basic} and hiddenpass999`); },
+                poll: async () => ({ status: 'done' })
+            }
+        },
+        assets: null
+    });
+    const rBasicLeak = await svcBasicLeak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+    assert.equal(rBasicLeak.status, 'failed');
+    assert.doesNotMatch(rBasicLeak.error, new RegExp(b64Basic));
+    assert.doesNotMatch(rBasicLeak.error, /hiddenpass999/);
+
+    // 7. 模拟浏览器无 Buffer 环境时，Basic <base64> 中的 UTF-8（中文）密码仍能正确脱敏
+    const utf8Pass = '测试密码999';
+    const utf8Basic = `alice:${utf8Pass}`;
+    const utf8B64 = Buffer.from(utf8Basic, 'utf8').toString('base64');
+    const origBuffer = globalThis.Buffer;
+    try {
+        globalThis.Buffer = undefined;
+        const svcUtf8Leak = createImageGenerationService({
+            providers: { p: { id: 'p', driver: 'd', authType: 'basic', key: `Basic ${utf8B64}` } },
+            drivers: {
+                d: {
+                    submit: async () => { throw new Error(`leak ${utf8B64} and ${utf8Pass}`); },
+                    poll: async () => ({ status: 'done' })
+                }
+            },
+            assets: null
+        });
+        const rUtf8Leak = await svcUtf8Leak.generate({ providerId: 'p', prompt: 'x', fresh: true });
+        assert.equal(rUtf8Leak.status, 'failed');
+        assert.doesNotMatch(rUtf8Leak.error, new RegExp(utf8B64));
+        assert.ok(!rUtf8Leak.error.includes(utf8Pass), `UTF-8 password leaked: ${rUtf8Leak.error}`);
+    } finally {
+        globalThis.Buffer = origBuffer;
+    }
+});
