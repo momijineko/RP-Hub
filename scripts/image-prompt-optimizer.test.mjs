@@ -1,0 +1,167 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const Optimizer = require('../assets/js/image-prompt-optimizer.js');
+const OpenAIImagesDriver = require('../assets/js/image-drivers/openai-images.js');
+const AIHubMixDriver = require('../assets/js/image-drivers/aihubmix.js');
+
+test('stripImageTags removes image tags and normalizes whitespace', () => {
+    const text = '她靠在窗边。\nimage###1girl, silver hair, by window###\n雨还在下。';
+    assert.equal(Optimizer.stripImageTags(text), '她靠在窗边。 雨还在下。');
+    assert.equal(Optimizer.stripImageTags('no tags here'), 'no tags here');
+});
+
+test('buildOptimizeMessages includes tag, scene, character, style and negative context', () => {
+    const messages = Optimizer.buildOptimizeMessages({
+        tag: 'image###1girl, silver hair, black dress, sitting on bed###',
+        scene: '她坐在床边，窗外下着雨。\nimage###1girl, silver hair###',
+        characterName: '紅葉',
+        style: 'soft cinematic lighting',
+        negativePrompt: 'bad hands, blurry'
+    });
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].role, 'system');
+    assert.equal(messages[1].role, 'user');
+    assert.match(messages[0].content, /先写场景与环境/);
+    assert.match(messages[0].content, /NSFW/);
+    assert.match(messages[0].content, /不要写 Avoid 清单/);
+    assert.match(messages[1].content, /1girl, silver hair, black dress, sitting on bed/);
+    assert.doesNotMatch(messages[1].content, /image###/);
+    assert.match(messages[1].content, /她坐在床边，窗外下着雨。/);
+    assert.match(messages[1].content, /<character_name>\n紅葉/);
+    assert.match(messages[1].content, /<style_hint>\nsoft cinematic lighting/);
+    assert.match(messages[1].content, /<avoid>\nbad hands, blurry/);
+});
+
+test('extractOptimizedPrompt accepts plain text, fenced blocks, JSON and labeled output', () => {
+    assert.equal(
+        Optimizer.extractOptimizedPrompt('Candid photo of a woman by the window at night.'),
+        'Candid photo of a woman by the window at night.'
+    );
+    assert.equal(
+        Optimizer.extractOptimizedPrompt('```text\nCandid photo by the window.\n```'),
+        'Candid photo by the window.'
+    );
+    assert.equal(
+        Optimizer.extractOptimizedPrompt('{"prompt":"Candid photo by the window."}'),
+        'Candid photo by the window.'
+    );
+    assert.equal(
+        Optimizer.extractOptimizedPrompt('Prompt: "Candid photo by the window."'),
+        'Candid photo by the window.'
+    );
+    assert.equal(
+        Optimizer.extractOptimizedPrompt('<think>some reasoning</think>最终：a woman by the window'),
+        '最终：a woman by the window'
+    );
+    assert.equal(Optimizer.extractOptimizedPrompt('   '), '');
+});
+
+test('appendAvoidClause merges user negative terms with defaults and does not duplicate existing clause', () => {
+    const merged = Optimizer.appendAvoidClause('Candid photo by the window.', 'bad hands, blurry face');
+    assert.match(merged, /^Candid photo by the window\. Avoid: bad hands, blurry face, deformed hands/);
+    assert.match(merged, /extra fingers/);
+    assert.equal(merged.match(/blurry face/gi)?.length, 1);
+    assert.equal(
+        Optimizer.appendAvoidClause('Candid photo. Avoid: text, watermark', 'bad hands'),
+        'Candid photo. Avoid: text, watermark'
+    );
+});
+
+test('optimizeImagePrompt rewrites via chatCompletion and appends avoid terms', async () => {
+    const calls = [];
+    const result = await Optimizer.optimizeImagePrompt({
+        tag: '1girl, silver hair, sitting on bed',
+        scene: '她坐在床边。',
+        characterName: '紅葉',
+        style: 'soft light',
+        negativePrompt: 'bad hands'
+    }, {
+        chatCompletion: async request => {
+            calls.push(request);
+            return { content: 'Candid photograph of a young woman with silver hair sitting on a bed, soft window light.' };
+        }
+    });
+    assert.equal(result.optimized, true);
+    assert.match(result.prompt, /^Candid photograph of a young woman with silver hair/);
+    assert.match(result.prompt, /Avoid: bad hands, deformed hands/);
+    assert.equal(result.originalPrompt, '1girl, silver hair, sitting on bed');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].stream, false);
+    assert.ok(Array.isArray(calls[0].messages));
+    assert.ok(calls[0].signal instanceof AbortSignal);
+});
+
+test('optimizeImagePrompt falls back to the original tag on chat error, empty content or missing callback', async () => {
+    const errorResult = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
+        chatCompletion: async () => { throw new Error('chat down'); }
+    });
+    assert.equal(errorResult.optimized, false);
+    assert.equal(errorResult.prompt, '1girl, silver hair');
+    assert.match(errorResult.reason, /chat down/);
+
+    const emptyResult = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
+        chatCompletion: async () => ({ content: '  ```\n```  ' })
+    });
+    assert.equal(emptyResult.optimized, false);
+    assert.equal(emptyResult.prompt, '1girl, silver hair');
+    assert.equal(emptyResult.reason, 'empty_response');
+
+    const noCallback = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {});
+    assert.equal(noCallback.optimized, false);
+    assert.equal(noCallback.prompt, '1girl, silver hair');
+    assert.equal(noCallback.reason, 'chat_completion_unavailable');
+});
+
+test('optimizeImagePrompt times out, aborts, and handles empty tags', async () => {
+    const timedOut = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
+        timeoutMs: 20,
+        chatCompletion: ({ signal }) => new Promise((_, reject) => {
+            signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })), { once: true });
+        })
+    });
+    assert.equal(timedOut.optimized, false);
+    assert.equal(timedOut.prompt, '1girl, silver hair');
+    assert.equal(timedOut.reason, 'timeout');
+    assert.equal(timedOut.aborted, true);
+
+    const hanging = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
+        timeoutMs: 20,
+        // 即使底层客户端忽略 abort 信号，超时也必须让生图回退原标签。
+        chatCompletion: () => new Promise(() => { })
+    });
+    assert.equal(hanging.optimized, false);
+    assert.equal(hanging.prompt, '1girl, silver hair');
+    assert.equal(hanging.reason, 'timeout');
+
+    const external = new AbortController();
+    external.abort();
+    const aborted = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
+        signal: external.signal,
+        chatCompletion: async () => ({ content: 'should not run' })
+    });
+    assert.equal(aborted.optimized, false);
+    assert.equal(aborted.reason, 'aborted');
+
+    const emptyTag = await Optimizer.optimizeImagePrompt({ tag: ' image### ' }, {
+        chatCompletion: async () => ({ content: 'x' })
+    });
+    assert.equal(emptyTag.prompt, '');
+    assert.equal(emptyTag.optimized, false);
+    assert.equal(emptyTag.reason, 'empty_tag');
+});
+
+test('GPT image drivers expose isGptImageModel for optimizer gating', () => {
+    for (const driver of [OpenAIImagesDriver, AIHubMixDriver]) {
+        assert.equal(driver.capabilities.promptOptimization, true);
+        assert.equal(typeof driver.isGptImageModel, 'function');
+        assert.equal(driver.isGptImageModel('gpt-image-2'), true);
+        assert.equal(driver.isGptImageModel('chatgpt-image-latest'), true);
+        assert.equal(driver.isGptImageModel('gpt-image-1.5'), true);
+        assert.equal(driver.isGptImageModel('dall-e-3'), false);
+        assert.equal(driver.isGptImageModel('flux-pro'), false);
+        assert.equal(driver.isGptImageModel(''), false);
+    }
+});
