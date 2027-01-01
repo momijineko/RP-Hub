@@ -1118,7 +1118,7 @@ const app = createApp({
             ...imageProviderSelectOptions.value
         ]);
         const imageRefineTriggerOptions = [
-            { value: 'nsfw', label: '仅敏感标签' },
+            { value: 'nsfw', label: '仅 NSFW 标签' },
             { value: 'always', label: '所有生图' }
         ];
         const comfyWorkflowModeOptions = [
@@ -3529,7 +3529,7 @@ const app = createApp({
         const buildImageRefineInstruction = (tag, extra = '') => {
             const cleanTag = String(tag || '').trim();
             const extraText = String(extra || '').trim();
-            const base = `基于这张图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，按描述调整画面内容；写实摄影质感，自然的人体结构。`;
+            const base = `基于这张底图进行图生图修改，按以下画面描述重新绘制：${cleanTag}。严格保持原图中人物的面孔五官、发型发色、姿势、构图与镜头角度、光线氛围和背景环境不变，按描述调整服装状态与身体暴露程度；写实摄影质感，自然的人体结构。`;
             return extraText ? `${base} ${extraText}` : base;
         };
 

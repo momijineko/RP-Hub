@@ -2067,7 +2067,7 @@
 
                                         <!-- Two-stage: GPT base image -> image-to-image refine -->
                                         <div class="min-w-0 md:col-span-2">
-                                            <label class="settings-label">两段式图生图精修</label>
+                                            <label class="settings-label">两段式图生图精修（GPT 底图 → 其他模型改图）</label>
                                             <div class="flex flex-wrap items-center gap-2">
                                                 <label class="flex cursor-pointer items-center gap-2 rounded-xl bg-gray-50 px-3 py-2.5 text-xs font-semibold text-gray-600 transition-colors hover:bg-gray-100">
                                                     <span class="relative inline-flex flex-none items-center">
@@ -2100,8 +2100,8 @@
                                             <textarea :value="settings.imageRefinePrompt || ''"
                                                 @input="settings.imageRefinePrompt = $event.target.value"
                                                 rows="2" maxlength="1000" class="settings-control resize-y custom-scrollbar mt-2"
-                                                placeholder="可选：补充编辑指令，留空使用原始标签自动生成"></textarea>
-                                            <p class="mt-1 text-[11px] text-gray-400">首版图生成成功后，将参考图与原始标签交给所选服务商再生成一次；精修失败自动保留首版图。</p>
+                                                placeholder="可选：补充编辑指令（如指定服装/尺度），留空使用原始标签自动生成"></textarea>
+                                            <p class="mt-1 text-[11px] text-gray-400">GPT 底图生成成功后，将底图与原始标签交给所选服务商（如 ComfyUI 内置 Seedream 图生图）再做一次图生图；精修失败自动保留底图。</p>
                                         </div>
 
                                         <!-- Optional GPT Responses API mode (OpenAI Images / AIHubMix) -->
