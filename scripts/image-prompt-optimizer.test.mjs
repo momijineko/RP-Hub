@@ -6,6 +6,7 @@ const require = createRequire(import.meta.url);
 const Optimizer = require('../assets/js/image-prompt-optimizer.js');
 const OpenAIImagesDriver = require('../assets/js/image-drivers/openai-images.js');
 const AIHubMixDriver = require('../assets/js/image-drivers/aihubmix.js');
+const ImageGeneration = require('../assets/js/image-generation.js');
 
 test('stripImageTags removes image tags and normalizes whitespace', () => {
     const text = '她靠在窗边。\nimage###1girl, silver hair, by window###\n雨还在下。';
@@ -311,4 +312,52 @@ test('rewritePromptForModeration handles abort, timeout and missing callback', a
     assert.equal(timedOut.rewritten, false);
     assert.equal(timedOut.aborted, true);
     assert.equal(timedOut.reason, 'timeout');
+});
+
+test('imageGenerationService preserves httpStatus, code and policyBlocked on failure', async () => {
+    const fakeDriver = {
+        id: 'mock-gpt',
+        capabilities: { protocol: 'sync' },
+        generate: async () => {
+            const error = new Error('content_policy_violation');
+            error.status = 400;
+            error.code = 'http_error';
+            error.policyBlocked = true;
+            throw error;
+        }
+    };
+    const service = ImageGeneration.createImageGenerationService({
+        drivers: { 'mock-gpt': fakeDriver },
+        getProviderConfig: () => ({ id: 'mock-gpt', driver: 'mock-gpt', baseUrl: 'https://example.com', key: 'secret-key' })
+    });
+    const record = await service.generate({
+        providerId: 'mock-gpt',
+        fresh: true,
+        prompt: 'test prompt'
+    });
+    assert.equal(record.status, 'failed');
+    assert.equal(record.httpStatus, 400);
+    assert.equal(record.code, 'http_error');
+    assert.equal(record.policyBlocked, true);
+    assert.equal(Optimizer.isPolicyBlockedError(record), true);
+});
+
+test('Responses drivers preserve network_error code so ECONNREFUSED is not misclassified as moderation', async () => {
+    for (const driver of [OpenAIImagesDriver, AIHubMixDriver]) {
+        await assert.rejects(
+            () => driver.generate(
+                { prompt: 'quiet room', model: 'gpt-image-1.5', params: { gptApiMode: 'responses', responsesModel: 'gpt-5' } },
+                {
+                    config: { baseUrl: 'https://relay.example.com/v1', model: 'gpt-image-1.5' },
+                    key: 'sk-test',
+                    fetchImpl: async () => { throw new Error('connect ECONNREFUSED 127.0.0.1:443'); }
+                }
+            ),
+            error => {
+                assert.equal(error.code, 'network_error');
+                assert.equal(Optimizer.isPolicyBlockedError(error), false);
+                return true;
+            }
+        );
+    }
 });
