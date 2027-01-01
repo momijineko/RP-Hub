@@ -3427,13 +3427,13 @@ const app = createApp({
             const message = chatHistory.value.find(item => String(item?.id ?? '') === String(messageId));
             if (!message) return '';
             const rawContent = typeof message.content === 'string' ? message.content : '';
-            const main = parseCot(rawContent).main || rawContent;
+            const main = parseCot(rawContent).main;
             return RPHubImagePromptOptimizer?.stripImageTags
                 ? RPHubImagePromptOptimizer.stripImageTags(main)
                 : main;
         };
 
-        const optimizeGeneratedImagePrompt = async (tag, messageId, slot, customArtists) => {
+        const optimizeGeneratedImagePrompt = async (tag, messageId, slot, customArtists, signal) => {
             if (!RPHubImagePromptOptimizer || typeof RPHubImagePromptOptimizer.optimizeImagePrompt !== 'function') {
                 return { prompt: tag, optimized: false, reason: 'optimizer_unavailable' };
             }
@@ -3446,12 +3446,13 @@ const app = createApp({
                 style: customArtists,
                 negativePrompt: slot?.params?.negativePrompt || slot?.params?.negative_prompt || ''
             }, {
-                chatCompletion: async ({ messages, stream, temperature, signal }) => {
+                signal,
+                chatCompletion: async ({ messages, stream, temperature, signal: requestSignal }) => {
                     const response = await requestTrackedChatCompletion({
-                        ...route, messages, stream, temperature, signal
+                        ...route, messages, stream, temperature, signal: requestSignal
                     }, 'image_prompt');
                     const content = typeof response?.content === 'string' ? response.content : '';
-                    return { content: parseCot(content).main || content };
+                    return { content: parseCot(content).main };
                 }
             });
         };
@@ -3466,7 +3467,8 @@ const app = createApp({
 
             const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
             const customArtists = RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
-            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '' };
+            const controller = new AbortController();
+            const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '', controller };
             const publish = job => {
                 task.job = { ...job, providerId };
                 for (const card of [...task.cards]) {
@@ -3494,12 +3496,18 @@ const app = createApp({
                 const isGptImage = typeof driver?.isGptImageModel === 'function' && driver.isGptImageModel(model);
                 if (optimizeEnabled && isGptImage) {
                     publish({ status: 'optimizing' });
-                    const optimized = await optimizeGeneratedImagePrompt(tag, messageId, slot, customArtists);
+                    const optimized = await optimizeGeneratedImagePrompt(tag, messageId, slot, customArtists, controller.signal);
+                    if (controller.signal.aborted) {
+                        return { status: 'failed', error: '已取消' };
+                    }
                     if (optimized?.optimized && optimized.prompt) {
                         imagePrompt = optimized.prompt;
                     } else if (optimized?.reason && optimized.reason !== 'aborted') {
                         console.warn('GPT image prompt optimization skipped:', optimized.reason);
                     }
+                }
+                if (controller.signal.aborted) {
+                    return { status: 'failed', error: '已取消' };
                 }
                 publish({ status: 'running' });
                 return imageGenerationService.generate({
@@ -10532,6 +10540,7 @@ const app = createApp({
             activeSortable?.destroy();
             historyRowObserver?.disconnect();
             generatedImageObserver?.disconnect();
+            generatedImageTasks.forEach(task => task.controller?.abort());
             generatedImageTasks.clear();
             clearTimeout(imageKeysSaveTimer);
             saveImageProviderKeysNow().catch(() => { });

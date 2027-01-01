@@ -56,18 +56,23 @@ test('extractOptimizedPrompt accepts plain text, fenced blocks, JSON and labeled
         Optimizer.extractOptimizedPrompt('<think>some reasoning</think>最终：a woman by the window'),
         '最终：a woman by the window'
     );
+    assert.equal(Optimizer.extractOptimizedPrompt('<think>unclosed reasoning'), '');
+    assert.equal(Optimizer.extractOptimizedPrompt('<cot>unclosed reasoning'), '');
+    assert.equal(Optimizer.extractOptimizedPrompt('{"prompt":42}'), '');
+    assert.equal(Optimizer.extractOptimizedPrompt('["a","b"]'), '');
     assert.equal(Optimizer.extractOptimizedPrompt('   '), '');
 });
 
-test('appendAvoidClause merges user negative terms with defaults and does not duplicate existing clause', () => {
+test('appendAvoidClause merges user negative terms with defaults and existing model clause', () => {
     const merged = Optimizer.appendAvoidClause('Candid photo by the window.', 'bad hands, blurry face');
     assert.match(merged, /^Candid photo by the window\. Avoid: bad hands, blurry face, deformed hands/);
     assert.match(merged, /extra fingers/);
     assert.equal(merged.match(/blurry face/gi)?.length, 1);
-    assert.equal(
-        Optimizer.appendAvoidClause('Candid photo. Avoid: text, watermark', 'bad hands'),
-        'Candid photo. Avoid: text, watermark'
-    );
+
+    const mergedExisting = Optimizer.appendAvoidClause('Candid photo. Avoid: text, watermark, extra lamp.', 'bad hands, watermark');
+    assert.match(mergedExisting, /^Candid photo\. Avoid: bad hands, watermark, text, extra lamp, deformed hands/);
+    assert.equal(mergedExisting.match(/Avoid:/gi)?.length, 1);
+    assert.equal(mergedExisting.match(/watermark/gi)?.length, 1);
 });
 
 test('optimizeImagePrompt rewrites via chatCompletion and appends avoid terms', async () => {
@@ -138,12 +143,18 @@ test('optimizeImagePrompt times out, aborts, and handles empty tags', async () =
 
     const external = new AbortController();
     external.abort();
+    let abortedCalled = false;
     const aborted = await Optimizer.optimizeImagePrompt({ tag: '1girl, silver hair' }, {
         signal: external.signal,
-        chatCompletion: async () => ({ content: 'should not run' })
+        chatCompletion: async () => {
+            abortedCalled = true;
+            return { content: 'should not run' };
+        }
     });
     assert.equal(aborted.optimized, false);
     assert.equal(aborted.reason, 'aborted');
+    assert.equal(aborted.aborted, true);
+    assert.equal(abortedCalled, false);
 
     const emptyTag = await Optimizer.optimizeImagePrompt({ tag: ' image### ' }, {
         chatCompletion: async () => ({ content: 'x' })

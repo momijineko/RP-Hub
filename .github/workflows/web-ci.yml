@@ -49,7 +49,7 @@ jobs:
             node --check "$file"
           done < <(find assets/js presence-server scripts mobile/plugins/rphub-updater/src -type f \( -name '*.js' -o -name '*.mjs' \) -print)
       - name: Check fork release versions
-        run: node --test scripts/update-check.test.mjs scripts/release-from-pr.test.mjs scripts/check-review.test.mjs scripts/stable-release-notes.test.mjs
+        run: node --test scripts/update-check.test.mjs scripts/release-from-pr.test.mjs scripts/check-review.test.mjs scripts/stable-release-notes.test.mjs scripts/image-prompt-optimizer.test.mjs
       - name: Verify reviewed release metadata
         if: github.base_ref == 'develop' && !github.event.pull_request.draft
         env:

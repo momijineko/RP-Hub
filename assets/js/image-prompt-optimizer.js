@@ -66,25 +66,34 @@
         .map(term => term.trim())
         .filter(Boolean);
 
-    const mergeAvoidTerms = (negativePrompt) => {
+    const mergeAvoidTerms = (...sources) => {
         const seen = new Set();
         const terms = [];
-        for (const term of [...normalizeNegativeTerms(negativePrompt), ...DEFAULT_AVOID_TERMS]) {
-            const key = term.toLowerCase().replace(/\s+/g, ' ');
-            if (!key || seen.has(key)) continue;
-            seen.add(key);
-            terms.push(term);
+        for (const source of [...sources, ...DEFAULT_AVOID_TERMS]) {
+            for (const term of normalizeNegativeTerms(source)) {
+                const key = term.toLowerCase().replace(/\s+/g, ' ');
+                if (!key || seen.has(key)) continue;
+                seen.add(key);
+                terms.push(term);
+            }
         }
         return clipHead(terms.join(', '), MAX_NEGATIVE_CHARS + 400);
     };
 
-    const hasAvoidClause = (prompt) => /(?:^|\n|\.\s+)avoid\s*:/i.test(String(prompt || ''));
+    const AVOID_CLAUSE_RE = /(?:^|\n|\.\s+)avoid\s*:\s*([^\n]*)/gi;
 
     const appendAvoidClause = (prompt, negativePrompt) => {
-        const base = String(prompt || '').trim();
-        if (!base) return base;
-        if (hasAvoidClause(base)) return base;
-        const avoid = mergeAvoidTerms(negativePrompt);
+        const raw = String(prompt || '').trim();
+        if (!raw) return raw;
+        const existingAvoid = [];
+        const base = raw
+            .replace(AVOID_CLAUSE_RE, (_, terms) => {
+                if (terms && terms.trim()) existingAvoid.push(terms.trim().replace(/[.!?。！？]+$/, ''));
+                return '';
+            })
+            .trim();
+        if (!base) return '';
+        const avoid = mergeAvoidTerms(negativePrompt, ...existingAvoid);
         if (!avoid) return base;
         const trimmed = base.replace(/\s+$/, '');
         const separator = /[.!?。！？]$/.test(trimmed) ? ' ' : '. ';
@@ -161,22 +170,25 @@
         let text = String(content || '').trim();
         if (!text) return '';
 
-        // 去掉思考标签与 Markdown 代码块。
-        text = text.replace(/<think(?:ing)?>[\s\S]*?<\/think(?:ing)?>/gi, '').trim();
+        // 去掉思考标签（含未闭合块）与 Markdown 代码块。
+        text = text.replace(/<(think(?:ing)?|cot)>[\s\S]*?(?:<\/\1>|$)/gi, '').trim();
         const fenced = text.match(/^```[a-zA-Z0-9_-]*\s*([\s\S]*?)\s*```$/);
         if (fenced) text = fenced[1].trim();
 
-        // 兼容模型输出 JSON 或带标签的格式。
+        // 兼容模型输出 JSON 或带标签的格式；无效结构化输出回退原标签。
         if (/^[\[{]/.test(text) || /^".*"$/s.test(text)) {
             try {
                 const parsed = JSON.parse(text);
-                if (typeof parsed === 'string') text = parsed.trim();
-                else if (parsed && typeof parsed === 'object') {
+                if (typeof parsed === 'string') {
+                    text = parsed.trim();
+                } else if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
                     const candidate = parsed.prompt ?? parsed.optimized_prompt ?? parsed.optimizedPrompt
-                        ?? parsed.positive_prompt ?? parsed.text ?? '';
-                    if (typeof candidate === 'string') text = candidate.trim();
+                        ?? parsed.positive_prompt ?? parsed.text;
+                    text = typeof candidate === 'string' ? candidate.trim() : '';
+                } else {
+                    text = '';
                 }
-            } catch (_) { /* 保留原文本继续解析 */ }
+            } catch (_) { /* 非合法 JSON 时保留原文本继续解析 */ }
         }
 
         text = text.replace(
@@ -237,6 +249,9 @@
         if (!originalPrompt) return { prompt: '', optimized: false, originalPrompt: '', reason: 'empty_tag' };
         if (typeof options.chatCompletion !== 'function') {
             return { prompt: originalPrompt, optimized: false, originalPrompt, reason: 'chat_completion_unavailable' };
+        }
+        if (options.signal?.aborted) {
+            return { prompt: originalPrompt, optimized: false, originalPrompt, reason: 'aborted', aborted: true };
         }
 
         const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : DEFAULT_TIMEOUT_MS;
