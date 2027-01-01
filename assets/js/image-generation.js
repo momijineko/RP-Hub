@@ -369,6 +369,7 @@
                 purpose: request.purpose || 'chat',
                 fresh: Boolean(request.fresh),
                 signal,
+                ...(request.timeoutMs !== undefined ? { timeoutMs: request.timeoutMs } : {}),
                 fetchImpl,
                 onProgress: notify
             };
@@ -538,6 +539,7 @@
                 height: result.height ?? null
             });
             if (assetWarning) record.warning = assetWarning;
+            if (request.purpose === 'test' && result.apiMode) record.apiMode = result.apiMode;
             // Transient in-memory only (stripped before persistence by app.js): allows <img> display when
             // the provider serves images with token-authenticated URLs and blocks cross-origin fetch.
             if (!record.blob && result.displayUrl && typeof result.displayUrl === 'string') {

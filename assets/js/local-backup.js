@@ -205,14 +205,14 @@
             if (slot.params.gptApiMode === 'images' || slot.params.gptApiMode === 'responses') {
                 params.gptApiMode = slot.params.gptApiMode;
             }
-            if (slot.params.responsesModel !== undefined) {
-                params.responsesModel = String(slot.params.responsesModel).slice(0, 200);
+            if (typeof slot.params.responsesModel === 'string') {
+                params.responsesModel = slot.params.responsesModel.slice(0, 200);
             }
             if (typeof slot.params.responsesUseInstructions === 'boolean') {
                 params.responsesUseInstructions = slot.params.responsesUseInstructions;
             }
-            if (slot.params.responsesInstructions !== undefined) {
-                params.responsesInstructions = String(slot.params.responsesInstructions).slice(0, 4000);
+            if (typeof slot.params.responsesInstructions === 'string') {
+                params.responsesInstructions = slot.params.responsesInstructions.slice(0, 4000);
             }
             const cleanOverride = sanitizeEndpointOverride(slot.params.endpointOverride, slot.baseUrl || BUILT_IN_IMAGE_PROVIDERS[effectiveId]?.baseUrl);
             if (cleanOverride) params.endpointOverride = cleanOverride;

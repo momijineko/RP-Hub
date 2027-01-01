@@ -1141,6 +1141,10 @@ const app = createApp({
             { value: 'main', label: '聊天主模型' },
             { value: 'assist', label: '安科与回复建议模型' }
         ];
+        const supportsGptImageApiMode = computed(() => {
+            const driver = imageGenerationService.getDriver(activeImageProtocolDriver.value);
+            return Boolean(driver?.isGptImageModel?.(activeImageProviderConfig.value?.model));
+        });
         const gptImageApiModeOptions = [
             { value: 'images', label: '图片接口 /images/generations（默认）' },
             { value: 'responses', label: 'Responses API（需中转支持）' }
@@ -1505,7 +1509,12 @@ const app = createApp({
                 }
                 if (record.blob) imageTestPreviewUrl.value = URL.createObjectURL(record.blob);
                 else imageTestPreviewUrl.value = record.imageUrl || record.displayUrl || '';
-                showToast('测试生图成功' + (record.warning ? '（本地缓存提示：' + record.warning + '）' : ''), 'success');
+                const apiLabel = {
+                    responses: '（Responses API）',
+                    'images-fallback': '（Responses 不受支持，已回退至图片接口）',
+                    images: '（图片接口）'
+                }[record.apiMode] || '';
+                showToast('测试生图成功' + apiLabel + (record.warning ? '（本地缓存提示：' + record.warning + '）' : ''), 'success');
             } finally {
                 if (activeTestAbortController === controller) {
                     activeTestAbortController = null;
@@ -10820,7 +10829,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,

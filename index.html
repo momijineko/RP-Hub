@@ -2022,7 +2022,7 @@
                                         </div>
 
                                         <!-- Optional GPT Responses API mode (OpenAI Images / AIHubMix) -->
-                                        <div v-if="activeImageProtocolDriver === 'openai-images' || activeImageProtocolDriver === 'aihubmix'" class="min-w-0 md:col-span-2">
+                                        <div v-if="supportsGptImageApiMode" class="min-w-0 md:col-span-2">
                                             <label class="settings-label">GPT 接口模式</label>
                                             <custom-select :model-value="activeImageProviderConfig.params?.gptApiMode || 'images'"
                                                 @update:model-value="updateImageProviderParam('gptApiMode', $event)"
@@ -2035,7 +2035,7 @@
                                                         <label class="settings-label">Responses 文本模型</label>
                                                         <input :value="activeImageProviderConfig.params?.responsesModel || ''"
                                                             @input="updateImageProviderParam('responsesModel', $event.target.value.trim())"
-                                                            type="text" class="settings-control font-mono"
+                                                            type="text" maxlength="200" class="settings-control font-mono"
                                                             placeholder="如 gpt-5 / gpt-4o，需支持 /v1/responses">
                                                     </div>
                                                     <div class="min-w-0">
@@ -2054,9 +2054,9 @@
                                                 <textarea v-if="activeImageProviderConfig.params?.responsesUseInstructions !== false"
                                                     :value="activeImageProviderConfig.params?.responsesInstructions || ''"
                                                     @input="updateImageProviderParam('responsesInstructions', $event.target.value)"
-                                                    rows="2" class="settings-control resize-y custom-scrollbar mt-2"
+                                                    rows="2" maxlength="4000" class="settings-control resize-y custom-scrollbar mt-2"
                                                     placeholder="留空使用内置的写实摄影 System 提示词；取消发送则请求不带 instructions"></textarea>
-                                                <p class="mt-1 text-[11px] text-gray-400">走 /v1/responses + image_generation 工具，需中转支持；失败时自动退回图片接口。默认使用图片接口。</p>
+                                                <p class="mt-1 text-[11px] text-gray-400">走 /v1/responses + image_generation 工具，需中转支持；确认接口不受支持时自动退回图片接口。默认使用图片接口。</p>
                                             </template>
                                         </div>
 

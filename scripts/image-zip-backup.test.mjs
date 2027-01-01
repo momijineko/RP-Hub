@@ -417,7 +417,7 @@ test('index.html and app.js wire image-zip, ZIP export/import and image cache ro
     const idxZip = html.indexOf("'image-zip'");
     const idxApp = html.indexOf("'app'");
     assert.ok(idxAssets !== -1 && idxZip > idxAssets && idxApp > idxZip, 'image-zip loaded after image-assets before app');
-    assert.ok(html.includes('导出完整备份（ZIP）'));
+    assert.match(html, /@click="exportFullBackup"[^>]*>导出完整备份（ZIP/);
     assert.ok(html.includes('accept=".json,.zip'));
     assert.ok(html.includes('图片缓存'));
     assert.ok(html.includes('清理未引用图片'));

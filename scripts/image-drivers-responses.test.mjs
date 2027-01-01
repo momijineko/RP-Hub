@@ -72,8 +72,7 @@ test('buildImageTool keeps only supported image_generation parameters', () => {
         moderation: 'low',
         output_format: 'png',
         output_compression: 100,
-        background: 'opaque',
-        n: 1
+        background: 'opaque'
     });
     assert.deepEqual(Responses.buildImageTool({
         size: '',
@@ -179,6 +178,7 @@ test('Responses mode falls back to /images/generations on unsupported endpoint',
         return jsonResponse({ data: [{ b64_json: TINY_PNG_B64 }] });
     }));
     assert.equal(result.status, 'done');
+    assert.equal(result.apiMode, 'images-fallback');
     assert.deepEqual(urls, [
         'https://relay.example/v1/responses',
         'https://relay.example/v1/images/generations'
@@ -233,3 +233,68 @@ test('AIHubMix driver supports Responses mode and non-stream JSON output', async
     assert.equal(body.tools[0].type, 'image_generation');
     assert.equal(body.tools[0].model, 'gpt-image-2');
 });
+
+const generationRequest = { model: 'gpt-image-2', prompt: 'A photo.', size: 'auto' };
+
+const openSse = (events, onCancel = () => {}) => new Response(new ReadableStream({
+    start(controller) {
+        const encoder = new TextEncoder();
+        for (const event of events) {
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+        }
+    },
+    cancel: onCancel
+}), { headers: { 'Content-Type': 'text/event-stream' } });
+
+for (const driver of [OpenAIImagesDriver, AIHubMixDriver]) {
+    test(`${driver.id}: Responses SSE completes without waiting for EOF`, async () => {
+        let cancelled = false;
+        const result = await driver.generate(generationRequest, makeContext(responsesParams(), async (_url, init) => {
+            assert.equal(Object.hasOwn(JSON.parse(init.body).tools[0], 'n'), false);
+            return openSse([{
+                type: 'response.completed',
+                response: { output: [{ type: 'image_generation_call', result: TINY_PNG_B64 }] }
+            }], () => { cancelled = true; });
+        }));
+        assert.equal(result.apiMode, 'responses');
+        assert.equal(cancelled, true);
+    });
+
+    test(`${driver.id}: ambiguous or rejected Responses requests do not resubmit`, async () => {
+        const failures = [
+            [async () => { throw new Error('connection lost'); }, /connection lost/],
+            [async () => jsonResponse({ output: [{ type: 'message', content: [
+                { type: 'refusal', refusal: 'request refused' }
+            ] }] }), /request refused/],
+            [async () => jsonResponse({ status: 'incomplete', incomplete_details: { reason: 'max_output_tokens' } }), /max_output_tokens/],
+            [async () => jsonResponse({ error: { message: 'The model does not exist' } }, 404), /model does not exist/],
+            [async () => jsonResponse({ error: { message: 'Unknown parameter: tools[0].n' } }, 400), /Unknown parameter/],
+            [async () => openSse([{ type: 'response.failed', response: { error: { message: 'generation rejected' } } }]), /generation rejected/]
+        ];
+        for (const [respond, expectedError] of failures) {
+            let requests = 0;
+            await assert.rejects(driver.generate(generationRequest, makeContext(responsesParams(), async (...args) => {
+                requests += 1;
+                return respond(...args);
+            })), expectedError);
+            assert.equal(requests, 1);
+        }
+    });
+
+    test(`${driver.id}: waiting for SSE can be cancelled or timed out without a fallback`, async () => {
+        const controller = new AbortController();
+        for (const [options, expectedError] of [
+            [{ signal: controller.signal }, { name: 'AbortError' }],
+            [{ timeoutMs: 10 }, { code: 'timeout' }]
+        ]) {
+            let requests = 0;
+            const promise = driver.generate({ ...generationRequest, ...options }, makeContext(responsesParams(), async () => {
+                requests += 1;
+                if (options.signal) setTimeout(() => controller.abort(), 0);
+                return openSse([]);
+            }));
+            await assert.rejects(promise, expectedError);
+            assert.equal(requests, 1);
+        }
+    });
+}

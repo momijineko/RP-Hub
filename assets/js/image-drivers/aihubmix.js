@@ -568,7 +568,7 @@
     };
 
     // 可选 Responses 模式：instructions 放稳定系统设定，input 放当前画面。
-    // 中转不支持或网络失败且未产生图片时返回 null，调用方自动退回 /images/generations。
+    // 中转明确不支持时返回 null，调用方自动退回 /images/generations。
     async function tryResponsesGeneration(ctx, config, params, request, options = {}) {
         if (String(params.gptApiMode || '').trim().toLowerCase() !== 'responses') return null;
         if (!isGptImageModel(options.model)) return null;
@@ -591,8 +591,7 @@
             moderation: options.moderation,
             outputFormat: params.output_format || params.outputFormat,
             outputCompression: params.outputCompression ?? params.output_compression,
-            background: params.background,
-            n: 1
+            background: params.background
         });
         const useInstructions = params.responsesUseInstructions !== false;
         const customInstructions = String(params.responsesInstructions || '').trim();
@@ -611,21 +610,32 @@
             Accept: 'text/event-stream, application/json',
             ...buildAuthHeaders(config, ctx.key)
         };
+        const callerSignal = request.signal || ctx.signal;
+        const timeout = new AbortController();
+        const configuredTimeout = Number(request.timeoutMs ?? params.timeoutMs);
+        const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : 180000;
+        const signal = callerSignal ? AbortSignal.any([callerSignal, timeout.signal]) : timeout.signal;
+        const timer = setTimeout(() => timeout.abort(), timeoutMs);
         try {
             const item = await api.requestImage({
                 fetchImpl: ctx.fetchImpl,
                 url,
                 headers,
                 body,
-                signal: request.signal || ctx.signal,
+                signal,
                 onProgress: percent => {
                     if (typeof request.onProgress === 'function') {
                         request.onProgress({ status: 'running', progress: percent });
                     }
                 }
             });
-            return resolveImageItem(item, { ...ctx, signal: request.signal || ctx.signal });
+            const result = await resolveImageItem(item, { ...ctx, signal });
+            signal.throwIfAborted();
+            return { ...result, apiMode: 'responses' };
         } catch (error) {
+            if (timeout.signal.aborted && !callerSignal?.aborted) {
+                throw Object.assign(new Error('Responses 图像生成超时'), { code: 'timeout' });
+            }
             const aborted = Boolean(error?.aborted || error?.name === 'AbortError'
                 || request.signal?.aborted || ctx.signal?.aborted);
             if (error?.fallbackSafe && !aborted) {
@@ -648,6 +658,8 @@
             wrapped.status = status;
             wrapped.code = status === 401 || status === 403 ? 'auth_error' : status === 429 ? 'rate_limit' : 'http_error';
             throw wrapped;
+        } finally {
+            clearTimeout(timer);
         }
     }
 
@@ -755,7 +767,9 @@
 
         const payload = await readJsonResponse(response, ctx.key, 'AIHubMix 图像生成');
         const item = Array.isArray(payload?.data) ? payload.data[0] : (payload?.data && typeof payload.data === 'object' ? payload.data : payload);
-        return resolveImageItem(item, { ...ctx, signal: request.signal || ctx.signal });
+        const result = await resolveImageItem(item, { ...ctx, signal: request.signal || ctx.signal });
+        const fallback = isGptImageModel && String(params.gptApiMode || '').trim().toLowerCase() === 'responses';
+        return { ...result, apiMode: fallback ? 'images-fallback' : 'images' };
     }
 
     const aihubmixDriver = {

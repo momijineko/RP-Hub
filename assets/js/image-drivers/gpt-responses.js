@@ -33,7 +33,7 @@
     const isUnsupportedMessage = (text) => {
         const value = String(text || '');
         if (isPolicyMessage(value)) return false;
-        return /(?:not\s+supported|unsupported|unknown|invalid|no\s+such|not\s+found|image_generation|responses|tool|工具|不支持|未实现|无此)/i.test(value);
+        return /(?:image_generation.{0,60}(?:not supported|unsupported|unavailable|不支持|未实现)|(?:unsupported|unknown tool(?: type)?|does not support|不支持).{0,60}image_generation)/i.test(value);
     };
 
     const getHeader = (headers, name) => {
@@ -63,8 +63,6 @@
         }
         const background = String(options.background || '').trim().toLowerCase();
         if (VALID_BACKGROUND.has(background)) tool.background = background;
-        const n = Number(options.n);
-        if (Number.isInteger(n) && n >= 1 && n <= 4) tool.n = n;
         return tool;
     };
 
@@ -72,13 +70,13 @@
         if (!item || typeof item !== 'object') return null;
         const b64 = typeof item.result === 'string' ? item.result
             : (typeof item.b64_json === 'string' ? item.b64_json : '');
-        if (b64) {
+        if (b64 && [undefined, 'image', 'image_generation_call'].includes(item.type)) {
             return {
                 b64_json: b64,
                 revisedPrompt: item.revised_prompt || item.revisedPrompt || ''
             };
         }
-        if (typeof item.url === 'string' && item.url && [undefined, 'image', 'image_generation_call'].includes(item.type)) {
+        if (typeof item.url === 'string' && /^https?:\/\//i.test(item.url.trim()) && [undefined, 'image', 'image_generation_call'].includes(item.type)) {
             return {
                 url: item.url,
                 revisedPrompt: item.revised_prompt || item.revisedPrompt || ''
@@ -123,76 +121,67 @@
         return null;
     };
 
-    const createSseProcessor = (onProgress) => {
-        let item = null;
-        let failedMessage = '';
-        let streamError = '';
-        let sawImageActivity = false;
-        const emit = (value) => {
-            if (typeof onProgress !== 'function') return;
-            try { onProgress(value); } catch (_) { /* ignore */ }
-        };
-        const handleBlock = (block) => {
-            const dataLines = [];
-            for (const line of String(block || '').split(/\r?\n/)) {
-                if (!line.startsWith('data:')) continue;
-                dataLines.push(line.slice(5).trimStart());
-            }
-            if (!dataLines.length) return;
-            const data = dataLines.join('\n').trim();
-            if (!data || data === '[DONE]') return;
-            let payload;
-            try { payload = JSON.parse(data); } catch (_) { return; }
-            if (!payload || typeof payload !== 'object') return;
-            const type = String(payload.type || '');
-            const responseObj = payload.response && typeof payload.response === 'object' ? payload.response : null;
-            if (type === 'response.failed') {
-                failedMessage = responseObj?.error?.message
-                    || payload?.error?.message
-                    || payload?.message
-                    || 'Responses 请求失败';
-                return;
-            }
-            if (type === 'error') {
-                streamError = streamError || payload?.error?.message || payload?.message || 'Responses 流返回错误';
-                return;
-            }
-            if (type.startsWith('response.image_generation_call.')) sawImageActivity = true;
-            const candidate = extractImageItemFromPayload(payload);
-            if (candidate) {
-                item = candidate;
-                sawImageActivity = true;
-            }
-            const percent = progressForEvent(type, payload);
-            if (percent !== null && !item) emit(percent);
-        };
-        return {
-            handleBlock,
-            getState: () => ({ item, failedMessage, streamError, sawImageActivity })
-        };
+    const responseFailure = (payload) => {
+        const messages = Array.isArray(payload?.output) ? payload.output : [];
+        for (const item of messages) {
+            const refusal = Array.isArray(item?.content) && item.content.find(part => part?.type === 'refusal');
+            if (refusal) return refusal.refusal || 'Responses 拒绝生成图片';
+        }
+        return payload?.error?.message
+            || (typeof payload?.error === 'string' ? payload.error : '')
+            || (payload?.status === 'incomplete' ? payload.incomplete_details?.reason || 'Responses 未完成' : '')
+            || (payload?.status === 'failed' ? 'Responses 请求失败' : '');
     };
 
-    const buildSseError = (state) => {
-        if (state.item) return null;
-        if (state.failedMessage) {
-            return createError(state.failedMessage, {
-                detail: state.failedMessage,
-                code: 'responses_failed',
-                fallbackSafe: !state.sawImageActivity && !isPolicyMessage(state.failedMessage)
-            });
-        }
-        if (state.streamError) {
-            return createError(state.streamError, {
-                detail: state.streamError,
-                code: 'responses_error',
-                fallbackSafe: !state.sawImageActivity && !isPolicyMessage(state.streamError)
-            });
-        }
-        return createError('Responses API 未返回图片结果', {
-            detail: 'Responses API 未返回图片结果',
-            code: 'responses_empty',
-            fallbackSafe: !state.sawImageActivity
-        });
+    const readImage = (payload) => {
+        const failure = responseFailure(payload);
+        if (failure) throw createError(String(failure), { code: 'responses_failed' });
+        const item = extractImageItemFromPayload(payload);
+        if (item) return item;
+        throw createError('Responses API 未返回图片结果', { code: 'responses_empty' });
+    };
+
+    const createSseProcessor = (onProgress) => {
+        let item = null;
+        const handleBlock = (block) => {
+            const data = block.split(/\r?\n/)
+                .filter(line => line.startsWith('data:'))
+                .map(line => line.slice(5).trimStart())
+                .join('\n').trim();
+            if (!data) return false;
+            if (data === '[DONE]') return true;
+            let payload;
+            try { payload = JSON.parse(data); } catch (_) { return false; }
+            const type = payload?.type;
+            switch (type) {
+                case 'response.failed':
+                case 'response.incomplete':
+                case 'error':
+                    throw createError(String(responseFailure(payload.response)
+                        || responseFailure(payload) || payload.message || 'Responses 请求未完成'), {
+                        code: 'responses_failed'
+                    });
+                case 'response.completed': {
+                    const failure = responseFailure(payload.response);
+                    if (failure) throw createError(String(failure), { code: 'responses_failed' });
+                    item = extractImageItemFromPayload(payload) || item;
+                    return true;
+                }
+                case 'response.output_item.done': {
+                    const failure = responseFailure({ output: [payload.item] });
+                    if (failure) throw createError(String(failure), { code: 'responses_failed' });
+                    item = extractImageItemFromPayload(payload) || item;
+                    break;
+                }
+            }
+            const percent = progressForEvent(type, payload);
+            if (percent !== null && !item && typeof onProgress === 'function') {
+                try { onProgress(percent); } catch (_) { /* ignore */ }
+            }
+            return false;
+        };
+        const finish = () => item || readImage(null);
+        return { handleBlock, finish };
     };
 
     const consumeSse = async (response, { onProgress, signal } = {}) => {
@@ -200,56 +189,42 @@
         const reader = response.body.getReader();
         const decoder = new TextDecoder();
         let buffer = '';
+        const cancel = () => { void reader.cancel().catch(() => {}); };
+        signal?.addEventListener('abort', cancel, { once: true });
         try {
             while (true) {
-                if (signal?.aborted) throw createError('已取消', { aborted: true, code: 'ABORTED' });
+                signal?.throwIfAborted();
                 const { done, value } = await reader.read();
+                signal?.throwIfAborted();
                 if (done) break;
                 buffer += decoder.decode(value, { stream: true });
                 let match;
                 while ((match = /\r?\n\r?\n/.exec(buffer))) {
-                    processor.handleBlock(buffer.slice(0, match.index));
+                    const terminal = processor.handleBlock(buffer.slice(0, match.index));
+                    if (terminal) return processor.finish();
                     buffer = buffer.slice(match.index + match[0].length);
                 }
             }
             buffer += decoder.decode();
             if (buffer.trim()) processor.handleBlock(buffer);
-        } catch (error) {
-            if (error?.aborted || signal?.aborted || error?.name === 'AbortError') throw error;
-            const state = processor.getState();
-            const message = `响应流读取失败: ${error?.message || error}`;
-            const stateError = buildSseError(state);
-            if (stateError) {
-                stateError.detail = stateError.detail || message;
-                stateError.code = stateError.code || 'stream_error';
-                stateError.fallbackSafe = !state.sawImageActivity && !isPolicyMessage(message);
-                throw stateError;
-            }
-            throw createError(message, { detail: message, code: 'stream_error', fallbackSafe: false });
+            return processor.finish();
+        } finally {
+            signal?.removeEventListener('abort', cancel);
+            cancel();
+            reader.releaseLock();
         }
-        const state = processor.getState();
-        if (state.item) return state.item;
-        const error = buildSseError(state);
-        if (error) throw error;
-        return null;
     };
 
     const parseTextBody = (text, onProgress) => {
         const trimmed = String(text || '').trim();
-        if (!trimmed) return null;
         if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
-            try {
-                const payload = JSON.parse(trimmed);
-                return extractImageItemFromPayload(payload);
-            } catch (_) { /* 继续按 SSE 文本解析 */ }
+            return readImage(JSON.parse(trimmed));
         }
         const processor = createSseProcessor(onProgress);
-        for (const block of trimmed.split(/\r?\n\r?\n/)) processor.handleBlock(block);
-        const state = processor.getState();
-        if (state.item) return state.item;
-        const error = buildSseError(state);
-        if (error) throw error;
-        return null;
+        for (const block of trimmed.split(/\r?\n\r?\n/)) {
+            if (processor.handleBlock(block)) break;
+        }
+        return processor.finish();
     };
 
     /**
@@ -273,7 +248,7 @@
                 throw createError('已取消', { aborted: true, code: 'ABORTED' });
             }
             const message = `网络请求异常: ${error?.message || error}`;
-            throw createError(message, { detail: message, code: 'network_error', fallbackSafe: true });
+            throw createError(message, { detail: message, code: 'network_error' });
         }
         const status = Number(response?.status || 0);
         if (response?.ok === false || status >= 400) {
@@ -281,13 +256,22 @@
             try {
                 raw = typeof response.text === 'function' ? await response.text() : '';
             } catch (_) { /* ignore */ }
+            signal?.throwIfAborted();
             let detail = raw;
+            let errorCode;
             try {
                 const json = JSON.parse(raw);
+                errorCode = json?.error?.code;
                 detail = json?.error?.message || (typeof json?.error === 'string' ? json.error : '') || json?.message || raw;
             } catch (_) { /* ignore */ }
-            const fallbackSafe = FALLBACK_HTTP_STATUS.has(status)
-                || (status === 400 && isUnsupportedMessage(detail));
+            const routeError = !errorCode && (
+                status !== 404 || !detail || /^(?:404\s+)?(?:page |route |endpoint )?not found[.!]?$/i.test(String(detail).trim())
+                || /(?:cannot post|route not found|unknown endpoint).{0,80}responses/i.test(String(detail))
+            );
+            const fallbackSafe = !isPolicyMessage(errorCode) && !isPolicyMessage(detail) && (
+                (FALLBACK_HTTP_STATUS.has(status) && (routeError || errorCode === 'unsupported_endpoint'))
+                || (status === 400 && isUnsupportedMessage(detail))
+            );
             throw createError(detail || `Responses API HTTP ${status}`, {
                 status,
                 detail,
@@ -303,25 +287,15 @@
                 const message = `Responses 响应解析失败: ${error?.message || error}`;
                 throw createError(message, { detail: message, code: 'parse_error' });
             }
-            const item = extractImageItemFromPayload(payload);
-            if (item) return item;
-            throw createError('Responses API 未返回图片结果', {
-                detail: 'Responses API 未返回图片结果',
-                code: 'responses_empty',
-                fallbackSafe: true
-            });
+            signal?.throwIfAborted();
+            return readImage(payload);
         }
         if (response?.body && typeof response.body.getReader === 'function') {
             return consumeSse(response, { onProgress, signal });
         }
         const text = typeof response?.text === 'function' ? await response.text() : '';
-        const item = parseTextBody(text, onProgress);
-        if (item) return item;
-        throw createError('Responses API 未返回图片结果', {
-            detail: 'Responses API 未返回图片结果',
-            code: 'responses_empty',
-            fallbackSafe: true
-        });
+        signal?.throwIfAborted();
+        return parseTextBody(text, onProgress);
     };
 
     const api = Object.freeze({
