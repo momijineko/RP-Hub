@@ -9,6 +9,8 @@
 
 > **A roleplay chat and character card creation tool that primarily stores data locally in your browser.**
 
+[App overview](https://rphub.neko.ren/) · [Privacy policy](https://rphub.neko.ren/privacy/) · [Terms of service](https://rphub.neko.ren/terms/) (in Chinese)
+
 **Disclaimer and Licensing Notice**
 
 This project is open source under **[CC BY-NC 4.0 (Creative Commons Attribution-NonCommercial 4.0 International)](./LICENSE)**. **Commercial use is strictly prohibited, including selling the project as a service, bundling it into paid products, or monetizing it through advertising.** Users must comply with the license and respect the original author's right to attribution. The author reserves the right to pursue legal remedies for unauthorized commercial use.
