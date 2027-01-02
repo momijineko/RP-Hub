@@ -360,6 +360,7 @@ const app = createApp({
         const quotaError = ref(false);
 
         const fetchQuota = async () => {
+            if (colabDefault.value) return;
             quotaLoading.value = true;
             quotaError.value = false;
             try {
@@ -1064,6 +1065,17 @@ const app = createApp({
         });
         window.RPHubImageService = { service: imageGenerationService, providers: RPHubImageProviders, keys: imageProviderKeys };
 
+        const colab = window.RPHubColabImage.create({
+            assets: lockedImageAssetStore, notify: (...args) => showToast(...args)
+        });
+        const colabDefault = computed(() => colab.ui.available && colab.ui.prefs.mode === 'colab');
+        const forgetColabAccount = async () => {
+            if (await showVueConfirmModal('在本机忘记 Google 账号',
+                '下次使用 Colab 需要重新选账号。图片会保留。如需撤销 Google 授权，请在 Google 账号中管理连接。')) {
+                await colab.forgetAccount();
+            }
+        };
+
         const getImageProviderSlot = (id) => settings.imageProviders[id] || {};
         const activeImageProviderConfig = computed({
             get: () => {
@@ -1761,6 +1773,15 @@ const app = createApp({
 
         // Only non-sensitive image provider state is ever sent to the workshop iframe (never image API keys).
         const buildWorkshopImageProviderState = () => {
+            if (colabDefault.value) {
+                return {
+                    type: 'IMAGE_PROVIDER_STATE',
+                    state: {
+                        providerId: 'colab', providerName: 'Colab 自部署', configured: colab.ui.ready,
+                        supportsBalance: false, supportsStyles: false, model: colab.ui.model, modelLabel: colab.ui.model
+                    }
+                };
+            }
             const id = settings.imageProviderId || 'sta1n-nai';
             const slot = settings.imageProviders[id] || {};
             const styleLabel = imageStyleOptions.find(option => option.value === (slot.style || settings.imageStyle))?.label;
@@ -1832,7 +1853,12 @@ const app = createApp({
             const controller = new AbortController();
             workshopImageControllers.set(requestId, controller);
             try {
-                const providerId = settings.imageProviderId;
+                const useColab = colabDefault.value;
+                const providerId = useColab ? 'colab' : settings.imageProviderId;
+                if (event.data.providerId && event.data.providerId !== providerId) {
+                    reply({ status: 'failed', error: '生图方式已变更，请确认后重试' });
+                    return;
+                }
                 const slot = settings.imageProviders[providerId] || {};
                 const isSta1nNai = slot.driver === 'sta1n-nai';
                 const customArtists = providerId === 'sta1n-nai'
@@ -1841,7 +1867,10 @@ const app = createApp({
                 const style = providerId === 'sta1n-nai'
                     ? (slot.style ?? settings.imageStyle ?? 'vertical')
                     : (slot.style ?? '');
-                const record = await imageGenerationService.generate({
+                const record = useColab ? await colab.generate(colab.snapshot(), {
+                    purpose: 'avatar', persistAsset: false, prompt: String(event.data.tag || ''),
+                    fresh: Boolean(event.data.fresh), signal: controller.signal
+                }) : await imageGenerationService.generate({
                     purpose: 'avatar',
                     providerId,
                     // Workshop avatars are saved as data URLs on the character card; do not leave orphan IDB blobs.
@@ -2034,7 +2063,7 @@ const app = createApp({
         });
 
         watch(() => [workshopConnection.value, workshopModel.value.model], syncSettingsToGenerator);
-        watch(() => [settings.imageProviderId, settings.imageProviders, imageProviderKeys[settings.imageProviderId]],
+        watch(() => [settings.imageProviderId, settings.imageProviders, imageProviderKeys[settings.imageProviderId], colabDefault.value, colab.ui.ready],
             () => {
                 // If a custom provider's baseUrl or endpointOverride origin changes while a key is bound, drop the old key.
                 for (const id of Object.keys(settings.imageProviders || {})) {
@@ -3449,7 +3478,7 @@ const app = createApp({
                 return;
             }
             if (state.status === 'running') {
-                if (label) label.textContent = progress ? `生成中 ${Math.round(progress)}%` : '生成中';
+                if (label) label.textContent = state.colabStage || (progress ? `生成中 ${Math.round(progress)}%` : '生成中');
                 return;
             }
             if (state.status === 'failed' || state.status === 'error' || state.status === 'missing') {
@@ -3517,11 +3546,75 @@ const app = createApp({
         };
 
         // Build a snapshot isolated from later settings mutations so running tasks keep their config.
-        const snapshotActiveImageForTask = () => {
+        const snapshotActiveImageForTask = (mode = colab.ui.prefs.mode) => {
+            if (mode === 'colab') {
+                const snapshot = colab.snapshot();
+                return { providerId: 'colab', slot: snapshot, snapshot, useColab: true };
+            }
             const providerId = settings.imageProviderId || 'sta1n-nai';
             const slot = { ...(settings.imageProviders[providerId] || {}) };
             slot.params = { ...(slot.params || {}) };
             return { providerId, slot, snapshot: { ...slot, key: imageProviderKeys[providerId] || '' } };
+        };
+
+        // One-off generation in the Android advanced panel never changes chat or workshop defaults.
+        const manualImage = reactive({
+            prompt: 'scenery, lighthouse on a green cliff, ocean waves, sunset, luminous clouds, seagulls, warm colors, anime landscape, no humans, masterpiece, best quality',
+            busy: false, error: '', preview: '', source: '', png: false, saving: false
+        });
+        let manualImageBlob = null;
+        let manualImageController = null;
+        const clearManualPreview = () => {
+            if (manualImageBlob && manualImage.preview) URL.revokeObjectURL(manualImage.preview);
+            manualImageBlob = null;
+            manualImage.preview = '';
+        };
+        const drawManualImage = async mode => {
+            const prompt = manualImage.prompt.trim();
+            if (!prompt || manualImage.busy || manualImage.saving) return;
+            const { providerId, slot, snapshot, useColab } = snapshotActiveImageForTask(mode);
+            const source = useColab ? 'Colab' : (slot.name || activeImageProvider.value.name || providerId);
+            if (!useColab && !await showVueConfirmModal('仅本次使用在线生图',
+                '将把当前提示词发送给 ' + source + '，可能产生费用。确定继续吗？')) return;
+            const controller = new AbortController();
+            manualImageController = controller;
+            manualImage.busy = true;
+            manualImage.error = '';
+            try {
+                const request = { prompt, purpose: 'test', fresh: true, persistAsset: false, signal: controller.signal };
+                const result = useColab ? await colab.generate(snapshot, request) : await imageGenerationService.generate({
+                    ...request, providerId, snapshot, model: slot.model, size: slot.size || slot.defaultSize,
+                    customArtists: RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists),
+                    negativePrompt: slot.params?.negativePrompt || slot.params?.negative_prompt
+                });
+                if (controller.signal.aborted) return;
+                if (result.status !== 'done' || !(result.blob || result.imageUrl || result.displayUrl)) {
+                    manualImage.error = result.error || '没有收到可显示的图片';
+                    return;
+                }
+                clearManualPreview();
+                manualImageBlob = result.blob || null;
+                manualImage.preview = result.blob ? URL.createObjectURL(result.blob) : result.displayUrl || result.imageUrl;
+                manualImage.source = source;
+                manualImage.png = result.blob?.type === 'image/png';
+            } catch (_) {
+                if (!controller.signal.aborted) manualImage.error = '生成图片失败，请重试';
+            } finally {
+                manualImage.busy = false;
+                manualImageController = null;
+            }
+        };
+        const saveManualImage = async () => {
+            if (!manualImageBlob || manualImage.saving) return;
+            manualImage.saving = true;
+            try {
+                const saved = await cardUtils.downloadBlob(manualImageBlob, 'RP-Hub-' + Date.now() + '.png');
+                showToast(saved?.displayPath ? '已保存到 ' + saved.displayPath : '图片已保存', 'success');
+            } catch (_) {
+                showToast('未能保存图片，请重试', 'warning');
+            } finally {
+                manualImage.saving = false;
+            }
         };
 
         const resolveGeneratedImageDriver = (providerId, slot) => {
@@ -3660,16 +3753,17 @@ const app = createApp({
             return record;
         };
 
-        const startGeneratedImageTask = (tag, messageId, fresh) => {
+        const startGeneratedImageTask = (tag, messageId, fresh, mode) => {
             // 流式追加正文会重建图片节点，同一条消息中未完成的任务继续使用原画风与参数。
-            const { providerId, slot, snapshot } = snapshotActiveImageForTask();
+            const { providerId, slot, snapshot, useColab } = snapshotActiveImageForTask(mode);
             const key = fresh
                 ? null
-                : JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag, providerId]);
+                : JSON.stringify([getCurrentStoryBranchScopeId(), messageId, tag,
+                    colab.ui.available ? 'android' : providerId]);
             if (key && generatedImageTasks.has(key)) return generatedImageTasks.get(key);
 
             const size = slot.size || slot.defaultSize || settings.imageSize || '竖图';
-            const customArtists = RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
+            const customArtists = useColab ? '' : RPHubImageProviders.resolveImageSlotCustomArtists(providerId, slot, settings.customImageArtists);
             const controller = new AbortController();
             const task = { cards: new Set(), job: { status: 'queued' }, size, providerId, transientUrl: '', controller };
             const publish = job => {
@@ -3692,6 +3786,11 @@ const app = createApp({
                 }
             };
             const runImageGeneration = async () => {
+                // Stop here for Colab. No online prompt rewriting, moderation retries, refinement or fallback.
+                if (useColab) return colab.generate(snapshot, {
+                    taskKey: key || undefined, fresh: Boolean(fresh), prompt: tag, signal: controller.signal,
+                    onProgress: progress => { if (progress && progress.status !== 'done') publish(progress); }
+                });
                 let imagePrompt = tag;
                 const driver = resolveGeneratedImageDriver(providerId, slot);
                 const model = String(slot.model || slot.params?.model || '').trim();
@@ -3827,7 +3926,7 @@ const app = createApp({
             return task;
         };
 
-        const loadGeneratedImageCard = async (card, rerollTag) => {
+        const loadGeneratedImageCard = async (card, rerollTag, mode = colab.ui.prefs.mode) => {
             const row = card.closest('[data-chat-index]');
             const message = chatHistory.value[row?.dataset.chatIndex];
             if (!message) return { status: 'failed', error: '消息不存在' };
@@ -3837,7 +3936,8 @@ const app = createApp({
             const saved = message.generatedImages?.[index];
             // Never load history belonging to a different provider with the active provider's credentials.
             const reuse = !rerollTag && saved?.tag === tag;
-            const size = reuse ? (saved.size || '竖图') : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
+            const size = reuse ? (saved.size || '竖图') : mode === 'colab' ? colab.ui.prefs.size
+                : (settings.imageProviders[settings.imageProviderId]?.size || settings.imageSize || '竖图');
             const savedDims = reuse ? normalizeImageDimensions(saved?.width, saved?.height) : null;
             const explicitSizeMatch = String(size || '').trim().match(/^(\d+)\s*[x×*]\s*(\d+)$/i);
             const explicitDims = explicitSizeMatch ? normalizeImageDimensions(explicitSizeMatch[1], explicitSizeMatch[2]) : null;
@@ -3851,6 +3951,10 @@ const app = createApp({
                 card.style.aspectRatio = size === '横图' ? '1216 / 832' : size === '方图' ? '1' : '832 / 1216';
             }
             if (reuse) {
+                if (saved.providerId === 'colab' && saved.status === 'failed') {
+                    renderGeneratedImageState(card, { status: 'failed', error: saved.error || 'Colab 未完成，请手动重绘' });
+                    return saved;
+                }
                 return renderSavedGeneratedImage(card, saved);
             }
 
@@ -3858,7 +3962,7 @@ const app = createApp({
             const animationTime = performance.now();
             card.querySelector('.generated-image-spinner')?.style.setProperty('animation-delay', '-' + (animationTime % 2000) + 'ms');
             card.querySelector('.generated-image-spinner-path')?.style.setProperty('animation-delay', '-' + (animationTime % 1500) + 'ms');
-            const task = startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag);
+            const task = startGeneratedImageTask(tag, message.id || row.dataset.chatIndex, !!rerollTag, mode);
             task.cards.add(card);
             card.dataset.imageJobState = 'loading';
             card.classList.add('is-generating');
@@ -3866,6 +3970,17 @@ const app = createApp({
             renderGeneratedImageState(card, task.job || { status: 'queued' });
 
             const result = await task.promise;
+            if (result.status !== 'done' && task.providerId === 'colab' && !rerollTag
+                && chatHistory.value[row.dataset.chatIndex] === message && message.generatedImages?.[index] === saved
+                && (card.isConnected || message.content.includes(tag))) {
+                // A remount, reload or change of default must not send a failed Colab prompt online.
+                message.generatedImages ??= [];
+                message.generatedImages[index] = {
+                    providerId: 'colab', status: 'failed', tag, size: task.size,
+                    error: result.error || 'Colab 未完成，请手动重绘'
+                };
+                scheduleChatHistorySave();
+            }
             if (result.status === 'done' && chatHistory.value[row.dataset.chatIndex] === message
                 && message.generatedImages?.[index] === saved && (card.isConnected || message.content.includes(tag))) {
                 // Persist sanitized metadata only (assetId + token-free URL, never blob or credentials).
@@ -3874,7 +3989,7 @@ const app = createApp({
                 delete clean.displayUrl;
                 const recordToSave = {
                     tag,
-                    size,
+                    size: task.size,
                     id: result.id || clean.remoteJobId || '',
                     status: 'done',
                     imageUrl: clean.imageUrl || '',
@@ -3946,14 +4061,23 @@ const app = createApp({
             if (!message || imageIndex < 0 || !imageMatch) return;
             if (helperTextMode.value && replaceUserNamePlaceholder(imageMatch[1]) !== card.dataset.imageTag) return;
             if (card.classList.contains('is-rerolling')) return;
+            if (card.classList.contains('is-generating') && !card.classList.contains('is-generation-error')) {
+                showToast('请等待当前图片生成完成', 'info');
+                return;
+            }
 
+            const mode = await colab.choose();
+            if (!mode || isConversationBusy.value || !card.isConnected || message !== chatHistory.value[messageIndex]
+                || message.content !== sourceText) return;
             const tags = imageMatch[1].split(',').map(tag => tag.trim()).filter(Boolean);
-            if (tags.length < 2) {
+            if (!tags.length || (tags.length < 2 && mode !== 'colab')) {
                 showToast('提示词太短，无法重新生成', 'warning');
                 return;
             }
-            const swapIndex = Math.floor(Math.random() * (tags.length - 1));
-            [tags[swapIndex], tags[swapIndex + 1]] = [tags[swapIndex + 1], tags[swapIndex]];
+            if (tags.length > 1) {
+                const swapIndex = Math.floor(Math.random() * (tags.length - 1));
+                [tags[swapIndex], tags[swapIndex + 1]] = [tags[swapIndex + 1], tags[swapIndex]];
+            }
             const newTag = tags.join(', ');
             const updatedToken = `image###${newTag}###`;
             const updatedContent = sourceText.slice(0, imageMatch.index)
@@ -3967,7 +4091,7 @@ const app = createApp({
             card.classList.add('is-rerolling');
             button.disabled = true;
 
-            const job = await loadGeneratedImageCard(card, helperTextMode.value ? replaceUserNamePlaceholder(newTag) : newTag);
+            const job = await loadGeneratedImageCard(card, helperTextMode.value ? replaceUserNamePlaceholder(newTag) : newTag, mode);
             if (job.status === 'done') {
                 if (chatHistory.value[messageIndex] !== message || message.content !== originalContent) {
                     finishLoading();
@@ -5392,6 +5516,7 @@ const app = createApp({
         };
 
         const checkImageGenStatus = async () => {
+            if (colabDefault.value) return;
             activeProbeAbortController?.abort();
             const controller = new AbortController();
             activeProbeAbortController = controller;
@@ -8954,6 +9079,7 @@ const app = createApp({
         };
 
         const scheduleLegacyAvatarRetry = () => {
+            if (colabDefault.value) return;
             clearLegacyAvatarRetryTimer();
             if (!_initComplete) return;
             const snapshot = getLegacySta1nRecoverySnapshot();
@@ -9035,6 +9161,7 @@ const app = createApp({
         };
 
         const recoverLegacySta1nAvatars = async () => {
+            if (colabDefault.value) return;
             if (!_initComplete) return;
             const initialSnapshot = getLegacySta1nRecoverySnapshot();
             if (!initialSnapshot.token) return;
@@ -9187,6 +9314,18 @@ const app = createApp({
             return legacyAvatarRecoveryPromise;
         };
 
+        watch(colabDefault, enabled => {
+            if (enabled) {
+                activeProbeAbortController?.abort();
+                clearLegacyAvatarRetryTimer();
+                legacyAvatarActiveController?.abort();
+                if (imageGenStatus.value === 'checking') imageGenStatus.value = 'unknown';
+            } else if (_initComplete) {
+                checkImageGenStatus();
+                fetchQuota();
+                void recoverLegacySta1nAvatars();
+            }
+        });
         watch(() => [imageProviderKeys['sta1n-nai'], settings.imageProviders['sta1n-nai']?.baseUrl], () => {
             if (!_initComplete) return; // 恢复密钥时，全局资料还没有读完。
             clearLegacyAvatarRetryTimer();
@@ -10815,6 +10954,9 @@ const app = createApp({
             generatedImageObserver?.disconnect();
             generatedImageTasks.forEach(task => task.controller?.abort());
             generatedImageTasks.clear();
+            manualImageController?.abort();
+            clearManualPreview();
+            colab.dispose();
             clearTimeout(imageKeysSaveTimer);
             saveImageProviderKeysNow().catch(() => { });
             imageObjectUrlRegistry.revokeAll();
@@ -11087,6 +11229,7 @@ const app = createApp({
             showConfirmModal, confirmMessage, isGeminiModel, isTruncationEnabled, isPresetEnabled, reasoningEffortSlider, reasoningEffortLabel, reasoningEffortOptions,
             modelFields, modelLabel, selectorField, selectorProviderId, selectorModel, selectorCatalog, providerChoices, browseProvider,
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
+            colab, colabDefault, forgetColabAccount, manualImage, drawManualImage, saveManualImage,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
             aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineProviderId, imageRefineDefaultModelLabel, imageRefineProviderUnsupported, onImageRefineProviderChange, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
