@@ -1133,12 +1133,35 @@ const app = createApp({
         };
         const imageRefineProviderOptions = computed(() => [
             { value: '', label: '未选择' },
-            ...imageProviderSelectOptions.value.filter(opt => supportsImageRefineProvider(opt.value))
+            ...imageProviderSelectOptions.value
         ]);
+        const resolveImageRefineModel = (providerId, slot, model = settings.imageRefineModel) => {
+            const override = String(model || '').trim();
+            if (override) return override;
+            const driverId = resolveImageProtocolDriverId(providerId, slot);
+            if (driverId === 'comfyui' && String(slot?.params?.workflowMode || 'custom').trim() === 'seedream-edit') {
+                return String(slot?.params?.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
+            }
+            return String(slot?.model || '').trim();
+        };
+
+        const imageRefineProviderId = computed(() => String(settings.imageRefineProviderId || '').trim());
+        const imageRefineDefaultModelLabel = computed(() => {
+            const id = imageRefineProviderId.value;
+            const slot = settings.imageProviders?.[id];
+            return id && slot ? resolveImageRefineModel(id, slot, '') : '';
+        });
         const imageRefineProviderUnsupported = computed(() => {
-            const id = String(settings.imageRefineProviderId || '').trim();
+            const id = imageRefineProviderId.value;
             return Boolean(id) && !supportsImageRefineProvider(id);
         });
+        const onImageRefineProviderChange = (providerId) => {
+            const id = String(providerId || '').trim();
+            settings.imageRefineProviderId = id;
+            if (RPHubImageProviders.PRESETS?.[id] && !settings.imageProviders[id]) {
+                settings.imageProviders[id] = RPHubImageProviders.createDefaultProviderConfig(id);
+            }
+        };
         const imageRefineTriggerOptions = [
             { value: 'nsfw', label: '仅 NSFW 标签' },
             { value: 'always', label: '所有生图' }
@@ -3593,16 +3616,6 @@ const app = createApp({
                 return /\b(?:nsfw|explicit|r18|nude|naked|topless|nipples?|bare breasts?|undressing|nudity)\b/i.test(String(tag || ''));
             }
             return true;
-        };
-
-        const resolveImageRefineModel = (providerId, slot) => {
-            const override = String(settings.imageRefineModel || '').trim();
-            if (override) return override;
-            const driverId = resolveImageProtocolDriverId(providerId, slot);
-            if (driverId === 'comfyui' && String(slot?.params?.workflowMode || 'custom').trim() === 'seedream-edit') {
-                return String(slot?.params?.seedreamModel || 'seedream 5.0 lite').trim() || 'seedream 5.0 lite';
-            }
-            return String(slot?.model || '').trim();
         };
 
         const refineGeneratedImageRecord = async (record, { tag, publish, controller }) => {
@@ -11076,7 +11089,7 @@ const app = createApp({
             isGenerating, isReceiving, isThinking, hasActiveToolInlineWork, isConversationBusy, activeToolContinuationMessageId, activeToolContinuationHasResponse, userInput, pendingCardInteraction, clearPendingCardInteraction, pendingChatImages, pendingChatImageReadCount, requestChatImageSelection, handleChatImageSelection, removePendingChatImage, modelSearchQuery, activeModelTag, modelTags, characterSearchQuery, filteredModels, filteredCharacters,
             user, settings, imageProviderKeys, activeImageProvider, activeImageProviderConfig, activeImageProviderKey, activeImageProtocolDriver,
             isCustomImageProvider, showImageAuthFields, imageProviderSelectOptions, imageDriverOptions, imageAuthTypeOptions,
-            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineProviderUnsupported, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
+            aihubmixEndpointModeOptions, imageModerationOptions, imageResolutionOptions, imagePromptOptimizeModelOptions, imageRefineProviderOptions, imageRefineProviderId, imageRefineDefaultModelLabel, imageRefineProviderUnsupported, onImageRefineProviderChange, imageRefineTriggerOptions, comfyWorkflowModeOptions, seedreamModelOptions, supportsGptImageApiMode, gptImageApiModeOptions, isDalleImageModel, isFixedSizeImageModel, isImageResolutionDisabled, activeImageSizeOptions, fetchedImageModels, fetchedImageModelOptions, imageModelsLoading,
             imageTestLoading, imageTestPreviewUrl, imageTestError, customDomainKeyWarning, imageGenerationService,
             imageCacheStats, imageCacheBusy, formatImageCacheBytes, refreshImageCacheStats, cleanupOrphanImageCache,
             onImageProviderSelectChange, addCustomImageProvider, deleteActiveCustomImageProvider,
