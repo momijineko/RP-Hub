@@ -1511,7 +1511,11 @@
                                         </div>
                                     </div>
                                     <!-- Image API Status -->
-                                    <div
+                                    <div v-if="colabDefault" class="model-setting-row gap-3 text-xs font-bold text-gray-700">
+                                        <span class="w-2.5 h-2.5 rounded-full shrink-0" :class="colab.ui.ready ? 'bg-green-500' : colab.ui.active ? 'bg-amber-400 animate-pulse' : 'bg-gray-300'"></span>
+                                        <span class="min-w-0 truncate">Colab · {{ colab.ui.gpu }} {{ colab.ui.label }}</span>
+                                    </div>
+                                    <div v-else
                                         class="model-setting-row">
                                         <div
                                             :class="['w-2.5 h-2.5 rounded-full mr-3 shadow-sm flex-shrink-0', imageGenStatus === 'connected' ? 'bg-green-500 shadow-green-200' : (imageGenStatus === 'checking' ? 'bg-yellow-400 animate-pulse shadow-yellow-200' : (imageGenStatus === 'error' ? 'bg-red-500 shadow-red-200' : 'bg-gray-300'))]">
@@ -1708,6 +1712,118 @@
                                             获取生图密钥
                                         </a>
                                     </div>
+
+                                    <section v-if="colab.ui.available" class="mb-5 space-y-3" aria-label="Android 生图方式">
+                                        <div>
+                                            <div class="settings-label">默认生图方式</div>
+                                            <div class="segmented-switch" role="group" aria-label="默认生图方式">
+                                                <div class="segmented-switch__indicator" :class="{ 'is-right': colabDefault }"></div>
+                                                <button type="button" class="segmented-switch__option" :aria-pressed="!colabDefault"
+                                                    :class="{ 'is-active': !colabDefault }" @click="colab.ui.prefs.mode = 'online'">在线生图</button>
+                                                <button type="button" class="segmented-switch__option" :aria-pressed="colabDefault"
+                                                    :class="{ 'is-active': colabDefault }" @click="colab.ui.prefs.mode = 'colab'">Colab 自部署</button>
+                                            </div>
+                                            <p class="mt-1.5 text-xs text-gray-500">聊天自动生图和工坊头像沿用默认方式。手动生图和重绘可单独选择。</p>
+                                        </div>
+                                        <div class="rounded-xl border border-gray-200 p-3 space-y-3">
+                                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                                <button type="button" class="flex items-center gap-1 text-sm font-semibold text-gray-700"
+                                                    @click="colab.ui.expanded = !colab.ui.expanded" :aria-expanded="colab.ui.expanded">
+                                                    <svg viewBox="0 0 20 20" class="w-4 h-4 transition-transform" :class="{ 'rotate-90': colab.ui.expanded }" fill="none" stroke="currentColor" aria-hidden="true">
+                                                        <path d="m7 4 6 6-6 6" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+                                                    </svg>
+                                                    高级选项 · Colab
+                                                </button>
+                                                <span class="text-xs font-medium" role="status"
+                                                    :class="colab.ui.ready ? 'text-green-600' : colab.ui.stage === 'pending' ? 'text-red-600' : 'text-gray-500'">
+                                                    {{ colab.ui.gpu }} {{ colab.ui.label }}{{ colab.ui.count ? ' · ' + colab.ui.count + ' 张' : '' }}
+                                                </span>
+                                            </div>
+                                            <p v-if="colab.ui.error" role="alert" class="text-xs text-red-500">{{ colab.ui.error }}</p>
+                                            <p v-if="colab.ui.stage === 'pending'" class="text-xs leading-relaxed text-red-500">
+                                                GPU 可能仍在计费。请使用原账号重试释放，或前往
+                                                <a href="https://colab.research.google.com/" target="_blank" rel="noopener noreferrer" class="underline">Colab 管理会话</a>核对。
+                                            </p>
+                                            <div v-if="colab.ui.canRelease" class="flex flex-wrap gap-2 items-center justify-between">
+                                                <span class="text-xs text-amber-600">空闲也计费，10 分钟后自动释放</span>
+                                                <button type="button" class="settings-action text-red-500" @click="colab.release">停止并释放</button>
+                                            </div>
+                                            <div v-if="colab.ui.expanded" class="space-y-3">
+                                                <div class="text-xs leading-relaxed text-gray-500 space-y-1">
+                                                    <p class="font-semibold text-gray-700">{{ colab.ui.model }} · 动漫插画</p>
+                                                    <p>使用本人 Google 账号和计算单元。确认启动后，Colab 自动下载约 6.94 GB 并校验模型，无需 Google Drive。</p>
+                                                    <p>自动优先 L4、A100，其余可用 GPU 按 Google 返回的顺序尝试，T4 兜底。手动模式只申请所选机型。</p>
+                                                    <p>不同机型费率不同。空闲 10 分钟或运行满 40 分钟自动释放。切回在线后，已启动的 GPU 会继续运行。</p>
+                                                    <p>提示词直接发送至 Colab，跳过在线改写和精修。失败后不会自动改用在线服务。</p>
+                                                    <details>
+                                                        <summary class="cursor-pointer font-medium text-primary-600 py-1">Google 授权与数据使用</summary>
+                                                        <p>授权本身不会申请 GPU。RP-Hub 通过 Google 账号标识和邮箱核对账号，查询余额和可用机型。</p>
+                                                        <p class="mt-1">Google 授予 Colab 资源的读取、写入和删除权限。应用只在自己创建的实例上运行生图程序，并负责释放该实例。</p>
+                                                        <p class="mt-1">本机加密保存上次使用的邮箱和账号标识摘要，用于自动恢复账号。授权令牌只在内存中使用。可随时在会话结束后忘记账号。</p>
+                                                        <p class="mt-1">应用另存本次实例和账号标识摘要，以便中断后重试释放。确认释放后删除实例记录。</p>
+                                                        <p class="mt-1">停止并释放 GPU 后，可以前往
+                                                            <a href="https://myaccount.google.com/connections" target="_blank" rel="noopener noreferrer" class="underline">Google 账号</a>撤销授权。</p>
+                                                    </details>
+                                                </div>
+                                                <div v-if="!colab.ui.active" class="space-y-2">
+                                                    <div v-if="colab.ui.remembered" class="flex flex-wrap items-center justify-between gap-2 text-xs">
+                                                        <span class="text-gray-600">{{ colab.ui.accountLabel }}</span>
+                                                        <div class="flex flex-wrap gap-3">
+                                                            <button type="button" @click="colab.switchAccount" class="py-1 text-primary-600">
+                                                                {{ colab.ui.stage === 'pending' ? '切换账号重试释放' : '切换账号' }}
+                                                            </button>
+                                                            <button v-if="colab.ui.stage !== 'pending'" type="button" @click="forgetColabAccount" class="py-1 text-gray-500">忘记账号</button>
+                                                        </div>
+                                                    </div>
+                                                    <p v-else-if="!colab.ui.accountBusy" class="text-xs text-gray-500">检查通过后本机会记住账号。恢复账号不会启动 GPU。</p>
+                                                    <button type="button" @click="colab.connect" :disabled="colab.ui.accountBusy"
+                                                        class="modal-primary-button w-full justify-center disabled:opacity-60">{{ colab.ui.connectLabel }}</button>
+                                                </div>
+                                                <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                                                    <div>
+                                                        <label class="settings-label">Colab 图片尺寸</label>
+                                                        <custom-select v-model="colab.ui.prefs.size" :options="colab.ui.sizes"
+                                                            button-class="settings-control" menu-class="text-sm" aria-label="Colab 图片尺寸"></custom-select>
+                                                    </div>
+                                                    <label>
+                                                        <span class="settings-label">种子 · 留空随机</span>
+                                                        <input class="settings-control" v-model.trim="colab.ui.prefs.seed" type="text"
+                                                            maxlength="10" inputmode="numeric" placeholder="0–4294967295">
+                                                    </label>
+                                                </div>
+                                                <label class="block">
+                                                    <span class="settings-label">负面提示词</span>
+                                                    <textarea class="settings-control" v-model="colab.ui.prefs.negative" rows="2" maxlength="2048"></textarea>
+                                                </label>
+                                                <div class="pt-3 border-t border-gray-200 space-y-2">
+                                                    <label>
+                                                        <span class="settings-label">手动生图 · 仅本次使用</span>
+                                                        <textarea class="settings-control" v-model="manualImage.prompt" rows="3" maxlength="4096"
+                                                            placeholder="输入画面描述，建议使用英文标签"></textarea>
+                                                    </label>
+                                                    <div class="flex flex-wrap gap-2">
+                                                        <button type="button" class="settings-action text-primary-600 disabled:opacity-50"
+                                                            :disabled="manualImage.busy || manualImage.saving || !manualImage.prompt.trim() || !colab.ui.ready"
+                                                            @click="drawManualImage('colab')">用 Colab 生成</button>
+                                                        <button type="button" class="settings-action text-primary-600 disabled:opacity-50"
+                                                            :disabled="manualImage.busy || manualImage.saving || !manualImage.prompt.trim()"
+                                                            @click="drawManualImage('online')">用在线服务生成</button>
+                                                    </div>
+                                                    <p v-if="manualImage.busy" role="status" class="text-xs text-gray-500">正在生成图片…</p>
+                                                    <p v-if="manualImage.error" role="alert" class="text-xs text-red-500">{{ manualImage.error }}</p>
+                                                    <template v-if="manualImage.preview">
+                                                        <img :src="manualImage.preview" alt="手动生图预览" class="rounded-lg max-h-96 mx-auto object-contain">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <span class="text-xs text-gray-500">上次结果 · {{ manualImage.source }}</span>
+                                                            <button v-if="manualImage.png" type="button" @click="saveManualImage" :disabled="manualImage.saving"
+                                                                class="settings-action text-primary-600 disabled:opacity-50">保存 PNG 原图</button>
+                                                        </div>
+                                                    </template>
+                                                </div>
+                                            </div>
+                                        </div>
+                                        <h5 class="settings-subheading">在线生图设置</h5>
+                                    </section>
 
                                     <div class="mb-4 grid grid-cols-1 md:grid-cols-2 gap-4">
                                         <div class="min-w-0">
@@ -3395,6 +3511,31 @@
 
         <retry-confirm-modal :state="globalConfirmModal"></retry-confirm-modal>
 
+        <modal-shell :show="colab.ui.choosing" close-on-backdrop @close="colab.decide(null)"
+            overlay-class="z-[90] p-4" panel-class="compact-modal-panel">
+            <div class="choice-modal">
+                <div class="choice-modal__head">
+                    <h3>选择本次重绘方式</h3>
+                    <button type="button" class="modal-close-button" aria-label="取消" @click="colab.decide(null)">×</button>
+                </div>
+                <div class="mt-4 space-y-3 text-sm leading-relaxed text-gray-600">
+                    <p>本次选择不改变默认值。重绘可能消耗费用或计算单元。</p>
+                    <button type="button" class="settings-action w-full justify-center" @click="colab.decide('online')">
+                        在线生图 · {{ activeImageProvider.name || settings.imageProviderId }}
+                    </button>
+                    <button v-if="colab.ui.ready" type="button" class="settings-action w-full justify-center" @click="colab.decide('colab')">
+                        Colab · {{ colab.ui.gpu }} · {{ colab.ui.model }}
+                    </button>
+                    <p v-else-if="!colab.ui.active" class="text-xs">需要 Google 账号和 Colab 资源读写、删除权限。本机会记住账号，确认后才申请 GPU。</p>
+                    <button v-if="!colab.ui.ready" type="button" class="settings-action w-full justify-center disabled:opacity-60" @click="colab.connect" :disabled="colab.ui.active || colab.ui.accountBusy">
+                        {{ colab.ui.active ? colab.ui.label : colab.ui.connectLabel }}
+                    </button>
+                    <p v-if="colab.ui.error" role="alert" class="text-xs text-red-500">{{ colab.ui.error }}</p>
+                    <button v-if="colab.ui.canRelease" type="button" @click="colab.release" class="text-xs text-red-500">停止并释放 GPU</button>
+                </div>
+            </div>
+        </modal-shell>
+
         <modal-shell :show="!!backup.mode" :close-on-backdrop="!backup.busy" @close="openBackup('')"
             overlay-class="z-[90] p-4" panel-class="compact-modal-panel">
             <div class="choice-modal">
@@ -3451,7 +3592,7 @@
             ['built-in-content', 'fork-update', 'core-utils', 'api-utils', 'data-services', 'runtime-services',
                 'image-providers', 'image-assets', 'image-zip', 'local-backup', 'cloud-backup',
                 'update-check', 'greetings', 'tavern-templates', 'tavern-compat', 'tavern-packages', 'tavern-helper', 'ui-components', 'anko', 'reply-assist',
-                'image-drivers/gpt-responses', 'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-prompt-optimizer', 'image-generation',
+                'image-drivers/gpt-responses', 'image-drivers/sta1n-nai', 'image-drivers/openai-images', 'image-drivers/aihubmix', 'image-drivers/novelai', 'image-drivers/sd-webui', 'image-drivers/comfyui', 'image-prompt-optimizer', 'image-generation', 'colab-image',
                 'app'].forEach(name => {
                 document.write('<script src="assets/js/' + name + '.js?v=' + stamp + '"><\/script>');
             });

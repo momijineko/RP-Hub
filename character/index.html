@@ -1675,6 +1675,7 @@ You are carrying out a fictional character card creation and editing task. Act a
                     workshopImagePending.set(requestId, { resolve, timer, characterId });
                     postToMainPage({
                         type: 'IMAGE_GENERATE_REQUEST',
+                        providerId: imageProviderState.providerId,
                         requestId,
                         tag: String(tag || ''),
                         fresh: Boolean(fresh),
@@ -2966,7 +2967,7 @@ ${FIRST_MESSAGE_FINAL_CHECKS}
                         return false;
                     }
                     if (!imageProviderState.configured) {
-                        showToast('生图服务密钥未配置，已跳过图片生成', 'info');
+                        showToast(imageProviderState.providerId === 'colab' ? '请先在生图设置中启动 Colab' : '生图服务密钥未配置，已跳过图片生成', 'info');
                         return false;
                     }
                     avatarGenerationInFlight = true;
@@ -3147,7 +3148,7 @@ JSON 字段（世界书/正则脚本）必须输出为合法的 JSON 数组，**
 
                         // 提示密钥未配置
                         if (!imageProviderState.configured && currentCharacter.value.avatar_prompt) {
-                            showToast('生图密钥未配置，已跳过图片生成', 'info');
+                            showToast(imageProviderState.providerId === 'colab' ? '请先在生图设置中启动 Colab' : '生图密钥未配置，已跳过图片生成', 'info');
                         }
 
                         showToast('角色卡生成完成！', 'success');

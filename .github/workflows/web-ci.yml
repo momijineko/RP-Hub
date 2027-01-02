@@ -47,9 +47,13 @@ jobs:
         run: |
           while IFS= read -r file; do
             node --check "$file"
-          done < <(find assets/js presence-server scripts mobile/plugins/rphub-updater/src mobile/plugins/rphub-file-saver/src -type f \( -name '*.js' -o -name '*.mjs' \) -print)
+          done < <(find assets/js presence-server scripts mobile/plugins/rphub-updater/src mobile/plugins/rphub-file-saver/src mobile/plugins/rphub-colab/src -type f \( -name '*.js' -o -name '*.mjs' \) -print)
       - name: Check fork release versions
         run: node --test scripts/update-check.test.mjs scripts/release-from-pr.test.mjs scripts/check-review.test.mjs scripts/stable-release-notes.test.mjs scripts/image-prompt-optimizer.test.mjs scripts/image-drivers-responses.test.mjs
+      - name: Test Android Colab image routing and offline model stages
+        run: |
+          node --test scripts/colab-image.test.mjs scripts/image-integration.test.mjs
+          python3 -B mobile/plugins/rphub-colab/tests/test_stages.py
       - name: Verify reviewed release metadata
         if: github.base_ref == 'develop' && !github.event.pull_request.draft
         env:
@@ -118,3 +122,7 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         working-directory: mobile
         run: npm run apk
+      - name: Test Colab session management without a Google account
+        if: steps.changes.outputs.run == 'true'
+        working-directory: mobile/android
+        run: ./gradlew :rphub-colab:testDebugUnitTest

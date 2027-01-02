@@ -518,6 +518,7 @@ test('regression 4 & 8: workshop public URL checks and per-card asset URL acquir
         const replies = [];
         const sandbox = {
             isTrustedGeneratorEvent: () => true,
+            colabDefault: { value: false },
             workshopImageControllers: new Map(),
             workshopObjectUrls: new Map(),
             settings: { imageProviderId: 'custom-x', imageStyle: 'anime', imageProviders: { 'custom-x': { driver: 'openai-images' } } },
@@ -594,6 +595,7 @@ test('regression 4 (cross-layer): signed URL CORS failure propagates imageUrlStr
         const replies = [];
         const sandbox = {
             isTrustedGeneratorEvent: () => true,
+            colabDefault: { value: false },
             workshopImageControllers: new Map(),
             workshopObjectUrls: new Map(),
             settings: { imageProviderId: 'custom-x', imageStyle: 'anime', imageProviders: { 'custom-x': { driver: 'openai-images' } } },

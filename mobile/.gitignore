@@ -3,3 +3,5 @@ www/
 /android/
 /ios/
 artifacts/
+
+plugins/*/android/build/
