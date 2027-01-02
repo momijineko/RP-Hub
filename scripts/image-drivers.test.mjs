@@ -827,3 +827,102 @@ test('openai-images & aihubmix: download uses original signed URL and persisted 
         assert.ok(!fallback.imageUrl.includes('deadbeef123'));
     }
 });
+
+test('openai-images & aihubmix: 声明 imageEdit 并在传入 inputImage 时通过 FormData 调用 /images/edits', async () => {
+    const sampleB64 = Buffer.from('fake-base-png').toString('base64');
+    const dataUrl = `data:image/png;base64,${sampleB64}`;
+
+    for (const driver of [openaiDriver, aihubmixDriver]) {
+        assert.equal(driver.capabilities.imageEdit, true);
+        const calls = [];
+        const fetchImpl = async (url, opts) => {
+            calls.push({ url, opts });
+            return makeResponse(200, { data: [{ b64_json: Buffer.from('edited-png').toString('base64') }] });
+        };
+        const baseUrl = driver.id === 'aihubmix' ? 'https://aihubmix.com/v1' : 'https://api.example.com/v1';
+        const res = await driver.generate(
+            { model: 'gpt-image-1.5', prompt: 'refine clothing', size: '竖图', moderation: 'low', inputImage: dataUrl },
+            { config: { baseUrl }, key: 'sk-edit-secret-999', fetchImpl }
+        );
+        assert.equal(res.status, 'done');
+        assert.equal(res.apiMode, 'edits');
+        assert.ok(res.blob instanceof Blob);
+        assert.equal(calls.length, 1);
+        assert.equal(calls[0].url, `${baseUrl}/images/edits`);
+        assert.equal(calls[0].opts.method, 'POST');
+        assert.equal(calls[0].opts.headers.Authorization, 'Bearer sk-edit-secret-999');
+        assert.equal(calls[0].opts.headers['Content-Type'], undefined, 'multipart boundary must be set by fetch');
+        assert.ok(calls[0].opts.body instanceof FormData);
+        assert.equal(calls[0].opts.body.get('model'), 'gpt-image-1.5');
+        assert.equal(calls[0].opts.body.get('prompt'), 'refine clothing');
+        assert.equal(calls[0].opts.body.get('n'), '1');
+        assert.equal(calls[0].opts.body.get('moderation'), 'low');
+        assert.equal(calls[0].opts.body.get('aspect_ratio'), null);
+        const file = calls[0].opts.body.get('image');
+        assert.ok(file instanceof Blob);
+        assert.match(file.name, /^rphub_edit_.*\.png$/);
+
+        // Error redaction on /images/edits
+        const errFetch = async () => makeResponse(400, { error: { message: 'bad key sk-edit-secret-999' } });
+        await assert.rejects(
+            () => driver.generate(
+                { model: 'gpt-image-1.5', prompt: 'fail', inputImage: dataUrl },
+                { config: { baseUrl }, key: 'sk-edit-secret-999', fetchImpl: errFetch }
+            ),
+            err => {
+                assert.ok(!err.message.includes('sk-edit-secret-999'));
+                return true;
+            }
+        );
+    }
+});
+
+for (const driver of [openaiDriver, aihubmixDriver]) {
+    const config = { baseUrl: 'https://example.com/v1/images/generations/?x=1#test' };
+    const request = { model: 'gpt-image-1', prompt: 'edit', inputImage: 'YQ==', responseFormat: 'url' };
+
+    test(`${driver.id}: edits resolves paths independently of query and fragment`, async () => {
+        for (const [endpointOverride, path] of [
+            ['', '/v1/images/edits'],
+            ['/proxy/images/generations/?v=2#ignore', '/proxy/images/edits?v=2'],
+            ['images/edits?version=1', '/v1/images/edits?version=1'],
+            ['/custom?next=/images/generations', '/v1/images/edits']
+        ]) {
+            let call;
+            await driver.generate({ ...request, params: { endpointOverride } }, {
+                config, key: 'test', fetchImpl: async (url, opts) => {
+                    call = { url, opts };
+                    return makeResponse(200, { data: [{ b64_json: 'YQ==' }] });
+                }
+            });
+            assert.equal(call.url, 'https://example.com' + path);
+            assert.equal(call.opts.redirect, 'error');
+            assert.equal(call.opts.credentials, 'omit');
+            assert.equal(call.opts.body.has('response_format'), false);
+        }
+    });
+
+    test(`${driver.id}: edits rejects invalid inputs and cancellation before dispatch`, async () => {
+        let calls = 0;
+        const ctx = { config, key: 'test', fetchImpl: async () => { calls++; } };
+        for (const inputImage of ['', '   ', 'A', 'A===', 'data:image/png,YQ==', 'data:text/plain;base64,YQ==',
+            new Blob([], { type: 'image/png' }), new Blob(['x'], { type: 'text/plain' })]) {
+            await assert.rejects(driver.generate({ ...request, inputImage }, ctx), /参考图/);
+        }
+        await assert.rejects(driver.generate({ ...request, params: { endpointOverride: '//other.example/images/generations' } }, ctx), /不同源/);
+        await assert.rejects(driver.generate({ ...request, signal: AbortSignal.abort() }, ctx), { name: 'AbortError' });
+        assert.equal(calls, 0);
+    });
+
+    test(`${driver.id}: edits propagates cancellation during response and image reads`, async () => {
+        const abort = async () => { throw new DOMException('cancelled', 'AbortError'); };
+        for (const fetchImpl of [
+            abort,
+            async () => ({ ok: true, json: abort }),
+            async () => ({ ok: false, status: 400, text: abort }),
+            async (_, opts) => opts.method === 'GET' ? abort() : makeResponse(200, { data: [{ url: 'https://example.com/image.png' }] })
+        ]) {
+            await assert.rejects(driver.generate(request, { config, key: 'test', fetchImpl }), { name: 'AbortError' });
+        }
+    });
+}
