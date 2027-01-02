@@ -137,10 +137,8 @@
     }
 
     function normalizeBaseUrl(rawBaseUrl) {
-        let base = stripTrailingSlashes(rawBaseUrl);
-        // 用户直接粘贴了完整生成端点时先剥离
-        base = base.replace(/\/images\/generations$/i, '');
-        base = stripTrailingSlashes(base);
+        const path = stripTrailingSlashes(String(rawBaseUrl).split(/[?#]/, 1)[0]);
+        const base = stripTrailingSlashes(path.replace(/\/images\/generations$/i, ''));
         let parsed;
         try {
             parsed = new URL(base);
@@ -277,7 +275,9 @@
         try {
             if (typeof response.text === 'function') raw = await response.text();
             else if (typeof response.json === 'function') raw = JSON.stringify(await response.json());
-        } catch (_) { /* ignore body read errors */ }
+        } catch (err) {
+            if (err?.name === 'AbortError') throw err;
+        }
         let detail = raw;
         try {
             const json = JSON.parse(raw);
@@ -305,6 +305,7 @@
             const text = typeof response.text === 'function' ? await response.text() : '';
             return text ? JSON.parse(text) : {};
         } catch (err) {
+            if (err?.name === 'AbortError') throw err;
             throw new Error(sanitizeText(`${label}响应解析失败: ${err?.message || err}`, [key]));
         }
     }
@@ -396,7 +397,8 @@
                     const mimeType = (blob.type && /image\//.test(blob.type)) ? blob.type : (headerType || fallbackMime);
                     return { status: 'done', blob, mimeType, imageUrl, width, height };
                 }
-            } catch (_) {
+            } catch (err) {
+                if (err?.name === 'AbortError') throw err;
                 // CORS 或网络失败时保留 imageUrl 供 <img> 直接展示
             }
             let imageUrlStripped = false;
@@ -637,22 +639,25 @@
 
     function inputImageToBlob(inputImage) {
         if (typeof Blob === 'undefined') throw new Error('当前环境不支持图片上传');
-        if (inputImage instanceof Blob) return inputImage;
-        const raw = String(inputImage || '').trim();
-        if (!raw) throw new Error('缺少参考图数据（inputImage）');
-        const match = raw.match(/^data:([^;,]+)?(?:;base64)?,(.*)$/s);
-        const mime = (match && match[1]) || 'image/png';
-        const b64 = match ? match[2] : raw;
-        if (!/^[A-Za-z0-9+/=\s]+$/.test(b64)) throw new Error('无效的参考图数据');
-        const cleanB64 = b64.replace(/\s+/g, '');
-        let bytes;
-        if (typeof Buffer !== 'undefined') {
-            bytes = new Uint8Array(Buffer.from(cleanB64, 'base64'));
-        } else {
-            const bin = atob(cleanB64);
-            bytes = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const supported = /^image\/(png|jpe?g|webp)$/i;
+        if (inputImage instanceof Blob) {
+            if (!inputImage.size || !supported.test(inputImage.type)) throw new Error('无效的参考图数据或图片类型');
+            return inputImage;
         }
+        const raw = typeof inputImage === 'string' ? inputImage.trim() : '';
+        if (!raw) throw new Error('缺少参考图数据（inputImage）');
+        const match = raw.match(/^data:([^;,]+);base64,(.*)$/is);
+        const mime = match ? match[1] : 'image/png';
+        const encoded = (match ? match[2] : raw).replace(/\s+/g, '');
+        if (!supported.test(mime) || !encoded) throw new Error('无效的参考图数据');
+        let bin;
+        try {
+            bin = atob(encoded);
+        } catch (_) {
+            throw new Error('无效的参考图数据');
+        }
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
         return new Blob([bytes], { type: mime });
     }
 
@@ -670,14 +675,16 @@
     }
 
     function buildEditsUrl(baseUrl, generationsUrl) {
-        const gen = String(generationsUrl || '');
-        const candidate = /\/images\/generations(?:\?.*)?$/i.test(gen)
-            ? gen.replace(/\/images\/generations(\?.*)?$/i, '/images/edits$1')
-            : `${stripTrailingSlashes(baseUrl)}/images/edits`;
-        if (new URL(candidate).origin !== new URL(baseUrl).origin) {
+        const url = new URL(generationsUrl);
+        if (url.origin !== new URL(baseUrl).origin) {
             throw new Error('edits 端点与 Base URL 不同源，已拒绝跨源请求以保护 API Key');
         }
-        return candidate;
+        if (!/\/images\/(generations|edits)\/*$/i.test(url.pathname)) {
+            return baseUrl + '/images/edits';
+        }
+        url.pathname = url.pathname.replace(/\/images\/(generations|edits)\/*$/i, '/images/edits');
+        url.hash = '';
+        return url.href;
     }
 
     function buildEditFormData(inputImage, fields = {}) {
@@ -754,14 +761,16 @@
         }
 
         const inputImage = request.inputImage ?? params.inputImage;
-        if (inputImage) {
+        if (inputImage != null) {
+            const signal = request.signal || ctx.signal;
+            signal?.throwIfAborted();
             const editsUrl = buildEditsUrl(endpoint.baseUrl, endpoint.generationsUrl);
             const formData = buildEditFormData(inputImage, {
                 model,
                 prompt,
                 size: body.size,
                 quality: body.quality,
-                responseFormat: body.response_format,
+                responseFormat: isGptImageModel ? undefined : body.response_format,
                 moderation: body.moderation
             });
             let editResponse;
@@ -773,7 +782,9 @@
                         ...buildAuthHeaders(config, ctx.key)
                     },
                     body: formData,
-                    signal: request.signal || ctx.signal
+                    redirect: 'error',
+                    credentials: 'omit',
+                    signal
                 });
             } catch (err) {
                 const error = new Error(sanitizeText(`网络请求异常: ${err?.message || err}`, [ctx.key]));
@@ -785,7 +796,9 @@
             const editItem = Array.isArray(editPayload?.data)
                 ? editPayload.data[0]
                 : (editPayload?.data && typeof editPayload.data === 'object' ? editPayload.data : editPayload);
-            const editResult = await resolveImageItem(editItem, { ...ctx, signal: request.signal || ctx.signal });
+            signal?.throwIfAborted();
+            const editResult = await resolveImageItem(editItem, { ...ctx, signal });
+            signal?.throwIfAborted();
             return { ...editResult, apiMode: 'edits' };
         }
 
