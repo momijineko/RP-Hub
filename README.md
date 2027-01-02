@@ -9,6 +9,8 @@
 
 > **一款以浏览器本地存储为主的角色扮演（Roleplay）对话与角色卡生成工具。**
 
+[应用介绍](https://rphub.neko.ren/) · [隐私政策](https://rphub.neko.ren/privacy/) · [服务条款](https://rphub.neko.ren/terms/)
+
 本仓库（[momijineko/RP-Hub](https://github.com/momijineko/RP-Hub)）是基于 [STA1N156/RP-Hub](https://github.com/STA1N156/RP-Hub) 的独立二开分支，目前独立演进与维护，版本号及发布流程均与上游解耦。已同步的上游基线与当前二开版本请以 [`package.json`](./package.json) 中的 `upstreamVersion` 和 `version` 为准。
 
 **【免责与授权声明】**

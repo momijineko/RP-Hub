@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="description" content="Roleplay Hub（RP-Hub）是由 momijineko 维护的角色扮演与故事创作工具。创建角色卡、探索对话分支、整理小说，了解 Android 版可选的 Google Colab 生图和数据使用方式。">
+  <title>Roleplay Hub · RP-Hub 角色扮演与故事创作</title>
+  <link rel="canonical" href="https://rphub.neko.ren/">
+  <link rel="icon" href="book.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳至正文</a>
+  <header class="masthead">
+    <div class="wrap header-row">
+      <a class="brand" href="./" aria-label="Roleplay Hub 首页"><img src="book.svg" width="36" height="36" alt="">RP-Hub</a>
+      <nav aria-label="主导航">
+        <a href="./" aria-current="page">应用介绍</a>
+        <a href="privacy/">隐私政策</a>
+        <a href="terms/">服务条款</a>
+      </nav>
+    </div>
+  </header>
+  <main id="main">
+    <section class="wrap hero" aria-labelledby="name">
+      <div>
+        <p class="eyebrow">角色扮演与故事创作</p>
+        <h1 id="name" lang="en">Roleplay Hub</h1>
+        <p class="intro">为角色写下第一句话。<br>在故事的岔路口，试试另一种结局。</p>
+        <p class="lede">在 RP-Hub 里制作角色卡，连接你选择的模型，把对话整理成小说。角色、会话和分支保存在你的设备上。</p>
+        <div class="actions">
+          <a class="button" href="https://github.com/momijineko/RP-Hub/releases">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 15v4q0 2 2 2h12q2 0 2-2v-4"/></svg>
+            获取应用
+          </a>
+          <a class="link" href="https://github.com/momijineko/RP-Hub">查看源代码 <span aria-hidden="true">↗</span></a>
+        </div>
+        <p class="byline">Android APK 与网页版 · <a href="https://github.com/momijineko">momijineko</a> 维护</p>
+      </div>
+      <img class="cover" src="lighthouse.webp" alt="翻开的书页延伸成海湾，一艘帆船驶向亮灯的灯塔。" width="1536" height="1024" fetchpriority="high">
+    </section>
+
+    <section class="wrap features" aria-label="创作功能">
+      <div>
+        <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="4" y="3" width="20" height="22" rx="4"/><circle cx="14" cy="11" r="3.2"/><path d="M8.5 20c1-5 10-5 11 0"/></svg>
+        <h2>创建角色</h2>
+        <p>导入或新建角色卡，设定人物、世界观和开场白。同一个角色可以拥有多段独立会话。</p>
+      </div>
+      <div>
+        <svg viewBox="0 0 28 28" aria-hidden="true"><circle cx="7" cy="6" r="3"/><circle cx="21" cy="6" r="3"/><circle cx="7" cy="22" r="3"/><path d="M7 9v10M21 9v1c0 8-14 0-14 9"/></svg>
+        <h2>探索分支</h2>
+        <p>从一条消息分出新的剧情，保留原来的走向。需要灵感时，可以掷骰子决定下一步。</p>
+      </div>
+      <div>
+        <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M15 4H7a3 3 0 0 0-3 3v14a3 3 0 0 0 3 3h14a3 3 0 0 0 3-3v-8M4 20l6-6 5 5 3-3 6 6M21 2c.4 3 1.8 4.6 5 5-3.2.4-4.6 2-5 5-.4-3-1.8-4.6-5-5 3.2-.4 4.6-2 5-5Z"/></svg>
+        <h2>为故事配图</h2>
+        <p>通过你配置的生图服务绘制头像或场景。把喜爱的图片和故事一起导出，换设备时也能接着写。</p>
+      </div>
+    </section>
+
+    <section class="wrap colab" aria-labelledby="colab">
+      <div>
+        <p class="eyebrow" lang="en">Android</p>
+        <h2 id="colab">可选的 Google Colab 生图</h2>
+        <p>在支持此功能的版本里，打开「设置 → 生图设置 → 高级选项 · Colab」。你也可以继续使用在线生图，无需连接 Google 账号。</p>
+        <a class="link" href="privacy/#google">了解 Google 权限和数据用途 <span aria-hidden="true">→</span></a>
+      </div>
+      <ol class="steps">
+        <li><strong>选择账号</strong>应用通过 Google Play 服务核对账号、计算单元余额和可用 GPU。授权和恢复账号不会启动 GPU。</li>
+        <li><strong>确认启动</strong>使用你自己的计算单元。Colab 临时实例会下载和校验模型，按提示词生成图片，再将 PNG 传回手机。无需关联 Google 云端硬盘。</li>
+        <li><strong>停止并释放</strong>空闲也可能计费。切回在线生图后，已启动的 GPU 仍会运行。请等待释放确认，必要时在 <a href="https://colab.research.google.com/">Colab</a> 的「管理会话」中核实。</li>
+      </ol>
+    </section>
+  </main>
+  <footer class="wrap footer">
+    <span>Roleplay Hub · momijineko 维护版</span>
+    <nav aria-label="页脚">
+      <a href="privacy/">隐私政策</a>
+      <a href="terms/">服务条款</a>
+      <a href="https://github.com/momijineko/RP-Hub/issues">反馈问题</a>
+    </nav>
+  </footer>
+</body>
+</html>
